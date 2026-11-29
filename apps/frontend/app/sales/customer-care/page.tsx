@@ -323,7 +323,9 @@ export default function CustomerCareFollowUpPage() {
                   className={`flex-1 py-1 px-1 rounded-md transition cursor-pointer flex items-center justify-center gap-1 ${
                     statusTab === 'REJECTED'
                       ? 'bg-red-600 text-white shadow-2xs font-extrabold'
-                      : 'text-red-700 hover:bg-red-50'
+                      : doctorRejectedCount > 0
+                      ? 'text-red-700 bg-red-50/80 hover:bg-red-100 font-extrabold'
+                      : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   <span>Rejected</span>
@@ -484,68 +486,88 @@ export default function CustomerCareFollowUpPage() {
           {selectedFollowUp && customer ? (
             <>
               {/* Client Demographics & Primary Action Header */}
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs font-bold text-forest-800 bg-forest-50 px-2 py-0.5 rounded border border-forest-200">
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+                <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+                  {/* Left: Patient Identity, Code, Status Dropdown, and Assignment */}
+                  <div className="space-y-2 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="font-mono text-xs font-black text-emerald-900 bg-emerald-50 border border-emerald-300/80 px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0 shadow-2xs">
                         {customer.customerCode}
                       </span>
-                      <h3 className="text-xl font-black text-slate-900">{customer.fullName}</h3>
-
-                      {selectedFollowUp.assignedTo && (
-                        <span className="text-[11px] font-mono font-bold text-slate-700 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-lg">
-                          Assigned: {selectedFollowUp.assignedTo.firstName || ''} ({selectedFollowUp.assignedTo.employeeCode})
-                        </span>
-                      )}
+                      <h3 className="text-xl font-black text-slate-900 tracking-tight whitespace-nowrap">
+                        {customer.fullName}
+                      </h3>
 
                       {/* Interactive Status Dropdown Selector */}
-                      <select
-                        value={selectedFollowUp.status}
-                        onChange={(e) => {
-                          if (e.target.value === 'COMPLETED') {
-                            setIsCallModalOpen(true);
-                          } else {
-                            handleQuickStatusChange(selectedFollowUp.id, e.target.value);
-                          }
-                        }}
-                        disabled={isUpdatingStatus}
-                        className={`text-xs font-black uppercase tracking-wider px-2.5 py-1 rounded-lg border shadow-2xs cursor-pointer outline-none transition ${
-                          selectedFollowUp.status === 'COMPLETED'
-                            ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                            : selectedFollowUp.status === 'RESCHEDULED'
-                            ? 'bg-purple-100 text-purple-900 border-purple-300'
-                            : selectedFollowUp.status === 'IN_PROGRESS'
-                            ? 'bg-blue-100 text-blue-900 border-blue-300'
-                            : 'bg-amber-100 text-amber-900 border-amber-300'
-                        }`}
-                        title="Change follow-up status directly"
-                      >
-                        <option value="PENDING">⏳ PENDING</option>
-                        <option value="IN_PROGRESS">🔄 IN PROGRESS</option>
-                        <option value="COMPLETED">✅ COMPLETED (CONFIRMED)</option>
-                        <option value="RESCHEDULED">📅 RESCHEDULED</option>
-                        <option value="CANCELLED">❌ CANCELLED</option>
-                      </select>
-                    </div>
+                      <div className="shrink-0">
+                        <select
+                          value={selectedFollowUp.status}
+                          onChange={(e) => {
+                            if (e.target.value === 'COMPLETED') {
+                              setIsCallModalOpen(true);
+                            } else {
+                              handleQuickStatusChange(selectedFollowUp.id, e.target.value);
+                            }
+                          }}
+                          disabled={isUpdatingStatus}
+                          className={`text-xs font-black uppercase tracking-wider px-3 py-1 rounded-lg border shadow-2xs cursor-pointer outline-none transition whitespace-nowrap ${
+                            selectedFollowUp.status === 'COMPLETED'
+                              ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                              : selectedFollowUp.status === 'RESCHEDULED'
+                              ? 'bg-purple-100 text-purple-900 border-purple-300'
+                              : selectedFollowUp.status === 'IN_PROGRESS'
+                              ? 'bg-blue-100 text-blue-900 border-blue-300'
+                              : 'bg-amber-100 text-amber-900 border-amber-300'
+                          }`}
+                          title="Change follow-up status directly"
+                        >
+                          <option value="PENDING">⏳ PENDING</option>
+                          <option value="IN_PROGRESS">🔄 IN PROGRESS</option>
+                          <option value="COMPLETED">✅ COMPLETED</option>
+                          <option value="RESCHEDULED">📅 RESCHEDULED</option>
+                          <option value="CANCELLED">❌ CANCELLED</option>
+                        </select>
+                      </div>
 
-                    <div className="flex flex-wrap items-center gap-3 mt-1.5 text-xs text-slate-600">
-                      <span className="font-mono font-bold text-slate-900">📞 {customer.phoneNumber}</span>
-                      {customer.alternatePhone && (
-                        <span className="font-mono text-slate-500">Alt: {customer.alternatePhone}</span>
-                      )}
-                      {(customer.city || customer.state) && (
-                        <span className="flex items-center gap-1">
-                          <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                          {[customer.city, customer.state].filter(Boolean).join(', ')}
-                          {customer.pincode && ` (${customer.pincode})`}
+                      {selectedFollowUp.assignedTo && (
+                        <span className="text-[11px] font-mono font-bold text-slate-700 bg-slate-100 border border-slate-200 px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0 flex items-center gap-1.5">
+                          <User className="w-3 h-3 text-slate-400 shrink-0" />
+                          <span>Assigned: <strong className="text-slate-900">{selectedFollowUp.assignedTo.firstName || ''} ({selectedFollowUp.assignedTo.employeeCode})</strong></span>
                         </span>
                       )}
+                    </div>
+
+                    {/* Sub-row: Contact & Location Meta */}
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600">
+                      <a
+                        href={`tel:${customer.phoneNumber}`}
+                        className="flex items-center gap-1.5 font-mono font-bold text-slate-900 hover:text-emerald-700 transition"
+                      >
+                        <Phone className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>{customer.phoneNumber}</span>
+                      </a>
+                      {customer.alternatePhone && (
+                        <span className="font-mono text-slate-500 text-[11px] flex items-center gap-1">
+                          <span className="text-slate-400">Alt:</span> {customer.alternatePhone}
+                        </span>
+                      )}
+                      {(customer.city || customer.state) && (
+                        <span className="flex items-center gap-1 text-slate-600">
+                          <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          <span>
+                            {[customer.city, customer.state].filter(Boolean).join(', ')}
+                            {customer.pincode && ` (${customer.pincode})`}
+                          </span>
+                        </span>
+                      )}
+                      <span className="text-[11px] font-mono font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 shrink-0">
+                        📦 {orders.length} Past Order{orders.length === 1 ? '' : 's'}
+                      </span>
                     </div>
                   </div>
 
-                  {/* Primary Operations Actions: Call, Complete, Refill */}
-                  <div className="flex flex-wrap items-center gap-2">
+                  {/* Right: Primary Operations Action Buttons in a clean, unified dock */}
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap pt-2 xl:pt-0">
                     {/* 1. Call Client Button */}
                     <button
                       type="button"
@@ -553,9 +575,9 @@ export default function CustomerCareFollowUpPage() {
                         window.open(`tel:${customer.phoneNumber}`);
                         setIsCallModalOpen(true);
                       }}
-                      className="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white shadow-sm flex items-center gap-1.5 transition cursor-pointer"
+                      className="px-3.5 py-2 rounded-xl text-xs font-black bg-slate-900 hover:bg-slate-800 text-white shadow-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
                     >
-                      <PhoneCall className="w-3.5 h-3.5" />
+                      <PhoneCall className="w-3.5 h-3.5 text-emerald-400" />
                       <span>Call Client</span>
                     </button>
 
@@ -565,25 +587,25 @@ export default function CustomerCareFollowUpPage() {
                       variant="primary"
                       size="sm"
                       onClick={() => setIsRefillModalOpen(true)}
-                      className="bg-emerald-800 hover:bg-emerald-900 text-white font-extrabold shadow-sm text-xs flex items-center gap-1.5 cursor-pointer"
+                      className="bg-emerald-800 hover:bg-emerald-900 text-white font-black shadow-xs text-xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                       icon={<RotateCcw className="w-3.5 h-3.5" />}
                     >
-                      + Create Refill Order
+                      + Refill Order
                     </Button>
 
-                    {/* 3. Direct Confirm / Complete Button (Opens Mandatory Details Form) */}
+                    {/* 3. Direct Confirm / Complete Button */}
                     {selectedFollowUp.status === 'PENDING' ? (
                       <Button
                         variant="primary"
                         size="sm"
                         onClick={() => setIsCallModalOpen(true)}
-                        className="bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold shadow-sm text-xs flex items-center gap-1.5 cursor-pointer"
+                        className="bg-emerald-600 hover:bg-emerald-700 text-white font-black shadow-xs text-xs flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                         icon={<CheckCircle2 className="w-3.5 h-3.5" />}
                       >
                         Mark Completed
                       </Button>
                     ) : (
-                      <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-300 font-extrabold text-xs">
+                      <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-300 font-black text-xs whitespace-nowrap shrink-0">
                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                         Completed
                       </span>
