@@ -492,7 +492,65 @@ export class ApprovalsService {
           } else if (dto.decision === ApprovalDecision.REJECT) {
             await tx.order.update({
               where: { id: draftOrder.id },
-              data: { status: OrderStatus.CANCELLED },
+              data: {
+                status: OrderStatus.CANCELLED,
+                notes: `${draftOrder.notes || ''}\n[DOCTOR REJECTED: ${dto.decisionReason || 'CLINICAL_DISQUALIFICATION'}] ${dto.officerNotes}`.trim(),
+              },
+            });
+          }
+        }
+      }
+
+      // Check if this approval request represents a Course Refill Order from Customer Care
+      const isRefillDeal =
+        draftOrders.some((o) => o.notes?.includes('[REFILL_ORDER]')) ||
+        request.lead.productInterest?.startsWith('[REFILL]') ||
+        request.officerNotes?.includes('[REFILL ORDER');
+
+      if (isRefillDeal && dto.decision === ApprovalDecision.REJECT) {
+        // Find customer
+        const targetCustomer =
+          draftOrders[0]?.customer ||
+          (await tx.customer.findFirst({
+            where: {
+              OR: [
+                { convertedFromId: request.leadId },
+                { phoneNumber: request.lead.phoneNumber },
+              ],
+            },
+          }));
+
+        if (targetCustomer && request.lead.assignedToId) {
+          const doctorDirective = `⚠️ [DOCTOR CLINICAL REJECTION] Reason: "${dto.decisionReason || 'CLINICAL_DISQUALIFICATION'}". Doctor Notes: "${dto.officerNotes.trim()}". Please contact patient to clarify health feedback and adjust formulation.`;
+
+          const existingPendingFollowUp = await tx.customerFollowUp.findFirst({
+            where: {
+              customerId: targetCustomer.id,
+              status: 'PENDING',
+            },
+          });
+
+          if (existingPendingFollowUp) {
+            await tx.customerFollowUp.update({
+              where: { id: existingPendingFollowUp.id },
+              data: {
+                assignedToId: request.lead.assignedToId,
+                assignedById: user.id,
+                campaignObjective: 'DOCTOR_REJECTED_REFILL',
+                adminDirectives: doctorDirective,
+                status: 'PENDING',
+              },
+            });
+          } else {
+            await tx.customerFollowUp.create({
+              data: {
+                customerId: targetCustomer.id,
+                assignedToId: request.lead.assignedToId,
+                assignedById: user.id,
+                campaignObjective: 'DOCTOR_REJECTED_REFILL',
+                adminDirectives: doctorDirective,
+                status: 'PENDING',
+              },
             });
           }
         }
@@ -541,36 +599,44 @@ export class ApprovalsService {
 
     // Dispatch real-time live notifications based on approval outcome
     try {
+      const isRefillDeal =
+        request.lead.productInterest?.startsWith('[REFILL]') ||
+        request.officerNotes?.includes('[REFILL ORDER');
+
       if (dto.decision === ApprovalDecision.APPROVE) {
         // 1. Notify Billing and Super Admin that order is approved and ready for invoicing
         await this.notificationsService.dispatchToRole(
           [RoleType.BILLING_EXECUTIVE, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT],
           {
-            title: 'Order Approved - Ready for GST Billing',
+            title: isRefillDeal ? 'Course Refill Approved - Ready for Billing' : 'Order Approved - Ready for GST Billing',
             message: `Lead ${request.lead.leadCode} (${request.lead.customerName}) has been medically cleared. Order is confirmed and ready for GST invoicing.`,
             type: NotificationType.APPROVAL_GRANTED,
             link: '/billing',
           },
         );
 
-        // 2. Notify assigned salesperson
+        // 2. Notify assigned executive
         if (request.lead.assignedToId) {
           await this.notificationsService.createNotification({
             userId: request.lead.assignedToId,
-            title: 'Deal Approved! Final Sign-Off Granted',
-            message: `Congratulations! Lead ${request.lead.leadCode} (${request.lead.customerName}) has received doctor clearance and moved to billing.`,
+            title: isRefillDeal ? '✅ Course Refill Approved by Doctor!' : 'Deal Approved! Final Sign-Off Granted',
+            message: isRefillDeal
+              ? `Great news! Course Refill for ${request.lead.customerName} has received doctor clearance and moved to billing.`
+              : `Congratulations! Lead ${request.lead.leadCode} (${request.lead.customerName}) has received doctor clearance and moved to billing.`,
             type: NotificationType.SUCCESS,
-            link: '/sales/leads',
+            link: isRefillDeal ? '/sales/customer-care' : '/sales/leads',
           });
         }
       } else if (dto.decision === ApprovalDecision.REJECT) {
         if (request.lead.assignedToId) {
           await this.notificationsService.createNotification({
             userId: request.lead.assignedToId,
-            title: 'Deal Disqualified by Approval Doctor',
-            message: `Lead ${request.lead.leadCode} was disqualified: ${dto.officerNotes}`,
+            title: isRefillDeal ? '⚠️ Doctor Rejected Course Refill Order' : 'Deal Disqualified by Approval Doctor',
+            message: isRefillDeal
+              ? `Dr. ${user.employeeCode} rejected the refill order for ${request.lead.customerName}: "${dto.officerNotes}". Customer has been returned to your care desk for resolution.`
+              : `Lead ${request.lead.leadCode} was disqualified: ${dto.officerNotes}`,
             type: NotificationType.WARNING,
-            link: '/sales/leads',
+            link: isRefillDeal ? '/sales/customer-care' : '/sales/leads',
           });
         }
       } else {
@@ -581,7 +647,7 @@ export class ApprovalsService {
             title: 'Deal Sent Back from Approvals for Clarification',
             message: `Lead ${request.lead.leadCode} returned with doctor feedback: ${dto.officerNotes}`,
             type: NotificationType.WARNING,
-            link: '/sales/leads',
+            link: isRefillDeal ? '/sales/customer-care' : '/sales/leads',
           });
         }
       }
@@ -869,6 +935,51 @@ export class ApprovalsService {
         });
       }
 
+      // 4b. If refill order, create dedicated Customer Care Follow-Up for the originating executive
+      const isRefillDeal =
+        linkedDraftOrder?.notes?.includes('[REFILL_ORDER]') ||
+        request.lead.productInterest?.startsWith('[REFILL]') ||
+        request.officerNotes?.includes('[REFILL ORDER');
+
+      if (isRefillDeal && linkedDraftOrder?.customerId) {
+        const cancelDirective = `⚠️ [VERIFICATION CANCELLED] Reason: ${dto.cancellationReason} | Feedback: "${dto.clientFeedback}"${
+          dto.officerInternalNotes ? ` | Doctor Advice: ${dto.officerInternalNotes}` : ''
+        }`;
+
+        const existingPending = await tx.customerFollowUp.findFirst({
+          where: {
+            customerId: linkedDraftOrder.customerId,
+            status: 'PENDING',
+          },
+        });
+
+        if (existingPending) {
+          await tx.customerFollowUp.update({
+            where: { id: existingPending.id },
+            data: {
+              assignedToId: targetSalespersonId!,
+              assignedById: user.id,
+              campaignObjective: 'DOCTOR_REJECTED_REFILL',
+              adminDirectives: cancelDirective,
+              status: 'PENDING',
+              scheduledTime: scheduledDate,
+            },
+          });
+        } else {
+          await tx.customerFollowUp.create({
+            data: {
+              customerId: linkedDraftOrder.customerId,
+              assignedToId: targetSalespersonId!,
+              assignedById: user.id,
+              campaignObjective: 'DOCTOR_REJECTED_REFILL',
+              adminDirectives: cancelDirective,
+              status: 'PENDING',
+              scheduledTime: scheduledDate,
+            },
+          });
+        }
+      }
+
       // 5. Lead status history
       await tx.leadStatusHistory.create({
         data: {
@@ -905,15 +1016,22 @@ export class ApprovalsService {
       };
     });
 
-    // 7. Dispatch real-time live notification to the salesperson
+    // 7. Dispatch real-time live notification to the executive
     try {
       if (targetSalespersonId) {
+        const isRefillDeal =
+          linkedDraftOrder?.notes?.includes('[REFILL_ORDER]') ||
+          request.lead.productInterest?.startsWith('[REFILL]') ||
+          request.officerNotes?.includes('[REFILL ORDER');
+
         await this.notificationsService.createNotification({
           userId: targetSalespersonId,
           title: `⚠️ Verification Cancelled: ${request.lead.customerName || request.lead.leadCode}`,
-          message: `Client cancelled order during verification (${dto.cancellationReason}): "${dto.clientFeedback}". Scheduled callback added to your agenda.`,
+          message: isRefillDeal
+            ? `Client cancelled refill order during verification (${dto.cancellationReason}): "${dto.clientFeedback}". Scheduled callback added to your Customer Care Desk.`
+            : `Client cancelled order during verification (${dto.cancellationReason}): "${dto.clientFeedback}". Scheduled callback added to your agenda.`,
           type: NotificationType.FOLLOWUP_ASSIGNED,
-          link: '/sales/follow-ups',
+          link: isRefillDeal ? '/sales/customer-care' : '/sales/follow-ups',
         });
       }
     } catch (notifErr) {

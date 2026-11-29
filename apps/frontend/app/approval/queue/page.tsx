@@ -197,13 +197,28 @@ export default function ApprovalQueuePage() {
   const columns: Column<any>[] = [
     {
       key: 'leadCode',
-      header: 'Lead Code',
+      header: 'Lead Code / Type',
       className: 'whitespace-nowrap min-w-[130px]',
-      render: (item) => (
-        <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 whitespace-nowrap inline-block">
-          {item.lead?.leadCode || item.leadId?.slice(0, 8)}
-        </span>
-      ),
+      render: (item) => {
+        const isRefill =
+          item.order?.notes?.includes('[REFILL_ORDER]') ||
+          item.lead?.productInterest?.startsWith('[REFILL]') ||
+          item.officerNotes?.includes('[REFILL ORDER');
+
+        return (
+          <div className="space-y-1">
+            <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 whitespace-nowrap inline-block">
+              {item.lead?.leadCode || item.leadId?.slice(0, 8)}
+            </span>
+            {isRefill && (
+              <span className="flex items-center gap-1 font-bold text-[9px] uppercase tracking-wider text-emerald-800 bg-emerald-100 border border-emerald-300 px-1.5 py-0.5 rounded-md shadow-2xs">
+                <RotateCcw className="w-2.5 h-2.5 text-emerald-700" />
+                Course Refill
+              </span>
+            )}
+          </div>
+        );
+      },
     },
     {
       key: 'customer',
@@ -219,6 +234,11 @@ export default function ApprovalQueuePage() {
           <span className="text-[11px] text-slate-400 block mt-0.5">
             {[item.lead?.city, item.lead?.state].filter(Boolean).join(', ')}
           </span>
+          {item.lead?.assignedTo && (
+            <span className="text-[10px] text-slate-500 font-mono mt-0.5 block">
+              Assigned: <strong>{item.lead.assignedTo.employeeCode || item.lead.assignedTo.firstName}</strong>
+            </span>
+          )}
         </div>
       ),
     },
@@ -1049,8 +1069,16 @@ export default function ApprovalQueuePage() {
             )}
             {decision === 'REJECT' && (
               <p>
-                <strong>Permanent Disqualification:</strong> This order will transition to REJECTED / CANCELLED
-                status. Tele-sales cannot re-submit without corrective guidance.
+                <strong>Clinical Rejection & Reverse Routing:</strong> This order will transition to <strong>CANCELLED</strong> status.
+                {decideItem?.order?.notes?.includes('[REFILL_ORDER]') ||
+                decideItem?.lead?.productInterest?.startsWith('[REFILL]') ||
+                decideItem?.officerNotes?.includes('[REFILL ORDER') ? (
+                  <span className="block mt-1 text-red-950 font-bold bg-white/60 p-1.5 rounded border border-red-200">
+                    🔄 REFILL ORDER: This rejection and your clinical feedback will be automatically routed back to Follow-Up Care Executive ({decideItem.lead?.assignedTo?.employeeCode || 'Care Desk'}) in Panel 06 for direct patient resolution.
+                  </span>
+                ) : (
+                  <span> Tele-sales cannot re-submit without corrective clinical guidance.</span>
+                )}
               </p>
             )}
             {decision === 'SEND_BACK' && (

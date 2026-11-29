@@ -229,6 +229,9 @@ export class OrdersService {
           notes: [
             dto.notes?.trim(),
             dto.leadId ? `[LEAD:${dto.leadId}] [LEAD_CUSTOMER:${targetCustomerName}]` : null,
+            (dto.isRefill || user.role === RoleType.FOLLOWUP_EXECUTIVE) ? `[REFILL_ORDER] [EXECUTIVE:${user.employeeCode}]` : null,
+            dto.followUpId ? `[FOLLOWUP:${dto.followUpId}]` : null,
+            dto.customerCareNotes ? `[CARE_NOTES:${dto.customerCareNotes.trim()}]` : null,
           ].filter(Boolean).join(' | '),
           items: {
             create: orderItemsData,
@@ -266,28 +269,78 @@ export class OrdersService {
         },
       });
 
-      // If associated with a Lead, advance status to APPROVAL_REQUESTED and route directly to Approval Officer queue
-      if (dto.leadId) {
-        const lead = await tx.lead.findUnique({ where: { id: dto.leadId } });
+      // 1. If associated with a Lead, advance status to APPROVAL_REQUESTED and route directly to Approval Officer queue
+      let targetLeadId = dto.leadId;
+
+      // 2. If created as a Course Refill Order from Customer Care Desk, ensure a Refill Lead & Approval Request exist
+      const isRefillOrder = Boolean(dto.isRefill || dto.followUpId || user.role === RoleType.FOLLOWUP_EXECUTIVE);
+
+      if (!targetLeadId && isRefillOrder) {
+        if (customer.convertedFromId) {
+          targetLeadId = customer.convertedFromId;
+        } else {
+          // Create dedicated Refill retention lead record
+          const timestamp = Date.now().toString().slice(-5);
+          const leadCode = `MEL-RFL-${timestamp}`;
+          const formulationNames = orderItemsData
+            .map((it) => productMap.get(it.productId)?.name || 'Ayurvedic Medication')
+            .join(', ');
+
+          const newLead = await tx.lead.create({
+            data: {
+              leadCode,
+              customerName: customer.fullName || targetCustomerName,
+              phoneNumber: customer.phoneNumber,
+              alternatePhone: customer.alternatePhone,
+              address: customer.address ? `${customer.address}${customer.pincode ? ` - ${customer.pincode}` : ''}` : undefined,
+              city: customer.city || 'Gujarat',
+              state: customer.state || 'Gujarat',
+              productInterest: `[REFILL] ${formulationNames}`.slice(0, 255),
+              customerRequirements:
+                dto.customerCareNotes ||
+                'Monthly medication refill / course continuation requested by client during post-sales follow-up.',
+              status: LeadStatus.APPROVAL_REQUESTED,
+              assignedToId: user.id,
+              createdById: user.id,
+            },
+          });
+          targetLeadId = newLead.id;
+
+          // Connect customer to this lead if not linked
+          await tx.customer.update({
+            where: { id: customer.id },
+            data: { convertedFromId: newLead.id },
+          });
+        }
+      }
+
+      if (targetLeadId) {
+        const lead = await tx.lead.findUnique({ where: { id: targetLeadId } });
         if (lead) {
           await tx.lead.update({
-            where: { id: dto.leadId },
-            data: { status: LeadStatus.APPROVAL_REQUESTED },
+            where: { id: targetLeadId },
+            data: {
+              status: LeadStatus.APPROVAL_REQUESTED,
+              // If refill order, ensure assignedToId points to this follow-up executive
+              ...(isRefillOrder ? { assignedToId: user.id } : {}),
+            },
           });
 
           await tx.leadStatusHistory.create({
             data: {
-              leadId: dto.leadId,
+              leadId: targetLeadId,
               fromStatus: lead.status,
               toStatus: LeadStatus.APPROVAL_REQUESTED,
               changedById: user.id,
-              reason: `Prescription Order ${orderNumber} (₹${order.totalAmount}) created by ${user.employeeCode} - Submitted for doctor clinical approval`,
+              reason: isRefillOrder
+                ? `Course Refill Order ${orderNumber} (₹${order.totalAmount}) created by ${user.employeeCode} - Forwarded for Doctor Clinical Approval`
+                : `Prescription Order ${orderNumber} (₹${order.totalAmount}) created by ${user.employeeCode} - Submitted for doctor clinical approval`,
             },
           });
 
           // Create or link ApprovalRequest for this lead
           const existingApproval = await tx.approvalRequest.findFirst({
-            where: { leadId: dto.leadId, decision: null },
+            where: { leadId: targetLeadId, decision: null },
           });
           const formulationSummary = orderItemsData
             .map((it) => {
@@ -295,11 +348,14 @@ export class OrdersService {
               return `${p?.name || 'Formulation'} (×${it.quantity})`;
             })
             .join(', ');
-          const noteText = `Formulations: ${formulationSummary} | Order ${orderNumber} (₹${order.totalAmount})`;
+          const noteText = isRefillOrder
+            ? `[REFILL ORDER - COURSE CONTINUATION] Formulations: ${formulationSummary} | Order ${orderNumber} (₹${order.totalAmount})${dto.customerCareNotes ? ` | Care Notes: ${dto.customerCareNotes}` : ''}`
+            : `Formulations: ${formulationSummary} | Order ${orderNumber} (₹${order.totalAmount})`;
+
           if (!existingApproval) {
             await tx.approvalRequest.create({
               data: {
-                leadId: dto.leadId,
+                leadId: targetLeadId,
                 officerNotes: noteText,
               },
             });
@@ -311,6 +367,26 @@ export class OrdersService {
               },
             });
           }
+        }
+      }
+
+      // If created from an active Customer Care follow-up, record consultation log
+      if (dto.followUpId) {
+        try {
+          const followUp = await tx.customerFollowUp.findUnique({ where: { id: dto.followUpId } });
+          if (followUp) {
+            await tx.customerFollowUpLog.create({
+              data: {
+                followUpId: dto.followUpId,
+                callerId: user.id,
+                disposition: 'CONNECTED_REFILL_WANTED',
+                consultationNotes: `[REFILL CREATED] Customer confirmed course continuation. Prescription Order ${orderNumber} (₹${order.totalAmount}) created and forwarded for Doctor Clinical Approval.${dto.customerCareNotes ? ` Notes: ${dto.customerCareNotes}` : ''}`,
+                refillRequested: true,
+              },
+            });
+          }
+        } catch (logErr) {
+          this.logger.warn(`Could not log customer follow-up record for refill order: ${logErr}`);
         }
       }
 
@@ -340,7 +416,17 @@ export class OrdersService {
 
     // Dispatch real-time live notification
     try {
-      if (dto.leadId) {
+      if (dto.isRefill || dto.followUpId || user.role === RoleType.FOLLOWUP_EXECUTIVE) {
+        await this.notificationsService.dispatchToRole(
+          [RoleType.APPROVAL_OFFICER, RoleType.SUPER_ADMIN],
+          {
+            title: '🔄 Course Refill Order Awaiting Doctor Approval',
+            message: `Course Refill Order ${createdOrder.orderNumber} for patient ${customer.fullName || customer.customerCode} (₹${createdOrder.totalAmount.toFixed(2)}) submitted by ${user.employeeCode} (${user.firstName}) for medical clearance.`,
+            type: NotificationType.REVIEW_REQUESTED,
+            link: '/approval/queue',
+          },
+        );
+      } else if (dto.leadId) {
         await this.notificationsService.dispatchToRole(
           [RoleType.APPROVAL_OFFICER, RoleType.SUPER_ADMIN],
           {

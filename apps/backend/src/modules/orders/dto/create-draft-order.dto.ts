@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsArray,
+  IsBoolean,
   IsEnum,
   IsInt,
   IsNotEmpty,
@@ -113,4 +114,19 @@ export class CreateDraftOrderDto {
   @IsOptional()
   @IsString()
   notes?: string;
+
+  @ApiPropertyOptional({ description: 'Customer Care Follow-Up UUID if generated from Customer Care Desk' })
+  @IsOptional()
+  @IsUUID()
+  followUpId?: string;
+
+  @ApiPropertyOptional({ description: 'Flag indicating whether this is a repeat course continuation / refill order', default: false })
+  @IsOptional()
+  @IsBoolean()
+  isRefill?: boolean;
+
+  @ApiPropertyOptional({ description: 'Customer care clinical rationale or patient feedback summary' })
+  @IsOptional()
+  @IsString()
+  customerCareNotes?: string;
 }

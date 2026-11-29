@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { useAuth } from '../../../context/auth-context';
 import { apiClient, getErrorMessage } from '../../../lib/api-client';
@@ -30,7 +30,10 @@ import {
   ArrowRight,
   X,
   Check,
+  RotateCcw,
+  AlertTriangle,
 } from 'lucide-react';
+import { CreateRefillOrderModal } from '../../../components/customer-care/create-refill-order-modal';
 
 export default function CustomerCareFollowUpPage() {
   const { user } = useAuth();
@@ -40,7 +43,10 @@ export default function CustomerCareFollowUpPage() {
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [search, setSearch] = useState('');
-  const [statusTab, setStatusTab] = useState<'PENDING' | 'COMPLETED' | 'ALL'>('PENDING');
+  const [statusTab, setStatusTab] = useState<'PENDING' | 'COMPLETED' | 'REJECTED' | 'ALL'>('PENDING');
+
+  // Refill Order Modal state
+  const [isRefillModalOpen, setIsRefillModalOpen] = useState(false);
 
   // Active tab on right panel
   const [rightTab, setRightTab] = useState<'consultation' | 'orders' | 'history'>('consultation');
@@ -67,7 +73,7 @@ export default function CustomerCareFollowUpPage() {
       setError(null);
 
       const params = new URLSearchParams();
-      if (statusTab !== 'ALL') params.append('status', statusTab);
+      if (statusTab !== 'ALL' && statusTab !== 'REJECTED') params.append('status', statusTab);
       if (search.trim()) params.append('search', search.trim());
 
       const res = await apiClient.get(`/customer-followups/my?${params.toString()}`);
@@ -87,6 +93,27 @@ export default function CustomerCareFollowUpPage() {
       setIsLoadingQueue(false);
     }
   };
+
+  const doctorRejectedCount = useMemo(() => {
+    return followUps.filter(
+      (f: any) =>
+        f.campaignObjective === 'DOCTOR_REJECTED_REFILL' ||
+        f.adminDirectives?.includes('[DOCTOR') ||
+        f.adminDirectives?.includes('[VERIFICATION CANCELLED]')
+    ).length;
+  }, [followUps]);
+
+  const displayedFollowUps = useMemo(() => {
+    if (statusTab === 'REJECTED') {
+      return followUps.filter(
+        (f: any) =>
+          f.campaignObjective === 'DOCTOR_REJECTED_REFILL' ||
+          f.adminDirectives?.includes('[DOCTOR') ||
+          f.adminDirectives?.includes('[VERIFICATION CANCELLED]')
+      );
+    }
+    return followUps;
+  }, [followUps, statusTab]);
 
   useEffect(() => {
     fetchFollowUps();
@@ -292,6 +319,26 @@ export default function CustomerCareFollowUpPage() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => setStatusTab('REJECTED')}
+                  className={`flex-1 py-1 px-1 rounded-md transition cursor-pointer flex items-center justify-center gap-1 ${
+                    statusTab === 'REJECTED'
+                      ? 'bg-red-600 text-white shadow-2xs font-extrabold'
+                      : 'text-red-700 hover:bg-red-50'
+                  }`}
+                >
+                  <span>Rejected</span>
+                  {doctorRejectedCount > 0 && (
+                    <span
+                      className={`px-1.5 py-0.2 rounded-full text-[9px] font-black ${
+                        statusTab === 'REJECTED' ? 'bg-white text-red-700' : 'bg-red-600 text-white'
+                      }`}
+                    >
+                      {doctorRejectedCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
                   onClick={() => setStatusTab('ALL')}
                   className={`flex-1 py-1 rounded-md transition cursor-pointer ${
                     statusTab === 'ALL' ? 'bg-white text-slate-900 shadow-2xs font-extrabold' : 'text-slate-600'
@@ -321,15 +368,19 @@ export default function CustomerCareFollowUpPage() {
             <CardContent className="p-2 space-y-1.5 max-h-[620px] overflow-y-auto">
               {isLoadingQueue ? (
                 <div className="py-12 text-center text-xs text-slate-400">Loading assigned queue...</div>
-              ) : followUps.length === 0 ? (
+              ) : displayedFollowUps.length === 0 ? (
                 <div className="py-12 text-center text-xs text-slate-400">
                   No clients in queue for this filter.
                 </div>
               ) : (
-                followUps.map((item) => {
+                displayedFollowUps.map((item: any) => {
                   const isSelected = selectedFollowUp?.id === item.id;
                   const isPending = item.status === 'PENDING';
                   const cust = item.customer;
+                  const isDoctorRejected =
+                    item.campaignObjective === 'DOCTOR_REJECTED_REFILL' ||
+                    item.adminDirectives?.includes('[DOCTOR') ||
+                    item.adminDirectives?.includes('[VERIFICATION CANCELLED]');
 
                   return (
                     <div
@@ -337,7 +388,11 @@ export default function CustomerCareFollowUpPage() {
                       onClick={() => setSelectedFollowUp(item)}
                       className={`p-3 rounded-xl border transition cursor-pointer space-y-1.5 ${
                         isSelected
-                          ? 'border-emerald-700 bg-emerald-50/70 shadow-sm ring-1 ring-emerald-700'
+                          ? isDoctorRejected
+                            ? 'border-red-600 bg-red-50/70 shadow-sm ring-1 ring-red-600'
+                            : 'border-emerald-700 bg-emerald-50/70 shadow-sm ring-1 ring-emerald-700'
+                          : isDoctorRejected
+                          ? 'border-red-200 bg-red-50/40 hover:bg-red-50'
                           : 'border-slate-100 hover:bg-slate-50'
                       }`}
                     >
@@ -346,17 +401,24 @@ export default function CustomerCareFollowUpPage() {
                           {cust?.customerCode || 'CLIENT'}
                         </span>
                         <div className="flex items-center gap-1.5">
-                          <span
-                            className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full border ${
-                              item.status === 'COMPLETED'
-                                ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                                : item.status === 'RESCHEDULED'
-                                ? 'bg-purple-100 text-purple-900 border-purple-300'
-                                : 'bg-amber-100 text-amber-900 border-amber-300'
-                            }`}
-                          >
-                            {item.status}
-                          </span>
+                          {isDoctorRejected ? (
+                            <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full border bg-red-100 text-red-900 border-red-300 flex items-center gap-1 animate-pulse">
+                              <AlertCircle className="w-2.5 h-2.5 text-red-600" />
+                              Doctor Rejected
+                            </span>
+                          ) : (
+                            <span
+                              className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full border ${
+                                item.status === 'COMPLETED'
+                                  ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                  : item.status === 'RESCHEDULED'
+                                  ? 'bg-purple-100 text-purple-900 border-purple-300'
+                                  : 'bg-amber-100 text-amber-900 border-amber-300'
+                              }`}
+                            >
+                              {item.status}
+                            </span>
+                          )}
 
                           {/* Quick Done Checkmark on Hover */}
                           {isPending && (
@@ -497,7 +559,19 @@ export default function CustomerCareFollowUpPage() {
                       <span>Call Client</span>
                     </button>
 
-                    {/* 2. Direct Confirm / Complete Button (Opens Mandatory Details Form) */}
+                    {/* 2. Create Refill Order Button */}
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      onClick={() => setIsRefillModalOpen(true)}
+                      className="bg-emerald-800 hover:bg-emerald-900 text-white font-extrabold shadow-sm text-xs flex items-center gap-1.5 cursor-pointer"
+                      icon={<RotateCcw className="w-3.5 h-3.5" />}
+                    >
+                      + Create Refill Order
+                    </Button>
+
+                    {/* 3. Direct Confirm / Complete Button (Opens Mandatory Details Form) */}
                     {selectedFollowUp.status === 'PENDING' ? (
                       <Button
                         variant="primary"
@@ -517,8 +591,41 @@ export default function CustomerCareFollowUpPage() {
                   </div>
                 </div>
 
-                {/* Super Admin Directive Callout */}
-                {selectedFollowUp.adminDirectives && (
+                {/* Doctor Rejection or Super Admin Directive Callout */}
+                {selectedFollowUp.campaignObjective === 'DOCTOR_REJECTED_REFILL' ||
+                selectedFollowUp.adminDirectives?.includes('[DOCTOR') ||
+                selectedFollowUp.adminDirectives?.includes('[VERIFICATION CANCELLED]') ? (
+                  <div className="rounded-2xl border-2 border-red-300 bg-red-50/90 p-4 space-y-2.5 shadow-xs animate-in fade-in">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-red-200/80 pb-2">
+                      <div className="flex items-center gap-2">
+                        <span className="px-2.5 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider bg-red-600 text-white flex items-center gap-1">
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          Doctor Clinical Rejection
+                        </span>
+                        <span className="text-xs font-bold text-red-950">
+                          Clearance Denied by Medical Verification Desk • Direct Action Required
+                        </span>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => setIsRefillModalOpen(true)}
+                        className="bg-red-700 hover:bg-red-800 text-white font-black text-xs shadow-xs cursor-pointer flex items-center gap-1 shrink-0"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        Adjust & Re-submit Refill ➔
+                      </Button>
+                    </div>
+                    <div className="bg-white/90 rounded-xl p-3 border border-red-200 text-xs text-red-950 space-y-1">
+                      <span className="text-[10px] uppercase font-mono font-bold text-red-700 tracking-wider block">
+                        Doctor Clinical Findings & Feedback:
+                      </span>
+                      <p className="whitespace-pre-line text-xs font-medium font-mono text-slate-800">
+                        {selectedFollowUp.adminDirectives}
+                      </p>
+                    </div>
+                  </div>
+                ) : selectedFollowUp.adminDirectives ? (
                   <div className="rounded-xl border-2 border-amber-300 bg-amber-50/70 p-3.5 space-y-1">
                     <div className="flex items-center gap-2">
                       <span className="px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-amber-600 text-white">
@@ -532,7 +639,7 @@ export default function CustomerCareFollowUpPage() {
                       &quot;{selectedFollowUp.adminDirectives}&quot;
                     </p>
                   </div>
-                )}
+                ) : null}
               </div>
 
               {/* Right Workspace Segmented Tabs */}
@@ -711,27 +818,50 @@ export default function CustomerCareFollowUpPage() {
                     </div>
 
                     {/* Refill Checkbox & Action Buttons */}
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100">
-                      <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-800">
-                        <input
-                          type="checkbox"
-                          checked={refillRequested}
-                          onChange={(e) => setRefillRequested(e.target.checked)}
-                          className="w-4 h-4 rounded text-emerald-700 cursor-pointer"
-                        />
-                        <span>Client requested monthly medication refill / continuation</span>
-                      </label>
+                    <div className="space-y-3 pt-2 border-t border-slate-100">
+                      {refillRequested && (
+                        <div className="rounded-xl border-2 border-emerald-300 bg-emerald-50/90 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs animate-in fade-in">
+                          <div className="flex items-center gap-2">
+                            <Sparkles className="w-4 h-4 text-emerald-700 shrink-0" />
+                            <span className="text-xs font-bold text-emerald-950">
+                              Course Refill Confirmed! Ready to book this client&apos;s repeat formulation order for doctor verification?
+                            </span>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="primary"
+                            size="sm"
+                            onClick={() => setIsRefillModalOpen(true)}
+                            className="bg-emerald-800 hover:bg-emerald-900 text-white font-black text-xs shadow-xs cursor-pointer shrink-0 flex items-center gap-1.5"
+                            icon={<RotateCcw className="w-3.5 h-3.5" />}
+                          >
+                            Open Refill Order Form ➔
+                          </Button>
+                        </div>
+                      )}
 
-                      <div className="flex items-center gap-2">
-                        <Button
-                          type="submit"
-                          variant="primary"
-                          size="sm"
-                          isLoading={isSubmittingLog}
-                          className="bg-emerald-800 hover:bg-emerald-900 text-white font-extrabold px-6 shadow-md text-xs cursor-pointer"
-                        >
-                          Save Mandatory Details & Mark Completed ➔
-                        </Button>
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <label className="flex items-center gap-2 cursor-pointer font-bold text-slate-800">
+                          <input
+                            type="checkbox"
+                            checked={refillRequested}
+                            onChange={(e) => setRefillRequested(e.target.checked)}
+                            className="w-4 h-4 rounded text-emerald-700 cursor-pointer"
+                          />
+                          <span>Client requested monthly medication refill / continuation</span>
+                        </label>
+
+                        <div className="flex items-center gap-2">
+                          <Button
+                            type="submit"
+                            variant="primary"
+                            size="sm"
+                            isLoading={isSubmittingLog}
+                            className="bg-emerald-800 hover:bg-emerald-900 text-white font-extrabold px-6 shadow-md text-xs cursor-pointer"
+                          >
+                            Save Mandatory Details & Mark Completed ➔
+                          </Button>
+                        </div>
                       </div>
                     </div>
                   </form>
@@ -781,9 +911,19 @@ export default function CustomerCareFollowUpPage() {
                               <span className="text-[11px] text-slate-500 uppercase font-mono">{ord.paymentMode}</span>
                             </div>
 
-                            <span className="font-mono font-black text-slate-900 text-sm">
-                              ₹{Number(ord.totalAmount).toLocaleString('en-IN')}
-                            </span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setIsRefillModalOpen(true)}
+                                className="px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-emerald-100/70 text-emerald-900 border border-emerald-300 hover:bg-emerald-200 transition cursor-pointer flex items-center gap-1"
+                              >
+                                <RotateCcw className="w-3 h-3 text-emerald-800" />
+                                <span>Repeat (Refill)</span>
+                              </button>
+                              <span className="font-mono font-black text-slate-900 text-sm">
+                                ₹{Number(ord.totalAmount).toLocaleString('en-IN')}
+                              </span>
+                            </div>
                           </div>
 
                           {/* Line Items */}
@@ -1042,6 +1182,22 @@ export default function CustomerCareFollowUpPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {/* Refill Order Creation Modal */}
+      {isRefillModalOpen && selectedFollowUp && (
+        <CreateRefillOrderModal
+          isOpen={isRefillModalOpen}
+          onClose={() => setIsRefillModalOpen(false)}
+          customer={selectedFollowUp.customer}
+          followUpId={selectedFollowUp.id}
+          onOrderCreated={(order) => {
+            setSuccessMsg(
+              `Refill Order ${order.orderNumber || ''} successfully generated and submitted to Doctor Approval Desk!`
+            );
+            fetchFollowUps();
+          }}
+        />
       )}
     </div>
   );
