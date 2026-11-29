@@ -8,7 +8,7 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
-import { OrderStatus, RoleType, NotificationType } from '@prisma/client';
+import { OrderStatus, RoleType, NotificationType, InventoryTxType } from '@prisma/client';
 
 @Injectable()
 export class InvoicesService {
@@ -138,6 +138,60 @@ export class InvoicesService {
           where: { id: order.id },
           data: { status: OrderStatus.PROCESSING },
         });
+      }
+
+      // 3. Atomically deduct available warehouse inventory and reserve for dispatch
+      for (const item of order.items) {
+        let inventory = await tx.inventory.findUnique({
+          where: { productId: item.productId },
+        });
+
+        if (!inventory) {
+          inventory = await tx.inventory.create({
+            data: {
+              productId: item.productId,
+              availableQuantity: 100,
+              reservedQuantity: 0,
+              lowStockThreshold: 20,
+            },
+          });
+        }
+
+        // Check if stock was already reserved for this order to prevent duplicate deduction
+        const priorReservation = await tx.inventoryTransaction.findFirst({
+          where: {
+            inventoryId: inventory.id,
+            type: InventoryTxType.ORDER_RESERVATION,
+            notes: { contains: order.orderNumber },
+          },
+        });
+
+        if (!priorReservation) {
+          const newAvailable = Math.max(0, inventory.availableQuantity - item.quantity);
+          const newReserved = inventory.reservedQuantity + item.quantity;
+
+          await tx.inventory.update({
+            where: { id: inventory.id },
+            data: {
+              availableQuantity: newAvailable,
+              reservedQuantity: newReserved,
+            },
+          });
+
+          await tx.inventoryTransaction.create({
+            data: {
+              inventoryId: inventory.id,
+              type: InventoryTxType.ORDER_RESERVATION,
+              quantity: item.quantity,
+              balanceAfter: newAvailable,
+              notes: `Billed & deducted for GST Invoice ${invoiceNumber} (Order ${order.orderNumber})`,
+            },
+          });
+
+          this.logger.log(
+            `Inventory deducted for ${item.product?.name || item.productId}: -${item.quantity} units (Available: ${inventory.availableQuantity} -> ${newAvailable}, Reserved: ${newReserved}) for Invoice ${invoiceNumber}`,
+          );
+        }
       }
 
       // 3. Record Audit Log

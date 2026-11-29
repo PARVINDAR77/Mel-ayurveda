@@ -797,8 +797,8 @@ export class OrdersService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      // If confirmed, release reserved stock back to available
-      if (order.status === OrderStatus.CONFIRMED) {
+      // If confirmed or processing (billed), release reserved stock back to available
+      if (order.status === OrderStatus.CONFIRMED || order.status === OrderStatus.PROCESSING) {
         for (const item of order.items) {
           const inv = await tx.inventory.findUnique({
             where: { productId: item.productId },
