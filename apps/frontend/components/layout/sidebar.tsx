@@ -106,6 +106,7 @@ function SidebarContent({ onClose }: SidebarProps) {
             items: [
               { href: '/admin/orders', label: 'Order Management', icon: Package },
               { href: '/billing', label: 'Billing & Stock Desk', icon: FileText },
+              { href: '/management/invoices?tab=gst-settings', label: 'GST Tax Invoicing (+/-)', icon: ShieldCheck },
               { href: '/billing?tab=history', label: 'Billing History', icon: History },
               { href: '/admin/products', label: 'Products & Formulations', icon: Leaf },
               { href: '/management/dispatch', label: 'Courier Dispatch', icon: Truck },
@@ -348,7 +349,9 @@ function SidebarContent({ onClose }: SidebarProps) {
                 let isActive = false;
                 if (itemTab) {
                   if (pathname === itemPath) {
-                    if (currentTab) {
+                    if (user?.role === 'SUPER_ADMIN' && itemPath === '/management/invoices') {
+                      isActive = true;
+                    } else if (currentTab) {
                       isActive = currentTab === itemTab;
                     } else {
                       if (itemPath === '/management/invoices' && itemTab === 'history') {

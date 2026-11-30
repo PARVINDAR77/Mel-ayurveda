@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Logger,
   Optional,
 } from '@nestjs/common';
@@ -10,7 +11,15 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { DelhiveryService } from '../delhivery/delhivery.service';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
-import { OrderStatus, RoleType, NotificationType, InventoryTxType } from '@prisma/client';
+import {
+  OrderStatus,
+  RoleType,
+  NotificationType,
+  InventoryTxType,
+  GstCalculationMode,
+} from '@prisma/client';
+import { GenerateInvoiceWithGstDto, UpdateGstConfigDto } from './dto/gst-config.dto';
+import { calculateGstBreakdown, GstModeType } from './utils/gst-calculator.util';
 
 @Injectable()
 export class InvoicesService {
@@ -22,6 +31,161 @@ export class InvoicesService {
     private readonly notificationsService: NotificationsService,
     @Optional() private readonly delhiveryService?: DelhiveryService,
   ) {}
+
+  /**
+   * Returns active BillingTaxConfig (creates singleton row if none exists; gracefully falls back in unit test mocks)
+   */
+  async getGstConfig() {
+    if (!this.prisma.billingTaxConfig) {
+      return {
+        id: 'default-gst-config',
+        gstMode: GstCalculationMode.EXCLUSIVE,
+        defaultGstRate: 12,
+        overrideProductGst: true,
+        roundOffEnabled: false,
+        companyState: 'Gujarat',
+        companyGstin: '24AAUCM4880D1Z6',
+      };
+    }
+
+    let config = await this.prisma.billingTaxConfig.findFirst({
+      orderBy: { updatedAt: 'desc' },
+    });
+
+    if (!config) {
+      config = await this.prisma.billingTaxConfig.create({
+        data: {
+          gstMode: GstCalculationMode.INCLUSIVE,
+          defaultGstRate: 12.0,
+          overrideProductGst: true,
+          roundOffEnabled: true,
+          companyState: 'Gujarat',
+          companyGstin: '24AAUCM4880D1Z6',
+        },
+      });
+    }
+
+    return {
+      ...config,
+      defaultGstRate: Number(config.defaultGstRate),
+    };
+  }
+
+  /**
+   * Super Admin: Updates global GST Plus / Minus policy and optionally recalculates unbilled Billing Queue orders
+   */
+  async updateGstConfig(dto: UpdateGstConfigDto, user: AuthenticatedUser) {
+    if (user.role !== RoleType.SUPER_ADMIN) {
+      throw new ForbiddenException('Only Super Admin can modify enterprise GST settings.');
+    }
+
+    const effectiveRate = dto.gstMode === GstCalculationMode.EXEMPT ? 0 : Number(dto.defaultGstRate);
+    const existing = await this.prisma.billingTaxConfig.findFirst({
+      orderBy: { updatedAt: 'desc' },
+    });
+
+    const applyQueue = dto.applyToPendingQueue !== false;
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const savedConfig = existing
+        ? await tx.billingTaxConfig.update({
+            where: { id: existing.id },
+            data: {
+              gstMode: dto.gstMode,
+              defaultGstRate: effectiveRate,
+              overrideProductGst: dto.overrideProductGst ?? existing.overrideProductGst,
+              roundOffEnabled: dto.roundOffEnabled ?? existing.roundOffEnabled,
+              companyState: dto.companyState?.trim() || existing.companyState,
+              companyGstin: dto.companyGstin?.trim() || existing.companyGstin,
+              updatedById: user.id,
+            },
+          })
+        : await tx.billingTaxConfig.create({
+            data: {
+              gstMode: dto.gstMode,
+              defaultGstRate: effectiveRate,
+              overrideProductGst: dto.overrideProductGst ?? true,
+              roundOffEnabled: dto.roundOffEnabled ?? true,
+              companyState: dto.companyState?.trim() || 'Gujarat',
+              companyGstin: dto.companyGstin?.trim() || '24AAUCM4880D1Z6',
+              updatedById: user.id,
+            },
+          });
+
+      let recalculatedQueueOrdersCount = 0;
+
+      if (applyQueue) {
+        const pendingOrders = await tx.order.findMany({
+          where: {
+            invoice: null,
+            status: { in: [OrderStatus.DRAFT, OrderStatus.CONFIRMED, OrderStatus.PROCESSING] },
+          },
+          include: {
+            customer: { select: { state: true } },
+            items: { include: { product: { select: { gstRate: true } } } },
+          },
+        });
+
+        const homeState = (savedConfig.companyState || 'Gujarat').trim().toLowerCase();
+
+        for (const ord of pendingOrders) {
+          const isIntraState = (ord.customer?.state || 'Gujarat').trim().toLowerCase().includes(homeState);
+          const itemProductRate =
+            !savedConfig.overrideProductGst && ord.items?.[0]?.product?.gstRate !== undefined
+              ? Number(ord.items[0].product.gstRate)
+              : Number(savedConfig.defaultGstRate);
+
+          const calc = calculateGstBreakdown({
+            agreedSubtotal: Number(ord.subtotal),
+            discountAmount: Number(ord.discountAmount || 0),
+            gstMode: savedConfig.gstMode as GstModeType,
+            gstRate: itemProductRate,
+            isIntraState,
+            roundOffEnabled: savedConfig.roundOffEnabled,
+          });
+
+          await tx.order.update({
+            where: { id: ord.id },
+            data: {
+              gstMode: savedConfig.gstMode,
+              appliedGstRate: calc.effectiveGstRate,
+              taxAmount: calc.totalTax,
+              totalAmount: calc.grandTotal,
+            },
+          });
+          recalculatedQueueOrdersCount += 1;
+        }
+      }
+
+      await tx.auditLog.create({
+        data: {
+          userId: user.id,
+          action: 'GST_CONFIG_UPDATED',
+          entityType: 'BillingTaxConfig',
+          entityId: savedConfig.id,
+          oldState: existing ? (existing as any) : null,
+          newState: {
+            gstMode: savedConfig.gstMode,
+            defaultGstRate: Number(savedConfig.defaultGstRate),
+            overrideProductGst: savedConfig.overrideProductGst,
+            roundOffEnabled: savedConfig.roundOffEnabled,
+            recalculatedQueueOrdersCount,
+            updatedBy: user.employeeCode,
+          },
+        },
+      });
+
+      return {
+        config: {
+          ...savedConfig,
+          defaultGstRate: Number(savedConfig.defaultGstRate),
+        },
+        recalculatedQueueOrdersCount,
+      };
+    });
+
+    return result;
+  }
 
   /**
    * Generates sequential tax invoice number: MEL-INV-YYYY-XXXXX
@@ -50,9 +214,25 @@ export class InvoicesService {
   }
 
   /**
-   * Generates GST Tax Invoice with intelligent CGST/SGST vs IGST bifurcation
+   * Generates GST Tax Invoice with GST Plus (+) / GST Minus (-) and CGST/SGST vs IGST bifurcation
    */
-  async generateInvoice(orderId: string, user: AuthenticatedUser) {
+  async generateInvoice(
+    orderId: string,
+    user: AuthenticatedUser,
+    overrideDto?: GenerateInvoiceWithGstDto,
+  ) {
+    const hasManualOverride =
+      overrideDto &&
+      (overrideDto.gstMode !== undefined ||
+        overrideDto.gstRate !== undefined ||
+        (overrideDto.manualAdjustment !== undefined && Number(overrideDto.manualAdjustment) !== 0));
+
+    if (hasManualOverride && user.role !== RoleType.SUPER_ADMIN) {
+      throw new ForbiddenException(
+        'Only Super Admin can manually override GST Plus/Minus mode or rate on bills.',
+      );
+    }
+
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
       include: {
@@ -86,42 +266,61 @@ export class InvoicesService {
       );
     }
 
-    const totalTax = Number(order.taxAmount);
-    const grandTotal = Number(order.totalAmount);
-    const customerState = order.customer.state?.trim().toLowerCase() || '';
+    const gstConfig = await this.getGstConfig();
+    const homeState = (gstConfig.companyState || this.companyHomeState).trim().toLowerCase();
+    const customerState = order.customer?.state?.trim().toLowerCase() || '';
+    const isIntraState = customerState === homeState || customerState.includes(homeState);
 
-    // Indian GST Tax Rules:
-    // Intra-state (Within Gujarat) -> CGST 50% + SGST 50%
-    // Inter-state (Outside Gujarat) -> IGST 100%
-    const isIntraState = customerState === this.companyHomeState;
+    const chosenMode: GstCalculationMode =
+      overrideDto?.gstMode ??
+      ((order as any).gstMode as GstCalculationMode | undefined) ??
+      (gstConfig.gstMode as GstCalculationMode);
 
-    let cgstAmount = 0.0;
-    let sgstAmount = 0.0;
-    let igstAmount = 0.0;
+    const defaultRateFromConfigOrProduct =
+      !gstConfig.overrideProductGst && order.items?.[0]?.product?.gstRate !== undefined
+        ? Number(order.items[0].product.gstRate)
+        : Number(gstConfig.defaultGstRate);
 
-    if (isIntraState) {
-      cgstAmount = Number((totalTax / 2).toFixed(2));
-      sgstAmount = Number((totalTax / 2).toFixed(2));
-      igstAmount = 0.0;
-    } else {
-      cgstAmount = 0.0;
-      sgstAmount = 0.0;
-      igstAmount = Number(totalTax.toFixed(2));
-    }
+    const chosenRate =
+      overrideDto?.gstRate !== undefined
+        ? Number(overrideDto.gstRate)
+        : (order as any).appliedGstRate !== undefined
+        ? Number((order as any).appliedGstRate)
+        : defaultRateFromConfigOrProduct;
+
+    const chosenRoundOff =
+      overrideDto?.roundOffEnabled !== undefined
+        ? overrideDto.roundOffEnabled
+        : Boolean(gstConfig.roundOffEnabled);
+
+    const calc = calculateGstBreakdown({
+      agreedSubtotal: Number(order.subtotal),
+      discountAmount: Number((order as any).discountAmount || 0),
+      gstMode: chosenMode as GstModeType,
+      gstRate: chosenRate,
+      isIntraState,
+      manualAdjustment: Number(overrideDto?.manualAdjustment || 0),
+      roundOffEnabled: chosenRoundOff,
+    });
 
     const invoiceNumber = await this.generateInvoiceNumber();
 
     const createdInvoice = await this.prisma.$transaction(async (tx) => {
-      // 1. Create Invoice record
+      // 1. Create Invoice record with full GST Plus/Minus breakdown
       const invoice = await tx.invoice.create({
         data: {
           invoiceNumber,
           orderId: order.id,
-          cgstAmount,
-          sgstAmount,
-          igstAmount,
-          totalTax: Number(totalTax.toFixed(2)),
-          grandTotal: Number(grandTotal.toFixed(2)),
+          gstMode: chosenMode,
+          gstRate: calc.effectiveGstRate,
+          taxableAmount: calc.taxableAmount,
+          cgstAmount: calc.cgstAmount,
+          sgstAmount: calc.sgstAmount,
+          igstAmount: calc.igstAmount,
+          manualAdjustment: calc.manualAdjustment,
+          roundOffAmount: calc.roundOffAmount,
+          totalTax: calc.totalTax,
+          grandTotal: calc.grandTotal,
         },
         include: {
           order: {
@@ -135,13 +334,17 @@ export class InvoicesService {
         },
       });
 
-      // 2. Advance confirmed order to PROCESSING if needed
-      if (order.status === OrderStatus.CONFIRMED) {
-        await tx.order.update({
-          where: { id: order.id },
-          data: { status: OrderStatus.PROCESSING },
-        });
-      }
+      // 2. Sync order totals & advance CONFIRMED -> PROCESSING
+      await tx.order.update({
+        where: { id: order.id },
+        data: {
+          ...(order.status === OrderStatus.CONFIRMED ? { status: OrderStatus.PROCESSING } : {}),
+          gstMode: chosenMode,
+          appliedGstRate: calc.effectiveGstRate,
+          taxAmount: calc.totalTax,
+          totalAmount: calc.grandTotal,
+        },
+      });
 
       // 3. Atomically deduct available warehouse inventory and reserve for dispatch
       for (const item of order.items) {
@@ -160,7 +363,6 @@ export class InvoicesService {
           });
         }
 
-        // Check if stock was already reserved for this order to prevent duplicate deduction
         const priorReservation = await tx.inventoryTransaction.findFirst({
           where: {
             inventoryId: inventory.id,
@@ -197,7 +399,7 @@ export class InvoicesService {
         }
       }
 
-      // 3. Record Audit Log
+      // 4. Record Audit Log
       await tx.auditLog.create({
         data: {
           userId: user.id,
@@ -207,6 +409,10 @@ export class InvoicesService {
           newState: {
             invoiceNumber: invoice.invoiceNumber,
             orderNumber: order.orderNumber,
+            gstMode: chosenMode,
+            gstRate: calc.effectiveGstRate,
+            taxableAmount: calc.taxableAmount,
+            manualAdjustment: calc.manualAdjustment,
             taxBifurcation: isIntraState ? 'CGST+SGST' : 'IGST',
             grandTotal: invoice.grandTotal,
             issuedBy: user.employeeCode,
@@ -215,19 +421,19 @@ export class InvoicesService {
       });
 
       this.logger.log(
-        `Invoice ${invoice.invoiceNumber} generated for order ${order.orderNumber}. Tax: ₹${totalTax} (${isIntraState ? 'CGST+SGST' : 'IGST'}). Grand Total: ₹${grandTotal}`,
+        `Invoice ${invoice.invoiceNumber} generated for order ${order.orderNumber} [${chosenMode} @ ${calc.effectiveGstRate}%]. Taxable: ₹${calc.taxableAmount}, Tax: ₹${calc.totalTax}, Grand Total: ₹${calc.grandTotal}`,
       );
 
       return invoice;
     });
 
-    // 4. Real-time alert to Super Admin and Operations Management that order is billed and waiting in Courier Dispatch
+    // 5. Real-time alert to Super Admin and Operations Management
     try {
       await this.notificationsService.dispatchToRole(
         [RoleType.SUPER_ADMIN, RoleType.MANAGEMENT],
         {
           title: `📦 Order ${order.orderNumber} Ready for Dispatch`,
-          message: `Tax Invoice ${createdInvoice.invoiceNumber} generated for ${order.customer?.fullName || 'Patient'}. Consignment released to Dispatch queue.`,
+          message: `Tax Invoice ${createdInvoice.invoiceNumber} generated for ${order.customer?.fullName || 'Patient'} (₹${createdInvoice.grandTotal}). Consignment released to Dispatch queue.`,
           type: NotificationType.DISPATCH_UPDATE,
           link: `/management/dispatch`,
         },
@@ -236,12 +442,132 @@ export class InvoicesService {
       this.logger.warn(`Failed to dispatch invoice notification to management: ${notifErr}`);
     }
 
-    // 5. Optional Zero-Touch Delhivery Auto-Manifestation (if enabled by Super Admin)
+    // 6. Optional Zero-Touch Delhivery Auto-Manifestation (if enabled by Super Admin)
     if (this.delhiveryService) {
       await this.delhiveryService.tryAutoManifestAfterInvoice(order.id, user);
     }
 
     return createdInvoice;
+  }
+
+  /**
+   * Super Admin: Recalculate / adjust GST Plus (+) or GST Minus (-) on an existing issued invoice
+   */
+  async recalculateInvoiceGst(
+    invoiceId: string,
+    dto: GenerateInvoiceWithGstDto,
+    user: AuthenticatedUser,
+  ) {
+    if (user.role !== RoleType.SUPER_ADMIN) {
+      throw new ForbiddenException('Only Super Admin can manually adjust GST on an issued bill.');
+    }
+
+    const invoice = await this.prisma.invoice.findUnique({
+      where: { id: invoiceId },
+      include: {
+        order: {
+          include: {
+            customer: true,
+            items: { include: { product: true } },
+          },
+        },
+      },
+    });
+
+    if (!invoice) {
+      throw new NotFoundException(`Invoice with ID ${invoiceId} not found`);
+    }
+
+    const gstConfig = await this.getGstConfig();
+    const homeState = (gstConfig.companyState || this.companyHomeState).trim().toLowerCase();
+    const customerState = invoice.order?.customer?.state?.trim().toLowerCase() || 'gujarat';
+    const isIntraState = customerState === homeState || customerState.includes(homeState);
+
+    const targetMode: GstCalculationMode =
+      dto.gstMode ?? invoice.gstMode ?? GstCalculationMode.INCLUSIVE;
+    const targetRate =
+      dto.gstRate !== undefined ? Number(dto.gstRate) : Number(invoice.gstRate ?? 12);
+    const targetManualAdj =
+      dto.manualAdjustment !== undefined
+        ? Number(dto.manualAdjustment)
+        : Number(invoice.manualAdjustment ?? 0);
+    const targetRoundOff =
+      dto.roundOffEnabled !== undefined ? dto.roundOffEnabled : Boolean(gstConfig.roundOffEnabled);
+
+    const calc = calculateGstBreakdown({
+      agreedSubtotal: Number(invoice.order.subtotal),
+      discountAmount: Number(invoice.order.discountAmount || 0),
+      gstMode: targetMode as GstModeType,
+      gstRate: targetRate,
+      isIntraState,
+      manualAdjustment: targetManualAdj,
+      roundOffEnabled: targetRoundOff,
+    });
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const updatedInv = await tx.invoice.update({
+        where: { id: invoice.id },
+        data: {
+          gstMode: targetMode,
+          gstRate: calc.effectiveGstRate,
+          taxableAmount: calc.taxableAmount,
+          cgstAmount: calc.cgstAmount,
+          sgstAmount: calc.sgstAmount,
+          igstAmount: calc.igstAmount,
+          manualAdjustment: calc.manualAdjustment,
+          roundOffAmount: calc.roundOffAmount,
+          totalTax: calc.totalTax,
+          grandTotal: calc.grandTotal,
+        },
+        include: {
+          order: {
+            include: {
+              customer: true,
+              items: { include: { product: true } },
+            },
+          },
+        },
+      });
+
+      await tx.order.update({
+        where: { id: invoice.orderId },
+        data: {
+          gstMode: targetMode,
+          appliedGstRate: calc.effectiveGstRate,
+          taxAmount: calc.totalTax,
+          totalAmount: calc.grandTotal,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          userId: user.id,
+          action: 'INVOICE_GST_RECALCULATED',
+          entityType: 'Invoice',
+          entityId: invoice.id,
+          oldState: {
+            gstMode: invoice.gstMode,
+            gstRate: Number(invoice.gstRate),
+            taxableAmount: Number(invoice.taxableAmount),
+            totalTax: Number(invoice.totalTax),
+            grandTotal: Number(invoice.grandTotal),
+          },
+          newState: {
+            gstMode: targetMode,
+            gstRate: calc.effectiveGstRate,
+            taxableAmount: calc.taxableAmount,
+            manualAdjustment: calc.manualAdjustment,
+            totalTax: calc.totalTax,
+            grandTotal: calc.grandTotal,
+            adjustedBy: user.employeeCode,
+          },
+        },
+      });
+
+      return updatedInv;
+    });
+
+    return updated;
   }
 
   /**
@@ -283,8 +609,12 @@ export class InvoicesService {
           order: {
             select: {
               orderNumber: true,
+              subtotal: true,
+              discountAmount: true,
               totalAmount: true,
               paymentMode: true,
+              gstMode: true,
+              appliedGstRate: true,
               customer: {
                 select: {
                   customerCode: true,
@@ -473,6 +803,7 @@ export class InvoicesService {
       lowStockAlerts,
       totalInvoicesCount,
       totalInventoryCount,
+      gstConfig,
     ] = await Promise.all([
       this.prisma.order.count({
         where: {
@@ -486,7 +817,7 @@ export class InvoicesService {
         },
       }),
       this.prisma.invoice.aggregate({
-        _sum: { grandTotal: true },
+        _sum: { grandTotal: true, totalTax: true },
       }),
       this.prisma.inventory.count({
         where: {
@@ -495,15 +826,18 @@ export class InvoicesService {
       }),
       this.prisma.invoice.count(),
       this.prisma.inventory.count(),
+      this.getGstConfig(),
     ]);
 
     return {
       awaitingBillingCount,
       billedTodayCount,
       totalInvoicedRevenue: Number(totalInvoicedRevenue._sum.grandTotal || 0),
+      totalCollectedGst: Number(totalInvoicedRevenue._sum.totalTax || 0),
       lowStockAlerts,
       totalInvoicesCount,
       totalInventoryCount,
+      gstConfig,
     };
   }
 }

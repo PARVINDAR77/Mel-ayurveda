@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { apiClient, getErrorMessage } from '../../lib/api-client';
 import { useAuth } from '../../context/auth-context';
+import { computeGstPreview, FrontendGstMode } from '../../lib/gst-calculator';
 import { Button } from '../ui/button';
 import {
   X,
@@ -392,6 +393,36 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
   const [pincodeStatus, setPincodeStatus] = useState<any | null>(null);
   const [isCheckingPin, setIsCheckingPin] = useState(false);
 
+  // Active Enterprise GST Policy (synced from Super Admin GST Settings)
+  const [gstPolicy, setGstPolicy] = useState<{
+    gstMode: FrontendGstMode;
+    defaultGstRate: number;
+    roundOffEnabled: boolean;
+    companyState: string;
+  }>({
+    gstMode: 'INCLUSIVE',
+    defaultGstRate: 12,
+    roundOffEnabled: true,
+    companyState: 'Gujarat',
+  });
+
+  useEffect(() => {
+    if (!isOpen) return;
+    apiClient
+      .get('/invoices/gst-config')
+      .then((res) => {
+        if (res.data) {
+          setGstPolicy({
+            gstMode: (res.data.gstMode as FrontendGstMode) || 'INCLUSIVE',
+            defaultGstRate: Number(res.data.defaultGstRate ?? 12),
+            roundOffEnabled: res.data.roundOffEnabled !== false,
+            companyState: res.data.companyState || 'Gujarat',
+          });
+        }
+      })
+      .catch(() => {});
+  }, [isOpen]);
+
   useEffect(() => {
     const clean = pincode.replace(/\D/g, '');
     if (clean.length !== 6) {
@@ -528,11 +559,19 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
     setOrderItems(orderItems.filter((_, i) => i !== index));
   };
 
-  // Calculations
+  // Calculations (synced with Super Admin GST Plus / Minus policy)
   const totalCatalogMRP = orderItems.reduce((acc, it) => acc + it.mrpPrice * it.quantity, 0);
   const totalAgreedSelling = orderItems.reduce((acc, it) => acc + it.unitPrice * it.quantity, 0);
   const totalDealDiscount = Math.max(0, totalCatalogMRP - totalAgreedSelling);
-  const gstAmount = Number(((totalAgreedSelling * 12) / 112).toFixed(2)); // GST included at 12%
+  const orderGstPreview = computeGstPreview({
+    agreedSubtotal: totalAgreedSelling,
+    gstMode: gstPolicy.gstMode,
+    gstRate: gstPolicy.defaultGstRate,
+    isIntraState: state.toLowerCase().includes((gstPolicy.companyState || 'Gujarat').toLowerCase()),
+    roundOffEnabled: gstPolicy.roundOffEnabled,
+  });
+  const gstAmount = orderGstPreview.totalTax;
+  const finalPayableAmount = orderGstPreview.grandTotal;
 
   // Submit Order
   const handleSubmitOrder = async (e: React.FormEvent) => {
@@ -1303,8 +1342,14 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
                   <span className="font-mono">- ₹{totalDealDiscount.toLocaleString('en-IN')}</span>
                 </div>
                 <div className="flex justify-between text-emerald-200">
-                  <span>Ayurvedic GST (12% Included):</span>
-                  <span className="font-mono">₹{gstAmount.toLocaleString('en-IN')}</span>
+                  <span>
+                    {gstPolicy.gstMode === 'EXCLUSIVE'
+                      ? `Ayurvedic GST (+${gstPolicy.defaultGstRate}% Extra):`
+                      : gstPolicy.gstMode === 'EXEMPT'
+                      ? 'Ayurvedic GST (0% Exempt):'
+                      : `Ayurvedic GST (${gstPolicy.defaultGstRate}% Included):`}
+                  </span>
+                  <span className="font-mono">₹{gstAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
                 </div>
                 <div className="flex justify-between text-emerald-200">
                   <span>Express Courier Shipping:</span>
@@ -1319,7 +1364,7 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
                     <span className="text-[10px] text-amber-300">Locked for Order Dispatch</span>
                   </div>
                   <span className="text-2xl font-extrabold text-amber-400 font-mono">
-                    ₹{totalAgreedSelling.toLocaleString('en-IN')}
+                    ₹{finalPayableAmount.toLocaleString('en-IN')}
                   </span>
                 </div>
               </div>

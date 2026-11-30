@@ -1,6 +1,7 @@
-import { Controller, Get, Post, Param, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Patch, Post, Put, Param, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { InvoicesService } from './invoices.service';
+import { GenerateInvoiceWithGstDto, UpdateGstConfigDto } from './dto/gst-config.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -14,8 +15,43 @@ import { RoleType } from '@prisma/client';
 export class InvoicesController {
   constructor(private readonly invoicesService: InvoicesService) {}
 
+  @Get('gst-config')
+  @Roles(
+    RoleType.SUPER_ADMIN,
+    RoleType.MANAGEMENT,
+    RoleType.BILLING_EXECUTIVE,
+    RoleType.SALESPERSON,
+    RoleType.APPROVAL_OFFICER,
+    RoleType.FOLLOWUP_EXECUTIVE,
+  )
+  @ApiOperation({ summary: 'Retrieve active enterprise GST configuration (Plus / Minus / Rate)' })
+  @ApiResponse({ status: 200, description: 'Active GST configuration returned' })
+  async getGstConfig() {
+    return this.invoicesService.getGstConfig();
+  }
+
+  @Put('gst-config')
+  @Roles(RoleType.SUPER_ADMIN)
+  @ApiOperation({
+    summary: 'Super Admin: Manually set GST Plus (+ Exclusive) / GST Minus (- Inclusive) mode & rate',
+  })
+  @ApiResponse({ status: 200, description: 'GST configuration updated' })
+  async updateGstConfig(
+    @Body() dto: UpdateGstConfigDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.invoicesService.updateGstConfig(dto, user);
+  }
+
   @Get('billing-queue')
-  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.BILLING_EXECUTIVE, RoleType.SALESPERSON, RoleType.APPROVAL_OFFICER, RoleType.FOLLOWUP_EXECUTIVE)
+  @Roles(
+    RoleType.SUPER_ADMIN,
+    RoleType.MANAGEMENT,
+    RoleType.BILLING_EXECUTIVE,
+    RoleType.SALESPERSON,
+    RoleType.APPROVAL_OFFICER,
+    RoleType.FOLLOWUP_EXECUTIVE,
+  )
   @ApiOperation({ summary: 'Retrieve confirmed formulation orders awaiting GST tax billing' })
   @ApiResponse({ status: 200, description: 'Billing queue returned' })
   async getBillingQueue(
@@ -33,7 +69,14 @@ export class InvoicesController {
   }
 
   @Get('billing-stats')
-  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.BILLING_EXECUTIVE, RoleType.SALESPERSON, RoleType.APPROVAL_OFFICER, RoleType.FOLLOWUP_EXECUTIVE)
+  @Roles(
+    RoleType.SUPER_ADMIN,
+    RoleType.MANAGEMENT,
+    RoleType.BILLING_EXECUTIVE,
+    RoleType.SALESPERSON,
+    RoleType.APPROVAL_OFFICER,
+    RoleType.FOLLOWUP_EXECUTIVE,
+  )
   @ApiOperation({ summary: 'KPI metrics for the Billing Workspace' })
   @ApiResponse({ status: 200, description: 'Billing KPI metrics returned' })
   async getBillingStats() {
@@ -44,18 +87,40 @@ export class InvoicesController {
   @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.BILLING_EXECUTIVE, RoleType.SALESPERSON)
   @ApiOperation({
     summary:
-      'Generate compliant GST tax invoice with automatic CGST/SGST vs IGST calculation based on shipping state',
+      'Generate compliant GST tax invoice with GST Plus/Minus and automatic CGST/SGST vs IGST calculation',
   })
   @ApiResponse({ status: 201, description: 'GST invoice generated' })
   async generateInvoice(
     @Param('orderId') orderId: string,
     @CurrentUser() user: AuthenticatedUser,
+    @Body() dto?: GenerateInvoiceWithGstDto,
   ) {
-    return this.invoicesService.generateInvoice(orderId, user);
+    return this.invoicesService.generateInvoice(orderId, user, dto);
+  }
+
+  @Patch(':id/recalculate-gst')
+  @Roles(RoleType.SUPER_ADMIN)
+  @ApiOperation({
+    summary: 'Super Admin: Manually adjust GST Plus/Minus, GST %, or +/- rupee tax on an issued bill',
+  })
+  @ApiResponse({ status: 200, description: 'Invoice GST recalculated and updated' })
+  async recalculateInvoiceGst(
+    @Param('id') id: string,
+    @Body() dto: GenerateInvoiceWithGstDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.invoicesService.recalculateInvoiceGst(id, dto, user);
   }
 
   @Get()
-  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.BILLING_EXECUTIVE, RoleType.SALESPERSON, RoleType.APPROVAL_OFFICER, RoleType.FOLLOWUP_EXECUTIVE)
+  @Roles(
+    RoleType.SUPER_ADMIN,
+    RoleType.MANAGEMENT,
+    RoleType.BILLING_EXECUTIVE,
+    RoleType.SALESPERSON,
+    RoleType.APPROVAL_OFFICER,
+    RoleType.FOLLOWUP_EXECUTIVE,
+  )
   @ApiOperation({ summary: 'List all generated GST tax invoices' })
   @ApiResponse({ status: 200, description: 'Invoices list returned' })
   async findAll(

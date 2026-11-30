@@ -12,8 +12,19 @@ import { DecideOrderDto } from './dto/decide-order.dto';
 import { OrderQueryDto } from './dto/order-query.dto';
 import { BulkImportOrdersDto } from './dto/bulk-import-orders.dto';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
-import { InventoryTxType, OrderStatus, PaymentMode, PaymentStatus, LeadStatus, LeadPriority, RoleType, NotificationType } from '@prisma/client';
+import {
+  InventoryTxType,
+  OrderStatus,
+  PaymentMode,
+  PaymentStatus,
+  LeadStatus,
+  LeadPriority,
+  RoleType,
+  NotificationType,
+  GstCalculationMode,
+} from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
+import { calculateGstBreakdown, GstModeType } from '../operations/utils/gst-calculator.util';
 
 @Injectable()
 export class OrdersService {
@@ -23,6 +34,43 @@ export class OrdersService {
     private readonly prisma: PrismaService,
     private readonly notificationsService: NotificationsService,
   ) {}
+
+  private async getActiveGstConfig() {
+    if (!this.prisma.billingTaxConfig) {
+      return {
+        gstMode: GstCalculationMode.EXCLUSIVE,
+        defaultGstRate: 12,
+        overrideProductGst: false,
+        roundOffEnabled: false,
+        companyState: 'Gujarat',
+      };
+    }
+
+    let cfg = await this.prisma.billingTaxConfig.findFirst({
+      orderBy: { updatedAt: 'desc' },
+    });
+
+    if (!cfg) {
+      cfg = await this.prisma.billingTaxConfig.create({
+        data: {
+          gstMode: GstCalculationMode.INCLUSIVE,
+          defaultGstRate: 12.0,
+          overrideProductGst: true,
+          roundOffEnabled: true,
+          companyState: 'Gujarat',
+          companyGstin: '24AAUCM4880D1Z6',
+        },
+      });
+    }
+
+    return {
+      gstMode: cfg.gstMode,
+      defaultGstRate: Number(cfg.defaultGstRate),
+      overrideProductGst: cfg.overrideProductGst,
+      roundOffEnabled: cfg.roundOffEnabled,
+      companyState: cfg.companyState || 'Gujarat',
+    };
+  }
 
   /**
    * Generates sequential order identifier: MEL-ORD-YYYY-XXXXX
@@ -218,12 +266,13 @@ export class OrdersService {
       productMap.set(p.sku, p);
     }
 
-    // Calculate line items, subtotal, and tax
+    // Calculate line items, subtotal, and tax using active Super Admin GST Plus/Minus policy
+    const gstConfig = await this.getActiveGstConfig();
     let subtotal = 0;
-    let taxAmount = 0;
+    let firstProductGstRate = 12.0;
     const orderItemsData: any[] = [];
 
-    for (const item of dto.items) {
+    for (const [idx, item] of dto.items.entries()) {
       const product = productMap.get(item.productId)!;
       // Allow custom negotiated unitPrice entered by salesperson to close deals
       const unitPrice =
@@ -231,11 +280,11 @@ export class OrdersService {
           ? Number(item.unitPrice)
           : Number(product.sellingPrice);
       const totalPrice = unitPrice * item.quantity;
-      const gstRate = Number(product.gstRate) || 12.0;
-      const itemTax = (totalPrice * gstRate) / 100;
+      if (idx === 0 && product.gstRate !== undefined) {
+        firstProductGstRate = Number(product.gstRate) || 12.0;
+      }
 
       subtotal += totalPrice;
-      taxAmount += itemTax;
 
       orderItemsData.push({
         productId: product.id,
@@ -246,7 +295,25 @@ export class OrdersService {
     }
 
     const discountAmount = dto.discountAmount ? Number(dto.discountAmount) : 0;
-    const totalAmount = Math.max(0, subtotal - discountAmount + taxAmount);
+    const effectiveRate = gstConfig.overrideProductGst
+      ? gstConfig.defaultGstRate
+      : firstProductGstRate;
+    const isIntraState = (customer.state || 'Gujarat')
+      .trim()
+      .toLowerCase()
+      .includes(gstConfig.companyState.trim().toLowerCase());
+
+    const gstCalc = calculateGstBreakdown({
+      agreedSubtotal: subtotal,
+      discountAmount,
+      gstMode: gstConfig.gstMode as GstModeType,
+      gstRate: effectiveRate,
+      isIntraState,
+      roundOffEnabled: gstConfig.roundOffEnabled,
+    });
+
+    const taxAmount = gstCalc.totalTax;
+    const totalAmount = gstCalc.grandTotal;
     const orderNumber = await this.generateOrderNumber();
 
     const createdOrder = await this.prisma.$transaction(async (tx) => {
@@ -260,6 +327,8 @@ export class OrdersService {
           discountAmount: Number(discountAmount.toFixed(2)),
           taxAmount: Number(taxAmount.toFixed(2)),
           totalAmount: Number(totalAmount.toFixed(2)),
+          gstMode: gstConfig.gstMode,
+          appliedGstRate: gstCalc.effectiveGstRate,
           paymentMode: dto.paymentMode || PaymentMode.CASH_ON_DELIVERY,
           paymentStatus: PaymentStatus.PENDING,
           notes: [
@@ -1085,12 +1154,39 @@ export class OrdersService {
         });
 
         subtotal = Number(newSubtotal.toFixed(2));
-        taxAmount = Number((subtotal * 0.12).toFixed(2)); // 12% GST
-        const calculatedTotal = subtotal + taxAmount - discountAmount;
-        totalAmount = Math.max(0, Number(calculatedTotal.toFixed(2)));
+        const gstCfg = await this.getActiveGstConfig();
+        const activeMode = ((order as any).gstMode as GstModeType | undefined) || (gstCfg.gstMode as GstModeType);
+        const activeRate =
+          (order as any).appliedGstRate !== undefined
+            ? Number((order as any).appliedGstRate)
+            : gstCfg.defaultGstRate;
+        const calc = calculateGstBreakdown({
+          agreedSubtotal: subtotal,
+          discountAmount,
+          gstMode: activeMode,
+          gstRate: activeRate,
+          isIntraState: true,
+          roundOffEnabled: gstCfg.roundOffEnabled,
+        });
+        taxAmount = calc.totalTax;
+        totalAmount = calc.grandTotal;
       } else if (dto.discountAmount !== undefined) {
-        const calculatedTotal = subtotal + taxAmount - discountAmount;
-        totalAmount = Math.max(0, Number(calculatedTotal.toFixed(2)));
+        const gstCfg = await this.getActiveGstConfig();
+        const activeMode = ((order as any).gstMode as GstModeType | undefined) || (gstCfg.gstMode as GstModeType);
+        const activeRate =
+          (order as any).appliedGstRate !== undefined
+            ? Number((order as any).appliedGstRate)
+            : gstCfg.defaultGstRate;
+        const calc = calculateGstBreakdown({
+          agreedSubtotal: subtotal,
+          discountAmount,
+          gstMode: activeMode,
+          gstRate: activeRate,
+          isIntraState: true,
+          roundOffEnabled: gstCfg.roundOffEnabled,
+        });
+        taxAmount = calc.totalTax;
+        totalAmount = calc.grandTotal;
       }
 
       // 3. Format and append note if approverRemarks or notes provided

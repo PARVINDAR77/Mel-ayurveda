@@ -1,8 +1,15 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, Suspense } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { useSearchParams, useRouter } from 'next/navigation';
 import { apiClient, getErrorMessage } from '../../lib/api-client';
+import { useAuth } from '../../context/auth-context';
+import {
+  computeGstPreview,
+  formatGstModeLabel,
+  FrontendGstMode,
+  GstConfigState,
+} from '../../lib/gst-calculator';
 import { DataTable, Column } from '../../components/ui/data-table';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
@@ -41,7 +48,10 @@ import {
 } from 'lucide-react';
 
 function BillingWorkspaceContent() {
+  const router = useRouter();
   const searchParams = useSearchParams();
+  const { user } = useAuth();
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
   const tabParam = searchParams?.get('tab');
 
   const getInitialTab = (): 'QUEUE' | 'STOCK' | 'INVOICES' => {
@@ -89,9 +99,22 @@ function BillingWorkspaceContent() {
   const [invoiceDateFilter, setInvoiceDateFilter] = useState('');
   const [isLoadingInvoices, setIsLoadingInvoices] = useState(false);
 
-  // Bill Generation Modal State
+  // Bill Generation Modal State + Super Admin GST (+/-) Override
   const [selectedOrderForBilling, setSelectedOrderForBilling] = useState<any | null>(null);
+  const [billOverrideMode, setBillOverrideMode] = useState<FrontendGstMode>('INCLUSIVE');
+  const [billOverrideRate, setBillOverrideRate] = useState<number>(12);
+  const [billManualAdj, setBillManualAdj] = useState<number>(0);
   const [isGenerating, setIsGenerating] = useState(false);
+
+  // Global GST Policy State
+  const [gstConfig, setGstConfig] = useState<GstConfigState>({
+    gstMode: 'INCLUSIVE',
+    defaultGstRate: 12,
+    overrideProductGst: true,
+    roundOffEnabled: true,
+    companyState: 'Gujarat',
+    companyGstin: '24AAUCM4880D1Z6',
+  });
 
   // Printable Invoice Drawer State
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null);
@@ -173,7 +196,27 @@ function BillingWorkspaceContent() {
     }
   };
 
+  const fetchGstConfig = async () => {
+    try {
+      const res = await apiClient.get('/invoices/gst-config');
+      if (res.data) {
+        setGstConfig({
+          id: res.data.id,
+          gstMode: (res.data.gstMode as FrontendGstMode) || 'INCLUSIVE',
+          defaultGstRate: Number(res.data.defaultGstRate ?? 12),
+          overrideProductGst: res.data.overrideProductGst !== false,
+          roundOffEnabled: res.data.roundOffEnabled !== false,
+          companyState: res.data.companyState || 'Gujarat',
+          companyGstin: res.data.companyGstin || '24AAUCM4880D1Z6',
+        });
+      }
+    } catch {
+      // Quiet fallback
+    }
+  };
+
   const refreshAll = () => {
+    fetchGstConfig();
     fetchStats();
     fetchBillingQueue();
     fetchInvoices();
@@ -181,6 +224,7 @@ function BillingWorkspaceContent() {
   };
 
   useEffect(() => {
+    fetchGstConfig();
     fetchStats();
     fetchBillingQueue();
     fetchInvoices();
@@ -193,6 +237,17 @@ function BillingWorkspaceContent() {
     if (activeTab === 'INVOICES') fetchInvoices();
   }, [activeTab]);
 
+  const openBillingModalForOrder = (order: any) => {
+    setSelectedOrderForBilling(order);
+    setBillOverrideMode((order.gstMode as FrontendGstMode) || gstConfig.gstMode || 'INCLUSIVE');
+    setBillOverrideRate(
+      order.appliedGstRate !== undefined && order.appliedGstRate !== null
+        ? Number(order.appliedGstRate)
+        : Number(gstConfig.defaultGstRate ?? 12),
+    );
+    setBillManualAdj(0);
+  };
+
   // -------------------------------------------------------------
   // ACTIONS: BILLING
   // -------------------------------------------------------------
@@ -202,7 +257,15 @@ function BillingWorkspaceContent() {
     try {
       setIsGenerating(true);
       setError(null);
-      const res = await apiClient.post(`/invoices/generate/${selectedOrderForBilling.id}`, {});
+      const payload = isSuperAdmin
+        ? {
+            gstMode: billOverrideMode,
+            gstRate: billOverrideMode === 'EXEMPT' ? 0 : Number(billOverrideRate),
+            manualAdjustment: Number(billManualAdj || 0),
+            roundOffEnabled: gstConfig.roundOffEnabled,
+          }
+        : {};
+      const res = await apiClient.post(`/invoices/generate/${selectedOrderForBilling.id}`, payload);
       const createdInvoice = res.data;
 
       setSuccessMsg(
@@ -484,7 +547,7 @@ function BillingWorkspaceContent() {
       render: (order) => (
         <Button
           size="sm"
-          onClick={() => setSelectedOrderForBilling(order)}
+          onClick={() => openBillingModalForOrder(order)}
           className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-xs px-3.5 py-1.5 rounded-xl shadow-sm inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
         >
           <FileText className="h-3.5 w-3.5" />
@@ -1384,28 +1447,170 @@ function BillingWorkspaceContent() {
               </table>
             </div>
 
-            {/* Tax Calculation Card */}
+            {/* Tax Calculation Card (+ Super Admin Per-Bill GST Plus/Minus Override) */}
             {(() => {
-              const customerState = (selectedOrderForBilling.customer?.state || '').trim().toLowerCase();
-              const isIntraState = customerState === 'gujarat';
-              const tax = Number(selectedOrderForBilling.taxAmount);
-              const total = Number(selectedOrderForBilling.totalAmount);
+              const customerState = (selectedOrderForBilling.customer?.state || 'Gujarat').trim().toLowerCase();
+              const homeState = (gstConfig.companyState || 'Gujarat').trim().toLowerCase();
+              const isIntraState = customerState.includes(homeState);
+              const activeMode = isSuperAdmin
+                ? billOverrideMode
+                : ((selectedOrderForBilling.gstMode as FrontendGstMode) || gstConfig.gstMode);
+              const activeRate = isSuperAdmin
+                ? billOverrideRate
+                : Number(selectedOrderForBilling.appliedGstRate ?? gstConfig.defaultGstRate);
+
+              const preview = computeGstPreview({
+                agreedSubtotal: Number(selectedOrderForBilling.subtotal || 0),
+                discountAmount: Number(selectedOrderForBilling.discountAmount || 0),
+                gstMode: activeMode,
+                gstRate: activeRate,
+                isIntraState,
+                manualAdjustment: isSuperAdmin ? billManualAdj : 0,
+                roundOffEnabled: gstConfig.roundOffEnabled,
+              });
 
               return (
-                <div className="bg-emerald-50/70 p-3.5 rounded-xl border border-emerald-200 space-y-1.5">
-                  <div className="flex justify-between items-center text-slate-600">
-                    <span>Taxable Subtotal:</span>
-                    <span className="font-mono font-semibold">₹{Number(selectedOrderForBilling.subtotal).toFixed(2)}</span>
-                  </div>
-                  <div className="flex justify-between items-center text-slate-600">
-                    <span>
-                      GST Bifurcation ({isIntraState ? 'Gujarat Intra-State CGST 6% + SGST 6%' : 'Inter-State IGST 12%'}):
-                    </span>
-                    <span className="font-mono font-semibold">₹{tax.toFixed(2)}</span>
-                  </div>
-                  <div className="flex justify-between items-center text-emerald-950 font-black text-sm pt-1 border-t border-emerald-200">
-                    <span>Invoice Grand Total:</span>
-                    <span className="font-mono">₹{total.toFixed(2)}</span>
+                <div className="space-y-3">
+                  {isSuperAdmin && (
+                    <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-black uppercase tracking-wider text-slate-800">
+                          Super Admin Manual GST (+/-) Override
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => router.push('/management/invoices?tab=gst-settings')}
+                          className="text-[10px] font-bold text-emerald-700 hover:underline cursor-pointer"
+                        >
+                          Open Global GST Policy →
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBillOverrideMode('EXCLUSIVE');
+                            if (billOverrideRate === 0) setBillOverrideRate(12);
+                          }}
+                          className={`py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                            billOverrideMode === 'EXCLUSIVE'
+                              ? 'bg-blue-700 text-white border-blue-800'
+                              : 'bg-white text-slate-700 border-slate-300'
+                          }`}
+                        >
+                          + GST Plus
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBillOverrideMode('INCLUSIVE');
+                            if (billOverrideRate === 0) setBillOverrideRate(12);
+                          }}
+                          className={`py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                            billOverrideMode === 'INCLUSIVE'
+                              ? 'bg-emerald-800 text-white border-emerald-900'
+                              : 'bg-white text-slate-700 border-slate-300'
+                          }`}
+                        >
+                          − GST Minus
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBillOverrideMode('EXEMPT');
+                            setBillOverrideRate(0);
+                          }}
+                          className={`py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                            billOverrideMode === 'EXEMPT'
+                              ? 'bg-amber-600 text-white border-amber-700'
+                              : 'bg-white text-slate-700 border-slate-300'
+                          }`}
+                        >
+                          0% Exempt
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="flex items-center border border-slate-300 rounded-lg bg-white overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => setBillOverrideRate((r) => Math.max(0, r - 1))}
+                            className="px-2.5 py-1 bg-rose-50 text-rose-800 font-black cursor-pointer"
+                          >
+                            −
+                          </button>
+                          <input
+                            type="number"
+                            step="0.5"
+                            min="0"
+                            max="50"
+                            disabled={billOverrideMode === 'EXEMPT'}
+                            value={billOverrideMode === 'EXEMPT' ? 0 : billOverrideRate}
+                            onChange={(e) =>
+                              setBillOverrideRate(Math.max(0, Math.min(50, parseFloat(e.target.value) || 0)))
+                            }
+                            className="w-full text-center font-mono font-bold py-1 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setBillOverrideRate((r) => Math.min(50, r + 1))}
+                            className="px-2.5 py-1 bg-emerald-50 text-emerald-800 font-black cursor-pointer"
+                          >
+                            +
+                          </button>
+                        </div>
+                        <div className="flex items-center border border-slate-300 rounded-lg bg-white overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => setBillManualAdj((v) => v - 10)}
+                            className="px-2 py-1 bg-rose-50 text-rose-800 font-bold cursor-pointer"
+                          >
+                            -₹10
+                          </button>
+                          <input
+                            type="number"
+                            value={billManualAdj}
+                            onChange={(e) => setBillManualAdj(parseFloat(e.target.value) || 0)}
+                            className="w-full text-center font-mono font-bold py-1 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setBillManualAdj((v) => v + 10)}
+                            className="px-2 py-1 bg-emerald-50 text-emerald-800 font-bold cursor-pointer"
+                          >
+                            +₹10
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="bg-emerald-50/70 p-3.5 rounded-xl border border-emerald-200 space-y-1.5">
+                    <div className="flex justify-between items-center text-slate-600">
+                      <span>Taxable Value ({formatGstModeLabel(activeMode)}):</span>
+                      <span className="font-mono font-semibold">₹{preview.taxableAmount.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between items-center text-slate-600">
+                      <span>
+                        GST Bifurcation (
+                        {isIntraState
+                          ? `CGST ${preview.cgstRate}% + SGST ${preview.sgstRate}%`
+                          : `IGST ${preview.igstRate}%`}
+                        ):
+                      </span>
+                      <span className="font-mono font-semibold">+ ₹{preview.totalTax.toFixed(2)}</span>
+                    </div>
+                    {preview.roundOffAmount !== 0 && (
+                      <div className="flex justify-between items-center text-slate-500">
+                        <span>Round Off:</span>
+                        <span className="font-mono">
+                          {preview.roundOffAmount > 0 ? '+' : ''}₹{preview.roundOffAmount.toFixed(2)}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between items-center text-emerald-950 font-black text-sm pt-1 border-t border-emerald-200">
+                      <span>Invoice Grand Total:</span>
+                      <span className="font-mono">₹{preview.grandTotal.toFixed(2)}</span>
+                    </div>
                   </div>
                 </div>
               );
