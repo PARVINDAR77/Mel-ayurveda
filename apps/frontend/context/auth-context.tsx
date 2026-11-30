@@ -176,6 +176,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       setAccessToken(accessToken);
       setUser(loggedUser);
+      setIsLoading(false);
       if (typeof window !== 'undefined') {
         try {
           localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(loggedUser));
@@ -183,7 +184,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       const targetPath = getPanelRoute(loggedUser.role);
-      router.push(targetPath);
+      router.replace(targetPath);
       return { success: true };
     } catch (err: any) {
       const responseData = err.response?.data;

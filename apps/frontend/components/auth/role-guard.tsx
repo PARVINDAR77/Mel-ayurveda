@@ -25,9 +25,23 @@ export function RoleGuard({ allowedRoles, children }: RoleGuardProps) {
     }
   }, [mounted, isLoading, isAuthenticated, router]);
 
-  // During SSR and before client hydration, render a secure neutral shell
-  // so protected panel contents, forms, and business layouts are NEVER leaked in initial HTML payloads
-  if (!mounted || (isLoading && !user)) {
+  // During SSR and before client hydration, render secure neutral shell if not yet authenticated
+  // so protected panel contents, forms, and business layouts are NEVER leaked in unauthenticated HTML payloads
+  if (!mounted && !user) {
+    return (
+      <div className="flex h-screen w-full items-center justify-center bg-[#071912] text-slate-100">
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-8 w-8 animate-spin rounded-full border-2 border-emerald-500 border-t-transparent" />
+          <p className="text-xs font-semibold text-amber-300 font-mono tracking-wider">
+            Mel Ayurveda Enterprise Security
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // If verifying without cached user, render sleek loader
+  if (isLoading && !user) {
     return (
       <div className="flex h-screen w-full items-center justify-center bg-[#071912] text-slate-100">
         <div className="flex flex-col items-center gap-3">
