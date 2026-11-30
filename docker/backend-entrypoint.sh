@@ -9,25 +9,7 @@ export PATH="/app/node_modules/.bin:$PATH"
 
 # 1. Wait for PostgreSQL connection
 echo "⏳ Verifying PostgreSQL database readiness..."
-node -e "
-const { PrismaClient } = require('@prisma/client');
-const prisma = new PrismaClient();
-async function check() {
-  for (let i = 1; i <= 30; i++) {
-    try {
-      await prisma.\$queryRaw\`SELECT 1\`;
-      console.log('✅ PostgreSQL is connected and responsive.');
-      process.exit(0);
-    } catch (err) {
-      console.log('Waiting for PostgreSQL to be ready (' + i + '/30)...');
-      await new Promise(r => setTimeout(r, 2000));
-    }
-  }
-  console.error('❌ Could not connect to PostgreSQL within 60s');
-  process.exit(1);
-}
-check();
-"
+node prisma/wait-for-db.js
 
 # 2. Run Prisma database migrations to create all tables
 echo "🔄 Running Prisma database schema migrations..."
