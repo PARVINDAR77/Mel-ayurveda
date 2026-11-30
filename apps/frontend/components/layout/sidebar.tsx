@@ -226,7 +226,6 @@ function SidebarContent({ onClose }: SidebarProps) {
           {
             title: 'Billing & Warehouse Desk',
             items: [
-              { href: '/billing', label: 'Billing Workspace', icon: LayoutDashboard },
               { href: '/billing?tab=queue', label: 'Billing Queue', icon: Clock },
               { href: '/billing?tab=history', label: 'Billing History', icon: History },
               { href: '/billing?tab=stock', label: 'Warehouse Stock', icon: Boxes },
@@ -362,9 +361,9 @@ function SidebarContent({ onClose }: SidebarProps) {
                 } else {
                   if (pathname === item.href) {
                     if (item.href === '/billing') {
-                      isActive = !currentTab || currentTab === 'queue';
+                      isActive = !currentTab;
                     } else if (item.href === '/management/invoices') {
-                      isActive = !currentTab || currentTab === 'history';
+                      isActive = !currentTab;
                     } else if (item.href === '/sales/follow-ups') {
                       isActive = !currentTab || currentTab !== 'VERIFICATION_CANCELLED';
                     } else {
@@ -375,6 +374,7 @@ function SidebarContent({ onClose }: SidebarProps) {
                     item.href !== '/management' &&
                     item.href !== '/approval' &&
                     item.href !== '/sales' &&
+                    item.href !== '/billing' &&
                     pathname?.startsWith(`${item.href}/`)
                   ) {
                     isActive = true;
