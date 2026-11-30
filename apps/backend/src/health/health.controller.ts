@@ -1,5 +1,6 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Res, HttpStatus } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
+import { Response } from 'express';
 import { HealthService } from './health.service';
 import { Public } from '../common/decorators/public.decorator';
 
@@ -26,9 +27,14 @@ export class HealthController {
 
   @Public()
   @Get('readiness')
-  @ApiOperation({ summary: 'Kubernetes/Docker readiness probe validating database connectivity' })
+  @ApiOperation({ summary: 'Kubernetes/ALB readiness probe validating database connectivity' })
   @ApiResponse({ status: 200, description: 'Application dependencies are healthy and ready' })
-  async getReadiness() {
-    return this.healthService.getReadiness();
+  @ApiResponse({ status: 503, description: 'Database unhealthy - load balancer should take node out of rotation' })
+  async getReadiness(@Res({ passthrough: true }) res: Response) {
+    const result = await this.healthService.getReadiness();
+    if (result.status !== 'ready') {
+      res.status(HttpStatus.SERVICE_UNAVAILABLE);
+    }
+    return result;
   }
 }

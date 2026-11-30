@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger, Optional, OnModuleInit } from '@nestjs/common';
 import { Request } from 'express';
 import {
   WAF_CONFIG,
@@ -9,6 +9,7 @@ import {
   DIRECTORY_TRAVERSAL_PATTERNS,
 } from './waf.constants';
 import { AuditService } from '../audit/audit.service';
+import { PrismaService } from '../../prisma/prisma.service';
 
 export interface BannedIpRecord {
   ip: string;
@@ -31,7 +32,7 @@ export interface WafMetrics {
 }
 
 @Injectable()
-export class WafService {
+export class WafService implements OnModuleInit {
   private readonly logger = new Logger('MelayurvedaWAF');
 
   // In-memory sliding window for failed auth attempts: IP -> { count, firstAttempt }
@@ -54,7 +55,64 @@ export class WafService {
     totalBruteForceBanned: 0,
   };
 
-  constructor(@Optional() private readonly auditService?: AuditService) {}
+  constructor(
+    @Optional() private readonly auditService?: AuditService,
+    @Optional() private readonly prisma?: PrismaService,
+  ) {}
+
+  async onModuleInit() {
+    await this.syncClusterBansFromDatabase();
+    // Re-sync active cluster bans every 60 seconds across all nodes
+    setInterval(() => {
+      this.syncClusterBansFromDatabase().catch(() => {});
+    }, 60000);
+  }
+
+  /**
+   * Multi-Node Cluster Synchronization:
+   * Synchronizes active WAF bans from the shared PostgreSQL database so an IP banned on
+   * any instance is automatically enforced across all nodes behind a load balancer.
+   */
+  async syncClusterBansFromDatabase(): Promise<void> {
+    if (!this.prisma) return;
+    try {
+      const activeAuditBans = await this.prisma.auditLog.findMany({
+        where: {
+          action: 'WAF_IP_BANNED',
+          entityType: 'SECURITY_FIREWALL',
+          createdAt: { gte: new Date(Date.now() - WAF_CONFIG.IP_BAN_DURATION_MS) },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      });
+
+      const now = Date.now();
+      let newBansCount = 0;
+      for (const log of activeAuditBans) {
+        const state = log.newState as any;
+        const ip = log.entityId;
+        const expiresAt = state?.expiresAt
+          ? new Date(state.expiresAt)
+          : new Date(log.createdAt.getTime() + WAF_CONFIG.IP_BAN_DURATION_MS);
+
+        if (expiresAt.getTime() > now && !this.ipWhitelist.has(ip) && !this.bannedIps.has(ip)) {
+          this.bannedIps.set(ip, {
+            ip,
+            bannedAt: log.createdAt,
+            expiresAt,
+            reason: state?.reason || 'Cluster-wide synchronized ban',
+          });
+          newBansCount++;
+        }
+      }
+
+      if (newBansCount > 0) {
+        this.logger.log(`Synchronized ${newBansCount} active WAF IP ban(s) across load-balanced cluster.`);
+      }
+    } catch (err: any) {
+      this.logger.warn(`Could not sync cluster bans from database: ${err.message}`);
+    }
+  }
 
   /**
    * Resolves genuine client IP across proxies, Cloudflare, and local networking

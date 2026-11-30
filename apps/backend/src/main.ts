@@ -4,6 +4,7 @@ import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import helmet from 'helmet';
 import * as cookieParser from 'cookie-parser';
 import { AppModule } from './app.module';
+import { runInCluster } from './cluster';
 
 async function bootstrap() {
   const logger = new Logger('MelayurvedaBootstrap');
@@ -87,12 +88,23 @@ async function bootstrap() {
   const document = SwaggerModule.createDocument(app, config);
   SwaggerModule.setup('api/docs', app, document);
 
+  // Enable graceful shutdown hooks for zero-downtime load balancer connection draining
+  app.enableShutdownHooks();
+
   const port = process.env.PORT || 4000;
-  await app.listen(port, '0.0.0.0');
+  const server = await app.listen(port, '0.0.0.0');
+
+  // Tune HTTP Keep-Alive for AWS ALB / Cloudflare / Nginx load balancers:
+  // Must exceed the load balancer idle timeout (typically 60s) to prevent 502 Bad Gateway race conditions
+  if (server && typeof (server as any).keepAliveTimeout !== 'undefined') {
+    (server as any).keepAliveTimeout = 65000; // 65s (exceeds AWS ALB 60s idle timeout)
+    (server as any).headersTimeout = 66000;   // 66s (must be > keepAliveTimeout)
+  }
+
   logger.log(`Melayurveda API Server successfully listening on http://0.0.0.0:${port}${globalPrefix}`);
   logger.log(`Melayurveda CRM Core Backend running at: http://localhost:${port}/${globalPrefix.replace(/^\//, '')}`);
   logger.log(`Swagger OpenAPI Documentation available at: http://localhost:${port}/api/docs`);
   logger.log(`🛡️ Melayurveda Enterprise WAF (Web Application Firewall) Active: Bot Shield, Anti-Scraping, SQLi/XSS Filters, Brute-Force IP Ban`);
 }
 
-bootstrap();
+runInCluster(bootstrap);
