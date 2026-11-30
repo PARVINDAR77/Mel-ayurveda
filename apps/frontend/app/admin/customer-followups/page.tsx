@@ -199,15 +199,15 @@ export default function SuperAdminCustomerFollowupsPage() {
         <div>
           <div className="flex items-center gap-2">
             <span className="font-mono text-xs font-bold text-emerald-900 uppercase tracking-widest bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
-              PANEL: SUPER ADMIN ALLOCATION
+              PANEL: RESELLING ALLOCATION
             </span>
-            <Badge variant="role">Post-Sales Care Desk</Badge>
+            <Badge variant="role">Reselling & Care Desk</Badge>
           </div>
           <h2 className="mt-1 text-2xl font-black text-slate-900 tracking-tight">
-            Manage Allocation & Care Desk
+            Reselling Allocation & Care Desk
           </h2>
           <p className="text-xs text-slate-500">
-            Select clients manually (5, 6, 10 or more) and assign them to a dedicated Follow-Up Executive with specific directives.
+            Select clients manually (5, 6, 10 or more) and assign them to a dedicated Follow-Up Executive for reselling and treatment continuity.
           </p>
         </div>
 
@@ -215,8 +215,8 @@ export default function SuperAdminCustomerFollowupsPage() {
           <ExportButton
             data={filteredCustomers}
             columns={adminFollowupsExportColumns}
-            fileName="Melayurveda_SuperAdmin_Client_Followups"
-            sheetName="Manage Allocation"
+            fileName="Melayurveda_SuperAdmin_Client_Reselling_Followups"
+            sheetName="Reselling Allocation"
           />
 
           <Button
