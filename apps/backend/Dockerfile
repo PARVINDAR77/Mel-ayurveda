@@ -8,8 +8,8 @@ FROM node:20-alpine AS builder
 
 WORKDIR /app
 
-# Install build essentials for native dependencies if needed
-RUN apk add --no-cache python3 make g++
+# Install build essentials for native dependencies and openssl for Prisma CLI
+RUN apk add --no-cache python3 make g++ openssl
 
 # Copy root monorepo package manifests (including all workspaces so npm ci succeeds)
 COPY package*.json ./
@@ -38,8 +38,8 @@ FROM node:20-alpine AS runner
 
 WORKDIR /app
 
-# Add dumb-init for proper PID 1 signal forwarding (SIGTERM, SIGINT) and netcat/wget
-RUN apk add --no-cache dumb-init wget
+# Add dumb-init, wget, libstdc++ (required for argon2 native C++ bindings), and openssl (required for Prisma Query Engine)
+RUN apk add --no-cache dumb-init wget libstdc++ openssl
 
 ENV NODE_ENV=production
 ENV PORT=4100
