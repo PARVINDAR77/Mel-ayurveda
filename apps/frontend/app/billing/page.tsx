@@ -20,6 +20,12 @@ import { ExportButton } from '../../components/ui/export-button';
 import { ExcelColumnDef } from '../../lib/export-excel';
 import { TaxInvoiceDocument } from '../../components/billing/tax-invoice-document';
 import {
+  DelhiveryShippingLabelDocument,
+  DelhiveryLabelRecord,
+  DelhiveryLabelSellerConfig,
+  invoiceToDelhiveryLabelRecord,
+} from '../../components/billing/delhivery-shipping-label-document';
+import {
   FileText,
   Boxes,
   PackageCheck,
@@ -116,10 +122,24 @@ function BillingWorkspaceContent() {
     companyGstin: '24AAUCM4880D1Z6',
   });
 
-  // Printable Invoice Drawer State
+  // Printable Invoice & Shipping Label Drawer State
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null);
   const [invoiceDetail, setInvoiceDetail] = useState<any | null>(null);
   const [loadingInvoiceDetail, setLoadingInvoiceDetail] = useState(false);
+  const [drawerDocTab, setDrawerDocTab] = useState<'LABEL' | 'INVOICE'>('LABEL');
+
+  // Batch Billing & 4-Up A4 Shipping Label Sheet State
+  const [selectedQueueIds, setSelectedQueueIds] = useState<string[]>([]);
+  const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<string[]>([]);
+  const [isBulkBilling, setIsBulkBilling] = useState(false);
+  const [isLoadingBatchLabels, setIsLoadingBatchLabels] = useState(false);
+  const [retryingOrderId, setRetryingOrderId] = useState<string | null>(null);
+  const [sellerConfig, setSellerConfig] = useState<DelhiveryLabelSellerConfig | undefined>(undefined);
+  const [batchLabelDrawer, setBatchLabelDrawer] = useState<{
+    labels: DelhiveryLabelRecord[];
+    sellerConfig?: DelhiveryLabelSellerConfig;
+    officialPdfUrl?: string | null;
+  } | null>(null);
 
   // Manage Stock Modal State (Add / Remove / Calibrate)
   const [selectedInventoryForManage, setSelectedInventoryForManage] = useState<any | null>(null);
@@ -223,8 +243,27 @@ function BillingWorkspaceContent() {
     fetchStock();
   };
 
+  const fetchDelhiverySellerConfig = async () => {
+    try {
+      const res = await apiClient.get('/delhivery/config');
+      const cfg = res.data?.config || res.data;
+      if (cfg) {
+        setSellerConfig({
+          sellerName: cfg.sellerName || 'MELAYURVEDA (INDIA) PRIVATE LIMITED',
+          sellerAddress: cfg.sellerAddress || 'Shop 441, Maruti Plaza, Krishna Nagar, Ahmedabad, Gujarat 382345',
+          sellerGstin: cfg.sellerGstin || '24AAUCM4880D1Z6',
+          sellerBrandLogoUrl: cfg.sellerBrandLogoUrl || '/images/melayurveda-logo.png',
+          returnAddress: cfg.returnAddress || cfg.sellerAddress || '441, Maruti Plaza, Near Vijay Park BRTS, Krishnanagar, Ahmedabad, Gujarat 382345',
+        });
+      }
+    } catch {
+      // Quiet fallback
+    }
+  };
+
   useEffect(() => {
     fetchGstConfig();
+    fetchDelhiverySellerConfig();
     fetchStats();
     fetchBillingQueue();
     fetchInvoices();
@@ -267,9 +306,14 @@ function BillingWorkspaceContent() {
         : {};
       const res = await apiClient.post(`/invoices/generate/${selectedOrderForBilling.id}`, payload);
       const createdInvoice = res.data;
+      const awb = createdInvoice?.shipment?.trackingAwb || createdInvoice?.order?.shipment?.trackingAwb;
 
       setSuccessMsg(
-        `GST Tax Bill ${createdInvoice?.invoiceNumber || ''} generated successfully! Order released to Dispatch. View the record in Billing History.`,
+        awb
+          ? `GST Bill ${createdInvoice?.invoiceNumber || ''} & Delhivery Shipping Label (AWB# ${awb}) created! Ready to print.`
+          : `GST Tax Bill ${createdInvoice?.invoiceNumber || ''} generated!${
+              createdInvoice?.delhiveryWarning ? ` (${createdInvoice.delhiveryWarning})` : ''
+            }`,
       );
 
       setSelectedOrderForBilling(null);
@@ -278,9 +322,9 @@ function BillingWorkspaceContent() {
       fetchInvoices();
       fetchStock();
 
-      // Automatically open the printed invoice drawer for inspection & printout
+      // Automatically open the unified Bill + Delhivery Label drawer
       if (createdInvoice?.id) {
-        openInvoiceDetail(createdInvoice.id);
+        openInvoiceDetail(createdInvoice.id, awb ? 'LABEL' : 'INVOICE');
       }
     } catch (err: any) {
       setError(getErrorMessage(err));
@@ -289,8 +333,86 @@ function BillingWorkspaceContent() {
     }
   };
 
-  const openInvoiceDetail = async (invoiceId: string) => {
+  const handleBulkBillAndGenerateLabels = async () => {
+    if (selectedQueueIds.length === 0) return;
+    try {
+      setIsBulkBilling(true);
+      setError(null);
+      const res = await apiClient.post('/invoices/generate-bulk', {
+        orderIds: selectedQueueIds,
+      });
+      const data = res.data;
+      setSelectedQueueIds([]);
+      refreshAll();
+
+      setSuccessMsg(
+        `Generated ${data.generatedCount} GST Bill(s) & Delhivery Shipping Label(s)${
+          data.failedCount > 0 ? ` (${data.failedCount} skipped)` : ''
+        }. Ready to print 4-Up A4 Label Sheet!`,
+      );
+
+      if (data.batchLabels?.labels?.length > 0) {
+        setBatchLabelDrawer({
+          labels: data.batchLabels.labels,
+          sellerConfig: data.batchLabels.sellerConfig || sellerConfig,
+          officialPdfUrl: data.batchLabels.officialBatchPdfUrl || null,
+        });
+      }
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsBulkBilling(false);
+    }
+  };
+
+  const handlePrintBatchLabelsFromHistory = async (targetInvoiceIds?: string[]) => {
+    const ids = targetInvoiceIds && targetInvoiceIds.length > 0 ? targetInvoiceIds : selectedInvoiceIds;
+    if (ids.length === 0) return;
+    try {
+      setIsLoadingBatchLabels(true);
+      setError(null);
+      const res = await apiClient.post('/delhivery/labels/batch', {
+        invoiceIds: ids,
+        size: 'A4',
+      });
+      const data = res.data;
+      if (data?.labels?.length > 0) {
+        setBatchLabelDrawer({
+          labels: data.labels,
+          sellerConfig: data.sellerConfig || sellerConfig,
+          officialPdfUrl: data.officialBatchPdfUrl || null,
+        });
+      }
+      fetchInvoices();
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsLoadingBatchLabels(false);
+    }
+  };
+
+  const handleRetryDelhiveryManifest = async (orderId: string, invoiceId?: string) => {
+    try {
+      setRetryingOrderId(orderId);
+      setError(null);
+      const res = await apiClient.post(`/delhivery/manifest/${orderId}`, {});
+      setSuccessMsg(
+        `Delhivery Shipping Label created! Live AWB# ${res.data?.trackingAwb || 'Assigned'}.`,
+      );
+      fetchInvoices();
+      if (invoiceId && selectedInvoiceId === invoiceId) {
+        openInvoiceDetail(invoiceId, 'LABEL');
+      }
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setRetryingOrderId(null);
+    }
+  };
+
+  const openInvoiceDetail = async (invoiceId: string, defaultTab: 'LABEL' | 'INVOICE' = 'INVOICE') => {
     setSelectedInvoiceId(invoiceId);
+    setDrawerDocTab(defaultTab);
     setLoadingInvoiceDetail(true);
     try {
       const res = await apiClient.get(`/invoices/${invoiceId}`);
@@ -416,6 +538,28 @@ function BillingWorkspaceContent() {
   // BILLING QUEUE COLUMNS
   // -------------------------------------------------------------
   const queueColumns: Column<any>[] = [
+    {
+      key: 'select',
+      header: '✓',
+      className: 'w-[36px] text-center',
+      render: (order) => {
+        const checked = selectedQueueIds.includes(order.id);
+        return (
+          <input
+            type="checkbox"
+            checked={checked}
+            onChange={(e) => {
+              if (e.target.checked) {
+                setSelectedQueueIds((prev) => Array.from(new Set([...prev, order.id])));
+              } else {
+                setSelectedQueueIds((prev) => prev.filter((id) => id !== order.id));
+              }
+            }}
+            className="h-4 w-4 rounded border-slate-300 text-emerald-800 focus:ring-emerald-700 cursor-pointer"
+          />
+        );
+      },
+    },
     {
       key: 'orderNumber',
       header: 'Order Reference',
@@ -750,6 +894,28 @@ function BillingWorkspaceContent() {
 
   const invoiceColumns: Column<any>[] = [
     {
+      key: 'select',
+      header: '✓',
+      className: 'w-[36px] text-center',
+      render: (inv) => {
+        const checked = selectedInvoiceIds.includes(inv.id);
+        return (
+          <input
+            type="checkbox"
+            checked={checked}
+            onChange={(e) => {
+              if (e.target.checked) {
+                setSelectedInvoiceIds((prev) => Array.from(new Set([...prev, inv.id])));
+              } else {
+                setSelectedInvoiceIds((prev) => prev.filter((id) => id !== inv.id));
+              }
+            }}
+            className="h-4 w-4 rounded border-slate-300 text-emerald-800 focus:ring-emerald-700 cursor-pointer"
+          />
+        );
+      },
+    },
+    {
       key: 'invoiceNumber',
       header: 'GST Invoice #',
       className: 'whitespace-nowrap w-[130px]',
@@ -825,29 +991,63 @@ function BillingWorkspaceContent() {
     },
     {
       key: 'status',
-      header: 'Fulfillment State',
-      className: 'whitespace-nowrap w-[130px]',
-      render: (inv) => (
-        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200 shadow-2xs whitespace-nowrap">
-          <Truck className="h-3 w-3 text-emerald-600 shrink-0" />
-          <span>Billed • Dispatched</span>
-        </span>
-      ),
+      header: 'Delhivery Label & AWB',
+      className: 'whitespace-nowrap w-[170px]',
+      render: (inv) => {
+        const shp = inv.order?.shipment;
+        if (shp?.trackingAwb) {
+          return (
+            <div className="space-y-0.5">
+              <span className="inline-flex items-center gap-1 text-[10px] font-mono font-black text-emerald-900 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 whitespace-nowrap">
+                <Truck className="h-3 w-3 text-emerald-700 shrink-0" />
+                <span>AWB# {shp.trackingAwb}</span>
+              </span>
+              {shp.delhiverySortCode && (
+                <span className="block text-[10px] font-mono font-bold text-slate-500">
+                  Sort: {shp.delhiverySortCode} • {shp.shippingMode || 'Surface'}
+                </span>
+              )}
+            </div>
+          );
+        }
+        return (
+          <Button
+            size="sm"
+            variant="outline"
+            isLoading={retryingOrderId === inv.orderId}
+            onClick={() => handleRetryDelhiveryManifest(inv.orderId, inv.id)}
+            className="text-[10px] font-bold text-amber-800 border-amber-300 bg-amber-50 hover:bg-amber-100 py-1 px-2 h-auto"
+          >
+            Generate Delhivery AWB
+          </Button>
+        );
+      },
     },
     {
       key: 'actions',
-      header: 'Actions',
-      className: 'text-right whitespace-nowrap w-[110px]',
+      header: 'Bill & Label',
+      className: 'text-right whitespace-nowrap w-[175px]',
       render: (inv) => (
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => openInvoiceDetail(inv.id)}
-          className="text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs"
-        >
-          <Eye className="h-3.5 w-3.5" />
-          <span>View & Print Bill</span>
-        </Button>
+        <div className="flex items-center justify-end gap-1.5">
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => openInvoiceDetail(inv.id, 'LABEL')}
+            className="bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            <span>Label</span>
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => openInvoiceDetail(inv.id, 'INVOICE')}
+            className="text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs"
+          >
+            <Eye className="h-3.5 w-3.5" />
+            <span>Bill</span>
+          </Button>
+        </div>
       ),
     },
   ];
@@ -1181,8 +1381,35 @@ function BillingWorkspaceContent() {
                 </div>
               </div>
 
-              {/* Right: Export & Entry Count */}
-              <div className="flex items-center gap-2 justify-end shrink-0">
+              {/* Right: Bulk Bill + Auto-Label & Export */}
+              <div className="flex flex-wrap items-center gap-2 justify-end shrink-0">
+                {selectedQueueIds.length > 0 && (
+                  <Button
+                    size="sm"
+                    onClick={handleBulkBillAndGenerateLabels}
+                    isLoading={isBulkBilling}
+                    className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-xs shadow-sm"
+                    icon={<Printer className="h-3.5 w-3.5" />}
+                  >
+                    Bill &amp; Generate Delhivery Labels ({selectedQueueIds.length})
+                  </Button>
+                )}
+                {filteredBillingQueue.length > 0 && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      setSelectedQueueIds(
+                        selectedQueueIds.length === filteredBillingQueue.length
+                          ? []
+                          : filteredBillingQueue.map((o: any) => o.id),
+                      )
+                    }
+                    className="text-xs font-semibold"
+                  >
+                    {selectedQueueIds.length === filteredBillingQueue.length ? 'Clear All' : 'Select All'}
+                  </Button>
+                )}
                 <ExportButton
                   data={filteredBillingQueue}
                   columns={billingQueueExportColumns}
@@ -1364,8 +1591,35 @@ function BillingWorkspaceContent() {
                 </div>
               </div>
 
-              {/* Right: Export & Entry Count */}
-              <div className="flex items-center gap-2 justify-end shrink-0">
+              {/* Right: Batch 4-Up A4 Label Print & Export */}
+              <div className="flex flex-wrap items-center gap-2 justify-end shrink-0">
+                {selectedInvoiceIds.length > 0 && (
+                  <Button
+                    size="sm"
+                    onClick={() => handlePrintBatchLabelsFromHistory()}
+                    isLoading={isLoadingBatchLabels}
+                    className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-xs shadow-sm"
+                    icon={<Printer className="h-3.5 w-3.5" />}
+                  >
+                    Print 4-Up A4 Labels ({selectedInvoiceIds.length})
+                  </Button>
+                )}
+                {filteredInvoices.length > 0 && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      setSelectedInvoiceIds(
+                        selectedInvoiceIds.length === filteredInvoices.length
+                          ? []
+                          : filteredInvoices.map((inv: any) => inv.id),
+                      )
+                    }
+                    className="text-xs font-semibold"
+                  >
+                    {selectedInvoiceIds.length === filteredInvoices.length ? 'Clear All' : 'Select All'}
+                  </Button>
+                )}
                 <ExportButton
                   data={filteredInvoices}
                   columns={billingInvoicesExportColumns}
@@ -1976,28 +2230,109 @@ function BillingWorkspaceContent() {
         </div>
       </Drawer>
 
-      {/* OFFICIAL PRINTABLE TAX INVOICE DRAWER */}
+      {/* OFFICIAL PRINTABLE TAX INVOICE & DELHIVERY SHIPPING LABEL DRAWER */}
       <Drawer
         isOpen={!!selectedInvoiceId}
         onClose={() => {
           setSelectedInvoiceId(null);
           setInvoiceDetail(null);
         }}
-        title="Official GST Tax Invoice & Delivery Bill"
+        title="Official GST Tax Invoice & Auto-Generated Delhivery Shipping Label"
         width="3xl"
       >
         {loadingInvoiceDetail ? (
-          <div className="py-20 text-center text-xs text-slate-400">Loading tax bill...</div>
+          <div className="py-20 text-center text-xs text-slate-400">Loading bill &amp; Delhivery label...</div>
         ) : !invoiceDetail ? (
           <div className="py-20 text-center text-xs text-slate-400">Invoice document not found</div>
         ) : (
+          <div className="p-2 sm:p-4 bg-slate-50 min-h-full space-y-3">
+            {/* Switch between Delhivery Shipping Label & GST Tax Invoice */}
+            <div className="no-print flex flex-wrap items-center justify-between gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-2xs">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setDrawerDocTab('LABEL')}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                    drawerDocTab === 'LABEL'
+                      ? 'bg-emerald-800 text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <Truck className="h-3.5 w-3.5" />
+                  <span>Delhivery Shipping Label</span>
+                  {invoiceDetail.order?.shipment?.trackingAwb && (
+                    <span className="font-mono text-[10px] bg-black/20 px-1.5 py-0.5 rounded">
+                      {invoiceDetail.order.shipment.trackingAwb}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDrawerDocTab('INVOICE')}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                    drawerDocTab === 'INVOICE'
+                      ? 'bg-emerald-800 text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>Official GST Tax Invoice</span>
+                </button>
+              </div>
+
+              {!invoiceDetail.order?.shipment?.trackingAwb && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  isLoading={retryingOrderId === invoiceDetail.orderId}
+                  onClick={() => handleRetryDelhiveryManifest(invoiceDetail.orderId, invoiceDetail.id)}
+                  className="text-xs font-bold text-amber-900 border-amber-300 bg-amber-50 hover:bg-amber-100"
+                >
+                  Connect &amp; Fetch Live Delhivery AWB
+                </Button>
+              )}
+            </div>
+
+            {drawerDocTab === 'LABEL' ? (
+              <DelhiveryShippingLabelDocument
+                labels={[invoiceToDelhiveryLabelRecord(invoiceDetail)]}
+                sellerConfig={sellerConfig}
+                officialPdfUrl={invoiceDetail.order?.shipment?.labelPdfUrl || null}
+                onClose={() => {
+                  setSelectedInvoiceId(null);
+                  setInvoiceDetail(null);
+                }}
+                showToolbar={true}
+              />
+            ) : (
+              <TaxInvoiceDocument
+                invoice={invoiceDetail}
+                onClose={() => {
+                  setSelectedInvoiceId(null);
+                  setInvoiceDetail(null);
+                }}
+                showToolbar={true}
+              />
+            )}
+          </div>
+        )}
+      </Drawer>
+
+      {/* BATCH 4-UP A4 DELHIVERY SHIPPING LABELS DRAWER */}
+      <Drawer
+        isOpen={!!batchLabelDrawer}
+        onClose={() => setBatchLabelDrawer(null)}
+        title={`Batch Delhivery Shipping Labels — 4-Up A4 Sheet (${batchLabelDrawer?.labels?.length || 0} Labels)`}
+        width="3xl"
+      >
+        {batchLabelDrawer && (
           <div className="p-2 sm:p-4 bg-slate-50 min-h-full">
-            <TaxInvoiceDocument
-              invoice={invoiceDetail}
-              onClose={() => {
-                setSelectedInvoiceId(null);
-                setInvoiceDetail(null);
-              }}
+            <DelhiveryShippingLabelDocument
+              labels={batchLabelDrawer.labels}
+              sellerConfig={batchLabelDrawer.sellerConfig || sellerConfig}
+              officialPdfUrl={batchLabelDrawer.officialPdfUrl}
+              initialLayout="A4_4UP"
+              onClose={() => setBatchLabelDrawer(null)}
               showToolbar={true}
             />
           </div>

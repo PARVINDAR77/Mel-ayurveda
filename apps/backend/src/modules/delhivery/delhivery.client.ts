@@ -447,11 +447,14 @@ export class DelhiveryClient {
   // ===========================================================================
   async generateShippingLabel(
     creds: DelhiveryActiveCredentials,
-    waybill: string,
+    waybillOrList: string | string[],
     pdf = true,
     pdfSize: '4R' | 'A4' = '4R',
   ) {
-    const wbn = encodeURIComponent(waybill.trim());
+    const joined = Array.isArray(waybillOrList)
+      ? Array.from(new Set(waybillOrList.map((w) => String(w).trim()).filter(Boolean))).join(',')
+      : String(waybillOrList).trim();
+    const wbn = encodeURIComponent(joined);
     const query = `/api/p/packing_slip?wbns=${wbn}&pdf=${pdf ? 'true' : 'false'}&pdf_size=${pdfSize}`;
     return this.requestJson<any>(creds, query);
   }

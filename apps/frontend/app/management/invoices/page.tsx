@@ -19,10 +19,18 @@ import { ExportButton } from '../../../components/ui/export-button';
 import { ExcelColumnDef } from '../../../lib/export-excel';
 import { TaxInvoiceDocument } from '../../../components/billing/tax-invoice-document';
 import {
+  DelhiveryShippingLabelDocument,
+  DelhiveryLabelRecord,
+  DelhiveryLabelSellerConfig,
+  invoiceToDelhiveryLabelRecord,
+} from '../../../components/billing/delhivery-shipping-label-document';
+import {
   FileText,
   RefreshCw,
   Search,
   Eye,
+  Printer,
+  Truck,
   Calendar,
   AlertCircle,
   CheckCircle2,
@@ -106,14 +114,28 @@ function GSTInvoicingContent() {
   const [queueSearchQuery, setQueueSearchQuery] = useState('');
   const [queueDateFilter, setQueueDateFilter] = useState('');
 
-  // Invoice Detail Drawer + Super Admin Per-Invoice Recalculate State
+  // Invoice Detail Drawer + Super Admin Per-Invoice Recalculate + Delhivery Label Tab
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null);
   const [invoiceDetail, setInvoiceDetail] = useState<any | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [drawerDocTab, setDrawerDocTab] = useState<'LABEL' | 'INVOICE'>('LABEL');
   const [drawerGstMode, setDrawerGstMode] = useState<FrontendGstMode>('INCLUSIVE');
   const [drawerGstRate, setDrawerGstRate] = useState<number>(12);
   const [drawerManualAdj, setDrawerManualAdj] = useState<number>(0);
   const [isRecalculatingInvoice, setIsRecalculatingInvoice] = useState(false);
+
+  // Batch Billing & 4-Up A4 Shipping Label Sheet State
+  const [selectedQueueIds, setSelectedQueueIds] = useState<string[]>([]);
+  const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<string[]>([]);
+  const [isBulkBilling, setIsBulkBilling] = useState(false);
+  const [isLoadingBatchLabels, setIsLoadingBatchLabels] = useState(false);
+  const [retryingOrderId, setRetryingOrderId] = useState<string | null>(null);
+  const [sellerConfig, setSellerConfig] = useState<DelhiveryLabelSellerConfig | undefined>(undefined);
+  const [batchLabelDrawer, setBatchLabelDrawer] = useState<{
+    labels: DelhiveryLabelRecord[];
+    sellerConfig?: DelhiveryLabelSellerConfig;
+    officialPdfUrl?: string | null;
+  } | null>(null);
 
   // Bill Generation Action Modal + Super Admin Per-Bill Override State
   const [selectedOrderForBilling, setSelectedOrderForBilling] = useState<any | null>(null);
@@ -191,8 +213,27 @@ function GSTInvoicingContent() {
     fetchBillingQueue();
   };
 
+  const fetchDelhiverySellerConfig = async () => {
+    try {
+      const res = await apiClient.get('/delhivery/config');
+      const cfg = res.data?.config || res.data;
+      if (cfg) {
+        setSellerConfig({
+          sellerName: cfg.sellerName || 'MELAYURVEDA (INDIA) PRIVATE LIMITED',
+          sellerAddress: cfg.sellerAddress || 'Shop 441, Maruti Plaza, Krishna Nagar, Ahmedabad, Gujarat 382345',
+          sellerGstin: cfg.sellerGstin || '24AAUCM4880D1Z6',
+          sellerBrandLogoUrl: cfg.sellerBrandLogoUrl || '/images/melayurveda-logo.png',
+          returnAddress: cfg.returnAddress || cfg.sellerAddress || '441, Maruti Plaza, Near Vijay Park BRTS, Krishnanagar, Ahmedabad, Gujarat 382345',
+        });
+      }
+    } catch {
+      // Quiet fallback
+    }
+  };
+
   useEffect(() => {
     fetchGstConfig();
+    fetchDelhiverySellerConfig();
     fetchStats();
     fetchInvoices();
     fetchBillingQueue();
@@ -209,8 +250,9 @@ function GSTInvoicingContent() {
     setBillManualAdj(0);
   };
 
-  const openInvoiceDetail = async (invoiceId: string) => {
+  const openInvoiceDetail = async (invoiceId: string, defaultTab: 'LABEL' | 'INVOICE' = 'INVOICE') => {
     setSelectedInvoiceId(invoiceId);
+    setDrawerDocTab(defaultTab);
     setLoadingDetail(true);
     try {
       const res = await apiClient.get(`/invoices/${invoiceId}`);
@@ -224,6 +266,77 @@ function GSTInvoicingContent() {
       setSelectedInvoiceId(null);
     } finally {
       setLoadingDetail(false);
+    }
+  };
+
+  const handleBulkBillAndGenerateLabels = async () => {
+    if (selectedQueueIds.length === 0) return;
+    try {
+      setIsBulkBilling(true);
+      setError(null);
+      const res = await apiClient.post('/invoices/generate-bulk', {
+        orderIds: selectedQueueIds,
+      });
+      const data = res.data;
+      setSelectedQueueIds([]);
+      refreshAll();
+      setSuccessMsg(
+        `Generated ${data.generatedCount} GST Bill(s) & Delhivery Shipping Label(s)${
+          data.failedCount > 0 ? ` (${data.failedCount} skipped)` : ''
+        }. Ready to print 4-Up A4 Label Sheet!`,
+      );
+      if (data.batchLabels?.labels?.length > 0) {
+        setBatchLabelDrawer({
+          labels: data.batchLabels.labels,
+          sellerConfig: data.batchLabels.sellerConfig || sellerConfig,
+          officialPdfUrl: data.batchLabels.officialBatchPdfUrl || null,
+        });
+      }
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsBulkBilling(false);
+    }
+  };
+
+  const handlePrintBatchLabelsFromHistory = async () => {
+    if (selectedInvoiceIds.length === 0) return;
+    try {
+      setIsLoadingBatchLabels(true);
+      setError(null);
+      const res = await apiClient.post('/delhivery/labels/batch', {
+        invoiceIds: selectedInvoiceIds,
+        size: 'A4',
+      });
+      if (res.data?.labels?.length > 0) {
+        setBatchLabelDrawer({
+          labels: res.data.labels,
+          sellerConfig: res.data.sellerConfig || sellerConfig,
+          officialPdfUrl: res.data.officialBatchPdfUrl || null,
+        });
+      }
+      fetchInvoices();
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsLoadingBatchLabels(false);
+    }
+  };
+
+  const handleRetryDelhiveryManifest = async (orderId: string, invoiceId?: string) => {
+    try {
+      setRetryingOrderId(orderId);
+      setError(null);
+      const res = await apiClient.post(`/delhivery/manifest/${orderId}`, {});
+      setSuccessMsg(`Delhivery Shipping Label created! Live AWB# ${res.data?.trackingAwb || 'Assigned'}.`);
+      fetchInvoices();
+      if (invoiceId && selectedInvoiceId === invoiceId) {
+        openInvoiceDetail(invoiceId, 'LABEL');
+      }
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setRetryingOrderId(null);
     }
   };
 
@@ -279,18 +392,23 @@ function GSTInvoicingContent() {
 
       const res = await apiClient.post(`/invoices/generate/${selectedOrderForBilling.id}`, payload);
       const createdInvoice = res.data;
+      const awb = createdInvoice?.shipment?.trackingAwb || createdInvoice?.order?.shipment?.trackingAwb;
 
       setSuccessMsg(
-        `GST Tax Bill ${createdInvoice?.invoiceNumber || ''} generated (₹${Number(
-          createdInvoice?.grandTotal || 0,
-        ).toLocaleString('en-IN')})! Order released to Dispatch.`,
+        awb
+          ? `GST Bill ${createdInvoice?.invoiceNumber || ''} & Delhivery Shipping Label (AWB# ${awb}) created! Ready to print.`
+          : `GST Tax Bill ${createdInvoice?.invoiceNumber || ''} generated (₹${Number(
+              createdInvoice?.grandTotal || 0,
+            ).toLocaleString('en-IN')})!${
+              createdInvoice?.delhiveryWarning ? ` (${createdInvoice.delhiveryWarning})` : ''
+            }`,
       );
 
       setSelectedOrderForBilling(null);
       refreshAll();
 
       if (createdInvoice?.id) {
-        openInvoiceDetail(createdInvoice.id);
+        openInvoiceDetail(createdInvoice.id, awb ? 'LABEL' : 'INVOICE');
       }
     } catch (err: any) {
       setError(getErrorMessage(err));
@@ -413,6 +531,28 @@ function GSTInvoicingContent() {
   // Columns: Invoices
   const invoiceColumns: Column<any>[] = [
     {
+      key: 'select',
+      header: '✓',
+      className: 'w-[36px] text-center',
+      render: (item) => {
+        const checked = selectedInvoiceIds.includes(item.id);
+        return (
+          <input
+            type="checkbox"
+            checked={checked}
+            onChange={(e) => {
+              if (e.target.checked) {
+                setSelectedInvoiceIds((prev) => Array.from(new Set([...prev, item.id])));
+              } else {
+                setSelectedInvoiceIds((prev) => prev.filter((id) => id !== item.id));
+              }
+            }}
+            className="h-4 w-4 rounded border-slate-300 text-emerald-800 focus:ring-emerald-700 cursor-pointer"
+          />
+        );
+      },
+    },
+    {
       key: 'invoiceNumber',
       header: 'Invoice Number',
       className: 'whitespace-nowrap w-[130px]',
@@ -533,24 +673,91 @@ function GSTInvoicingContent() {
       ),
     },
     {
+      key: 'delhiveryLabel',
+      header: 'Delhivery AWB',
+      className: 'whitespace-nowrap w-[160px]',
+      render: (item) => {
+        const shp = item.order?.shipment;
+        if (shp?.trackingAwb) {
+          return (
+            <div className="space-y-0.5">
+              <span className="inline-flex items-center gap-1 text-[10px] font-mono font-black text-emerald-900 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                <Truck className="h-3 w-3 text-emerald-700 shrink-0" />
+                <span>{shp.trackingAwb}</span>
+              </span>
+              {shp.delhiverySortCode && (
+                <span className="block text-[10px] font-mono text-slate-500">
+                  Sort: {shp.delhiverySortCode}
+                </span>
+              )}
+            </div>
+          );
+        }
+        return (
+          <Button
+            size="sm"
+            variant="outline"
+            isLoading={retryingOrderId === item.orderId}
+            onClick={() => handleRetryDelhiveryManifest(item.orderId, item.id)}
+            className="text-[10px] font-bold text-amber-800 border-amber-300 bg-amber-50 hover:bg-amber-100 py-1 px-2 h-auto"
+          >
+            Generate AWB
+          </Button>
+        );
+      },
+    },
+    {
       key: 'actions',
-      header: 'Actions',
-      className: 'text-right whitespace-nowrap w-[120px]',
+      header: 'Bill & Label',
+      className: 'text-right whitespace-nowrap w-[170px]',
       render: (item) => (
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => openInvoiceDetail(item.id)}
-          icon={<Eye className="h-3 w-3" />}
-        >
-          {isSuperAdmin ? 'View / Adjust GST' : 'View Tax Invoice'}
-        </Button>
+        <div className="flex items-center justify-end gap-1.5">
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => openInvoiceDetail(item.id, 'LABEL')}
+            className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold"
+            icon={<Printer className="h-3 w-3" />}
+          >
+            Label
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => openInvoiceDetail(item.id, 'INVOICE')}
+            icon={<Eye className="h-3 w-3" />}
+          >
+            {isSuperAdmin ? 'Bill / GST' : 'Bill'}
+          </Button>
+        </div>
       ),
     },
   ];
 
   // Columns: Queue
   const queueColumns: Column<any>[] = [
+    {
+      key: 'select',
+      header: '✓',
+      className: 'w-[36px] text-center',
+      render: (order) => {
+        const checked = selectedQueueIds.includes(order.id);
+        return (
+          <input
+            type="checkbox"
+            checked={checked}
+            onChange={(e) => {
+              if (e.target.checked) {
+                setSelectedQueueIds((prev) => Array.from(new Set([...prev, order.id])));
+              } else {
+                setSelectedQueueIds((prev) => prev.filter((id) => id !== order.id));
+              }
+            }}
+            className="h-4 w-4 rounded border-slate-300 text-emerald-800 focus:ring-emerald-700 cursor-pointer"
+          />
+        );
+      },
+    },
     {
       key: 'orderNumber',
       header: 'Order Reference',
@@ -974,7 +1181,34 @@ function GSTInvoicingContent() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedInvoiceIds.length > 0 && (
+                <Button
+                  size="sm"
+                  onClick={handlePrintBatchLabelsFromHistory}
+                  isLoading={isLoadingBatchLabels}
+                  className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-xs"
+                  icon={<Printer className="h-3.5 w-3.5" />}
+                >
+                  Print 4-Up A4 Labels ({selectedInvoiceIds.length})
+                </Button>
+              )}
+              {filteredInvoices.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setSelectedInvoiceIds(
+                      selectedInvoiceIds.length === filteredInvoices.length
+                        ? []
+                        : filteredInvoices.map((inv: any) => inv.id),
+                    )
+                  }
+                  className="text-xs font-semibold"
+                >
+                  {selectedInvoiceIds.length === filteredInvoices.length ? 'Clear All' : 'Select All'}
+                </Button>
+              )}
               <ExportButton
                 data={filteredInvoices}
                 columns={invoicesExportColumns}
@@ -1074,7 +1308,34 @@ function GSTInvoicingContent() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedQueueIds.length > 0 && (
+                <Button
+                  size="sm"
+                  onClick={handleBulkBillAndGenerateLabels}
+                  isLoading={isBulkBilling}
+                  className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-xs"
+                  icon={<Printer className="h-3.5 w-3.5" />}
+                >
+                  Bill &amp; Generate Delhivery Labels ({selectedQueueIds.length})
+                </Button>
+              )}
+              {filteredQueue.length > 0 && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setSelectedQueueIds(
+                      selectedQueueIds.length === filteredQueue.length
+                        ? []
+                        : filteredQueue.map((o: any) => o.id),
+                    )
+                  }
+                  className="text-xs font-semibold"
+                >
+                  {selectedQueueIds.length === filteredQueue.length ? 'Clear All' : 'Select All'}
+                </Button>
+              )}
               <ExportButton
                 data={filteredQueue}
                 columns={queueExportColumns}
@@ -1798,171 +2059,254 @@ function GSTInvoicingContent() {
           })()}
       </Modal>
 
-      {/* Official Printable Tax Invoice View Drawer (+ Super Admin Live Bill GST Adjuster) */}
+      {/* Official Printable Tax Invoice & Delhivery Shipping Label Drawer */}
       <Drawer
         isOpen={!!selectedInvoiceId}
         onClose={() => {
           setSelectedInvoiceId(null);
           setInvoiceDetail(null);
         }}
-        title="Official Tax Invoice (GST Format)"
+        title="Official Tax Invoice & Auto-Generated Delhivery Shipping Label"
         width="3xl"
       >
         {loadingDetail ? (
-          <div className="py-16 text-center text-xs text-slate-400">Loading tax invoice...</div>
+          <div className="py-16 text-center text-xs text-slate-400">Loading tax invoice &amp; Delhivery label...</div>
         ) : !invoiceDetail ? (
           <div className="py-16 text-center text-xs text-slate-400">Invoice not found</div>
         ) : (
           <div className="p-2 sm:p-4 bg-slate-50 min-h-full space-y-3">
-            {/* Super Admin Live GST Plus / Minus Bill Adjuster (Hidden on Print) */}
-            {isSuperAdmin && (
-              <div className="no-print bg-white border border-emerald-200 rounded-2xl p-3.5 shadow-xs space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <SlidersHorizontal className="h-4 w-4 text-emerald-700" />
-                    <span className="text-xs font-black text-slate-900">
-                      Super Admin Manual Bill GST (+/-) Adjuster
+            {/* Document Switcher (Delhivery Shipping Label vs GST Tax Invoice) */}
+            <div className="no-print flex flex-wrap items-center justify-between gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-2xs">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setDrawerDocTab('LABEL')}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                    drawerDocTab === 'LABEL'
+                      ? 'bg-emerald-800 text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <Truck className="h-3.5 w-3.5" />
+                  <span>Delhivery Shipping Label</span>
+                  {invoiceDetail.order?.shipment?.trackingAwb && (
+                    <span className="font-mono text-[10px] bg-black/20 px-1.5 py-0.5 rounded">
+                      {invoiceDetail.order.shipment.trackingAwb}
                     </span>
-                  </div>
-                  <span className="text-[11px] font-mono text-slate-500">
-                    Agreed Order Subtotal: ₹{Number(invoiceDetail.order?.subtotal || 0).toFixed(2)}
-                  </span>
-                </div>
-
-                <div className="flex flex-wrap items-end gap-3">
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                      GST Mode
-                    </label>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDrawerGstMode('EXCLUSIVE');
-                          if (drawerGstRate === 0) setDrawerGstRate(12);
-                        }}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
-                          drawerGstMode === 'EXCLUSIVE'
-                            ? 'bg-blue-700 text-white border-blue-800'
-                            : 'bg-slate-50 text-slate-700 border-slate-300'
-                        }`}
-                      >
-                        + GST Plus
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDrawerGstMode('INCLUSIVE');
-                          if (drawerGstRate === 0) setDrawerGstRate(12);
-                        }}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
-                          drawerGstMode === 'INCLUSIVE'
-                            ? 'bg-emerald-800 text-white border-emerald-900'
-                            : 'bg-slate-50 text-slate-700 border-slate-300'
-                        }`}
-                      >
-                        − GST Minus
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDrawerGstMode('EXEMPT');
-                          setDrawerGstRate(0);
-                        }}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
-                          drawerGstMode === 'EXEMPT'
-                            ? 'bg-amber-600 text-white border-amber-700'
-                            : 'bg-slate-50 text-slate-700 border-slate-300'
-                        }`}
-                      >
-                        0% Exempt
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                      GST %
-                    </label>
-                    <div className="flex items-center border border-slate-300 rounded-lg bg-white overflow-hidden">
-                      <button
-                        type="button"
-                        onClick={() => setDrawerGstRate((r) => Math.max(0, r - 1))}
-                        className="px-2 py-1.5 bg-rose-50 text-rose-800 font-black text-xs cursor-pointer"
-                      >
-                        −
-                      </button>
-                      <input
-                        type="number"
-                        step="0.5"
-                        min="0"
-                        max="50"
-                        disabled={drawerGstMode === 'EXEMPT'}
-                        value={drawerGstMode === 'EXEMPT' ? 0 : drawerGstRate}
-                        onChange={(e) =>
-                          setDrawerGstRate(Math.max(0, Math.min(50, parseFloat(e.target.value) || 0)))
-                        }
-                        className="w-14 text-center font-mono font-bold text-xs py-1.5 focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setDrawerGstRate((r) => Math.min(50, r + 1))}
-                        className="px-2 py-1.5 bg-emerald-50 text-emerald-800 font-black text-xs cursor-pointer"
-                      >
-                        +
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
-                      Manual Tax +/- (₹)
-                    </label>
-                    <div className="flex items-center border border-slate-300 rounded-lg bg-white overflow-hidden">
-                      <button
-                        type="button"
-                        onClick={() => setDrawerManualAdj((v) => v - 10)}
-                        className="px-2 py-1.5 bg-rose-50 text-rose-800 font-bold text-xs cursor-pointer"
-                      >
-                        -10
-                      </button>
-                      <input
-                        type="number"
-                        step="1"
-                        value={drawerManualAdj}
-                        onChange={(e) => setDrawerManualAdj(parseFloat(e.target.value) || 0)}
-                        className="w-16 text-center font-mono font-bold text-xs py-1.5 focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setDrawerManualAdj((v) => v + 10)}
-                        className="px-2 py-1.5 bg-emerald-50 text-emerald-800 font-bold text-xs cursor-pointer"
-                      >
-                        +10
-                      </button>
-                    </div>
-                  </div>
-
-                  <Button
-                    type="button"
-                    variant="primary"
-                    size="sm"
-                    isLoading={isRecalculatingInvoice}
-                    onClick={handleRecalculateIssuedInvoice}
-                    className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold"
-                  >
-                    Update Bill GST
-                  </Button>
-                </div>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDrawerDocTab('INVOICE')}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                    drawerDocTab === 'INVOICE'
+                      ? 'bg-emerald-800 text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>Official GST Tax Invoice</span>
+                </button>
               </div>
-            )}
 
-            <TaxInvoiceDocument
-              invoice={invoiceDetail}
-              onClose={() => {
-                setSelectedInvoiceId(null);
-                setInvoiceDetail(null);
-              }}
+              {!invoiceDetail.order?.shipment?.trackingAwb && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  isLoading={retryingOrderId === invoiceDetail.orderId}
+                  onClick={() => handleRetryDelhiveryManifest(invoiceDetail.orderId, invoiceDetail.id)}
+                  className="text-xs font-bold text-amber-900 border-amber-300 bg-amber-50 hover:bg-amber-100"
+                >
+                  Connect &amp; Fetch Live Delhivery AWB
+                </Button>
+              )}
+            </div>
+
+            {drawerDocTab === 'LABEL' ? (
+              <DelhiveryShippingLabelDocument
+                labels={[invoiceToDelhiveryLabelRecord(invoiceDetail)]}
+                sellerConfig={sellerConfig}
+                officialPdfUrl={invoiceDetail.order?.shipment?.labelPdfUrl || null}
+                onClose={() => {
+                  setSelectedInvoiceId(null);
+                  setInvoiceDetail(null);
+                }}
+                showToolbar={true}
+              />
+            ) : (
+              <>
+                {/* Super Admin Live GST Plus / Minus Bill Adjuster (Hidden on Print) */}
+                {isSuperAdmin && (
+                  <div className="no-print bg-white border border-emerald-200 rounded-2xl p-3.5 shadow-xs space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <SlidersHorizontal className="h-4 w-4 text-emerald-700" />
+                        <span className="text-xs font-black text-slate-900">
+                          Super Admin Manual Bill GST (+/-) Adjuster
+                        </span>
+                      </div>
+                      <span className="text-[11px] font-mono text-slate-500">
+                        Agreed Order Subtotal: ₹{Number(invoiceDetail.order?.subtotal || 0).toFixed(2)}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-end gap-3">
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                          GST Mode
+                        </label>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDrawerGstMode('EXCLUSIVE');
+                              if (drawerGstRate === 0) setDrawerGstRate(12);
+                            }}
+                            className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                              drawerGstMode === 'EXCLUSIVE'
+                                ? 'bg-blue-700 text-white border-blue-800'
+                                : 'bg-slate-50 text-slate-700 border-slate-300'
+                            }`}
+                          >
+                            + GST Plus
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDrawerGstMode('INCLUSIVE');
+                              if (drawerGstRate === 0) setDrawerGstRate(12);
+                            }}
+                            className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                              drawerGstMode === 'INCLUSIVE'
+                                ? 'bg-emerald-800 text-white border-emerald-900'
+                                : 'bg-slate-50 text-slate-700 border-slate-300'
+                            }`}
+                          >
+                            − GST Minus
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDrawerGstMode('EXEMPT');
+                              setDrawerGstRate(0);
+                            }}
+                            className={`px-2.5 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                              drawerGstMode === 'EXEMPT'
+                                ? 'bg-amber-600 text-white border-amber-700'
+                                : 'bg-slate-50 text-slate-700 border-slate-300'
+                            }`}
+                          >
+                            0% Exempt
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                          GST %
+                        </label>
+                        <div className="flex items-center border border-slate-300 rounded-lg bg-white overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => setDrawerGstRate((r) => Math.max(0, r - 1))}
+                            className="px-2 py-1.5 bg-rose-50 text-rose-800 font-black text-xs cursor-pointer"
+                          >
+                            −
+                          </button>
+                          <input
+                            type="number"
+                            step="0.5"
+                            min="0"
+                            max="50"
+                            disabled={drawerGstMode === 'EXEMPT'}
+                            value={drawerGstMode === 'EXEMPT' ? 0 : drawerGstRate}
+                            onChange={(e) =>
+                              setDrawerGstRate(Math.max(0, Math.min(50, parseFloat(e.target.value) || 0)))
+                            }
+                            className="w-14 text-center font-mono font-bold text-xs py-1.5 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setDrawerGstRate((r) => Math.min(50, r + 1))}
+                            className="px-2 py-1.5 bg-emerald-50 text-emerald-800 font-black text-xs cursor-pointer"
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase text-slate-500 mb-1">
+                          Manual Tax +/- (₹)
+                        </label>
+                        <div className="flex items-center border border-slate-300 rounded-lg bg-white overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => setDrawerManualAdj((v) => v - 10)}
+                            className="px-2 py-1.5 bg-rose-50 text-rose-800 font-bold text-xs cursor-pointer"
+                          >
+                            -10
+                          </button>
+                          <input
+                            type="number"
+                            step="1"
+                            value={drawerManualAdj}
+                            onChange={(e) => setDrawerManualAdj(parseFloat(e.target.value) || 0)}
+                            className="w-16 text-center font-mono font-bold text-xs py-1.5 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setDrawerManualAdj((v) => v + 10)}
+                            className="px-2 py-1.5 bg-emerald-50 text-emerald-800 font-bold text-xs cursor-pointer"
+                          >
+                            +10
+                          </button>
+                        </div>
+                      </div>
+
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="sm"
+                        isLoading={isRecalculatingInvoice}
+                        onClick={handleRecalculateIssuedInvoice}
+                        className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold"
+                      >
+                        Update Bill GST
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                <TaxInvoiceDocument
+                  invoice={invoiceDetail}
+                  onClose={() => {
+                    setSelectedInvoiceId(null);
+                    setInvoiceDetail(null);
+                  }}
+                  showToolbar={true}
+                />
+              </>
+            )}
+          </div>
+        )}
+      </Drawer>
+
+      {/* Batch 4-Up A4 Delhivery Shipping Labels Drawer */}
+      <Drawer
+        isOpen={!!batchLabelDrawer}
+        onClose={() => setBatchLabelDrawer(null)}
+        title={`Batch Delhivery Shipping Labels — 4-Up A4 Sheet (${batchLabelDrawer?.labels?.length || 0} Labels)`}
+        width="3xl"
+      >
+        {batchLabelDrawer && (
+          <div className="p-2 sm:p-4 bg-slate-50 min-h-full">
+            <DelhiveryShippingLabelDocument
+              labels={batchLabelDrawer.labels}
+              sellerConfig={batchLabelDrawer.sellerConfig || sellerConfig}
+              officialPdfUrl={batchLabelDrawer.officialPdfUrl}
+              initialLayout="A4_4UP"
+              onClose={() => setBatchLabelDrawer(null)}
               showToolbar={true}
             />
           </div>

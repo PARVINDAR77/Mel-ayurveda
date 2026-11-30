@@ -525,12 +525,69 @@ export class InvoicesService {
       this.logger.warn(`Failed to dispatch invoice notification to management: ${notifErr}`);
     }
 
-    // 6. Optional Zero-Touch Delhivery Auto-Manifestation (if enabled by Super Admin)
+    // 6. Automatic Delhivery Manifestation & Label Attachment on Billing
+    let autoShipment: any = null;
+    let delhiveryWarning: string | undefined;
     if (this.delhiveryService) {
-      await this.delhiveryService.tryAutoManifestAfterInvoice(order.id, user);
+      const autoRes = await this.delhiveryService.tryAutoManifestAfterInvoice(order.id, user);
+      autoShipment = autoRes?.shipment || null;
+      delhiveryWarning = autoRes?.warning;
     }
 
-    return createdInvoice;
+    if (autoShipment && (createdInvoice as any).order) {
+      (createdInvoice as any).order.shipment = autoShipment;
+    }
+
+    return {
+      ...createdInvoice,
+      ...(autoShipment ? { shipment: autoShipment } : {}),
+      ...(delhiveryWarning ? { delhiveryWarning } : {}),
+    };
+  }
+
+  /**
+   * Bulk Bill Generation + Auto Delhivery Shipping Label Attachment for Billing Queue
+   */
+  async generateBulkInvoices(orderIds: string[], user: AuthenticatedUser) {
+    if (!Array.isArray(orderIds) || orderIds.length === 0) {
+      throw new BadRequestException('Please select at least one order from the Billing Queue.');
+    }
+
+    const invoices: any[] = [];
+    const failed: Array<{ orderId: string; error: string }> = [];
+
+    for (const orderId of orderIds) {
+      try {
+        const inv = await this.generateInvoice(orderId, user);
+        invoices.push(inv);
+      } catch (err: any) {
+        failed.push({
+          orderId,
+          error: err?.message || 'Failed to generate bill',
+        });
+      }
+    }
+
+    let batchLabels: any = null;
+    if (this.delhiveryService && invoices.length > 0) {
+      try {
+        batchLabels = await this.delhiveryService.getBatchShippingLabels(
+          { orderIds: invoices.map((i) => i.orderId), size: 'A4' },
+          user,
+        );
+      } catch (err: any) {
+        this.logger.warn(`Batch shipping label aggregation warning: ${err.message}`);
+      }
+    }
+
+    return {
+      totalRequested: orderIds.length,
+      generatedCount: invoices.length,
+      failedCount: failed.length,
+      invoices,
+      batchLabels,
+      failed,
+    };
   }
 
   /**
@@ -729,6 +786,7 @@ export class InvoicesService {
         include: {
           order: {
             select: {
+              id: true,
               orderNumber: true,
               subtotal: true,
               discountAmount: true,
@@ -741,8 +799,37 @@ export class InvoicesService {
                   customerCode: true,
                   fullName: true,
                   phoneNumber: true,
+                  address: true,
                   city: true,
                   state: true,
+                  pincode: true,
+                },
+              },
+              shipment: {
+                select: {
+                  id: true,
+                  courierPartner: true,
+                  trackingAwb: true,
+                  shippingMode: true,
+                  delhiverySortCode: true,
+                  delhiveryDestinationCenter: true,
+                  labelPdfUrl: true,
+                  status: true,
+                },
+              },
+              items: {
+                include: {
+                  product: {
+                    select: {
+                      id: true,
+                      name: true,
+                      sku: true,
+                      mrpPrice: true,
+                      sellingPrice: true,
+                      gstRate: true,
+                      hsnCode: true,
+                    },
+                  },
                 },
               },
             },
@@ -772,6 +859,7 @@ export class InvoicesService {
         order: {
           include: {
             customer: true,
+            shipment: true,
             items: {
               include: { product: true },
             },
@@ -797,6 +885,7 @@ export class InvoicesService {
         order: {
           include: {
             customer: true,
+            shipment: true,
             items: {
               include: { product: true },
             },

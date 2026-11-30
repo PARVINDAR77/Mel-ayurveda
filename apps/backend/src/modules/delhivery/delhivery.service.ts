@@ -666,12 +666,92 @@ export class DelhiveryService {
       return shipment;
     });
 
+    // Enrich shipment immediately with Delhivery packing-slip sort code, destination center & PDF URL
+    const enrichedShipment = await this.enrichShipmentWithPackingSlip(
+      createdShipment,
+      creds,
+      destPin,
+      order.customer.state || 'Gujarat',
+    );
+
     // Notify Salesperson & Management asynchronously
-    this.notifyOrderDispatched(order, createdShipment, user).catch((err) =>
+    this.notifyOrderDispatched(order, enrichedShipment, user).catch((err) =>
       this.logger.warn(`Notification warning: ${err.message}`),
     );
 
-    return createdShipment;
+    return enrichedShipment;
+  }
+
+  /**
+   * Fetches Delhivery /api/p/packing_slip (and pincode hub fallback) immediately after manifestation
+   * so Sort Code, Destination Center (e.g. Veraval_Vidhyutnagar_D (Gujarat)), and PDF link are ready on the bill.
+   */
+  private async enrichShipmentWithPackingSlip(
+    shipment: any,
+    creds: any,
+    destPin?: string,
+    destState?: string,
+  ) {
+    try {
+      let sortCode = shipment.delhiverySortCode || null;
+      let destinationCenter = shipment.delhiveryDestinationCenter || null;
+      let labelPdfUrl = shipment.labelPdfUrl || null;
+      let labelPayloadJson: any = shipment.labelPayloadJson || null;
+
+      try {
+        const slipRes = await this.delhiveryClient.generateShippingLabel(
+          creds,
+          shipment.trackingAwb,
+          true,
+          '4R',
+        );
+        const pkg = Array.isArray(slipRes?.packages) ? slipRes.packages[0] : null;
+        if (pkg) {
+          labelPayloadJson = pkg;
+          if (pkg.pdf_download_link) labelPdfUrl = pkg.pdf_download_link;
+          if (pkg.sort_code) sortCode = String(pkg.sort_code).trim();
+          const rawCenter = pkg.destination || pkg.cn || pkg.dws || pkg.radd || null;
+          if (rawCenter) {
+            destinationCenter = String(rawCenter).trim();
+          }
+        }
+      } catch (slipErr: any) {
+        this.logger.debug(`Packing slip enrichment skipped for ${shipment.trackingAwb}: ${slipErr.message}`);
+      }
+
+      if (!destinationCenter && destPin) {
+        try {
+          const pinRes = await this.delhiveryClient.checkPincodeServiceability(creds, destPin);
+          if (pinRes?.centerName) {
+            destinationCenter = destState
+              ? `${pinRes.centerName} (${destState})`
+              : pinRes.centerName;
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      if (
+        sortCode !== shipment.delhiverySortCode ||
+        destinationCenter !== shipment.delhiveryDestinationCenter ||
+        labelPdfUrl !== shipment.labelPdfUrl ||
+        labelPayloadJson
+      ) {
+        return await this.prisma.shipment.update({
+          where: { id: shipment.id },
+          data: {
+            delhiverySortCode: sortCode,
+            delhiveryDestinationCenter: destinationCenter,
+            labelPdfUrl,
+            ...(labelPayloadJson ? { labelPayloadJson } : {}),
+          },
+        });
+      }
+    } catch (err: any) {
+      this.logger.warn(`Non-fatal label enrichment error for ${shipment.trackingAwb}: ${err.message}`);
+    }
+    return shipment;
   }
 
   async manifestBulkOrders(dto: BulkManifestDelhiveryDto, user: AuthenticatedUser) {
@@ -710,20 +790,38 @@ export class DelhiveryService {
   }
 
   /**
-   * Optional Zero-Touch Hook invoked by InvoicesService when `autoManifestOnInvoice` is enabled
+   * Automatic Hook invoked by InvoicesService when a Billing Executive creates a bill.
+   * Manifests on Delhivery API & attaches live AWB, Sort Code, Destination Center, and PDF URL.
    */
-  async tryAutoManifestAfterInvoice(orderId: string, user: AuthenticatedUser) {
+  async tryAutoManifestAfterInvoice(
+    orderId: string,
+    user: AuthenticatedUser,
+  ): Promise<{ shipment: any | null; warning?: string }> {
     const config = await this.getOrCreateConfig();
     if (!config.isActive || !config.autoManifestOnInvoice) {
-      return null;
+      return { shipment: null };
     }
+
+    const activeToken =
+      config.environment === 'production' ? config.productionApiToken : config.stagingApiToken;
+    if (!activeToken?.trim()) {
+      return {
+        shipment: null,
+        warning: 'Delhivery API token not configured yet — configure it in Delhivery API Automation to auto-generate live AWB labels.',
+      };
+    }
+
     try {
-      return await this.manifestOrder(orderId, {}, user);
+      const shipment = await this.manifestOrder(orderId, {}, user);
+      return { shipment };
     } catch (err: any) {
       this.logger.warn(
-        `Auto-manifest skipped for order ${orderId} (can be manifested manually from Dispatch desk): ${err.message}`,
+        `Auto-manifest skipped for order ${orderId} (can be retried from Billing History or Dispatch): ${err.message}`,
       );
-      return null;
+      return {
+        shipment: null,
+        warning: err?.message || 'Delhivery auto-manifest skipped',
+      };
     }
   }
 
@@ -1009,13 +1107,28 @@ export class DelhiveryService {
 
     const pkg = Array.isArray(res?.packages) ? res.packages[0] : null;
     const pdfUrl = pkg?.pdf_download_link || null;
+    const sortCode = pkg?.sort_code ? String(pkg.sort_code).trim() : shipment.delhiverySortCode;
+    const destCenter =
+      pkg?.destination || pkg?.cn || pkg?.dws || shipment.delhiveryDestinationCenter || null;
 
-    if (pdfUrl && pdfUrl !== shipment.labelPdfUrl) {
+    if (
+      (pdfUrl && pdfUrl !== shipment.labelPdfUrl) ||
+      sortCode !== shipment.delhiverySortCode ||
+      destCenter !== shipment.delhiveryDestinationCenter ||
+      pkg
+    ) {
       await this.prisma.shipment.update({
         where: { id: shipment.id },
-        data: { labelPdfUrl: pdfUrl },
+        data: {
+          ...(pdfUrl ? { labelPdfUrl: pdfUrl } : {}),
+          ...(sortCode ? { delhiverySortCode: sortCode } : {}),
+          ...(destCenter ? { delhiveryDestinationCenter: String(destCenter).trim() } : {}),
+          ...(pkg ? { labelPayloadJson: pkg } : {}),
+        },
       });
     }
+
+    const config = await this.getOrCreateConfig();
 
     return {
       waybill: shipment.trackingAwb,
@@ -1023,6 +1136,169 @@ export class DelhiveryService {
       pdfDownloadUrl: pdfUrl,
       packageData: pkg,
       orderNumber: shipment.order.orderNumber,
+      sellerConfig: {
+        sellerName: config.sellerName,
+        sellerAddress: config.sellerAddress,
+        sellerGstin: config.sellerGstin,
+        sellerBrandLogoUrl: (config as any).sellerBrandLogoUrl || '/images/melayurveda-logo.png',
+        returnAddress: config.returnAddress || config.sellerAddress,
+        returnCity: config.returnCity || 'Ahmedabad',
+        returnState: config.returnState || 'Gujarat',
+        returnPincode: config.returnPincode || config.originPincode || '382345',
+      },
+    };
+  }
+
+  /**
+   * Batch Shipping Label Generator (4-Up A4 Sheet or 4R Thermal) for Billing Desk.
+   * Auto-manifests any billed order missing a Delhivery AWB, fetches official multi-waybill PDF URL,
+   * and returns full structured label records matching the 4-per-A4 Delhivery label format.
+   */
+  async getBatchShippingLabels(
+    params: {
+      orderIds?: string[];
+      shipmentIds?: string[];
+      invoiceIds?: string[];
+      size?: '4R' | 'A4';
+    },
+    user: AuthenticatedUser,
+  ) {
+    const config = await this.getOrCreateConfig();
+    const size = params.size === '4R' ? '4R' : 'A4';
+
+    const orderIdsSet = new Set<string>(params.orderIds || []);
+
+    if (params.invoiceIds?.length) {
+      const invs = await this.prisma.invoice.findMany({
+        where: { id: { in: params.invoiceIds } },
+        select: { orderId: true },
+      });
+      invs.forEach((i) => orderIdsSet.add(i.orderId));
+    }
+
+    if (params.shipmentIds?.length) {
+      const shps = await this.prisma.shipment.findMany({
+        where: { id: { in: params.shipmentIds } },
+        select: { orderId: true },
+      });
+      shps.forEach((s) => orderIdsSet.add(s.orderId));
+    }
+
+    const targetOrderIds = Array.from(orderIdsSet);
+    if (targetOrderIds.length === 0) {
+      throw new BadRequestException('Please select at least one billed order to generate shipping labels.');
+    }
+
+    const orders = await this.prisma.order.findMany({
+      where: { id: { in: targetOrderIds } },
+      include: {
+        customer: true,
+        invoice: true,
+        shipment: true,
+        items: { include: { product: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const failed: Array<{ orderId: string; orderNumber: string; error: string }> = [];
+    const labels: any[] = [];
+    const liveWaybills: string[] = [];
+
+    for (const order of orders) {
+      let shipment = order.shipment;
+
+      if (!shipment && order.invoice) {
+        const autoRes = await this.tryAutoManifestAfterInvoice(order.id, user);
+        if (autoRes.shipment) {
+          shipment = autoRes.shipment;
+        } else if (autoRes.warning) {
+          failed.push({
+            orderId: order.id,
+            orderNumber: order.orderNumber,
+            error: autoRes.warning,
+          });
+        }
+      }
+
+      if (shipment?.trackingAwb) {
+        liveWaybills.push(shipment.trackingAwb);
+      }
+
+      labels.push({
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        invoiceNumber: order.invoice?.invoiceNumber || null,
+        issuedAt: order.invoice?.issuedAt || order.createdAt,
+        paymentMode: order.paymentMode,
+        collectibleAmount: Number(order.invoice?.grandTotal || order.totalAmount || 0),
+        customer: {
+          fullName: order.customer?.fullName || 'Patient',
+          phoneNumber: order.customer?.phoneNumber || '',
+          address: order.customer?.address || '',
+          city: order.customer?.city || '',
+          state: order.customer?.state || 'Gujarat',
+          pincode: order.customer?.pincode || '',
+        },
+        shipment: shipment
+          ? {
+              id: shipment.id,
+              trackingAwb: shipment.trackingAwb,
+              shippingMode: shipment.shippingMode || 'Surface',
+              sortCode: shipment.delhiverySortCode || null,
+              destinationCenter: shipment.delhiveryDestinationCenter || null,
+              labelPdfUrl: shipment.labelPdfUrl || null,
+              courierPartner: shipment.courierPartner,
+            }
+          : null,
+        items: order.items.map((it) => ({
+          name: it.product?.name || 'Ayurvedic Formulation',
+          sku: it.product?.sku || '',
+          quantity: it.quantity,
+          mrpPrice: Number(it.product?.mrpPrice || it.unitPrice || 0),
+          unitPrice: Number(it.unitPrice || 0),
+          totalPrice: Number(it.totalPrice || 0),
+        })),
+      });
+    }
+
+    // Fetch official multi-waybill Delhivery PDF link if live Delhivery token is active
+    let officialBatchPdfUrl: string | null = null;
+    const activeToken =
+      config.environment === 'production' ? config.productionApiToken : config.stagingApiToken;
+
+    if (liveWaybills.length > 0 && activeToken?.trim()) {
+      try {
+        const { creds } = await this.getActiveCredentials();
+        const batchSlip = await this.delhiveryClient.generateShippingLabel(
+          creds,
+          liveWaybills,
+          true,
+          size,
+        );
+        const pkgs = Array.isArray(batchSlip?.packages) ? batchSlip.packages : [];
+        officialBatchPdfUrl =
+          batchSlip?.pdf_download_link || pkgs.find((p: any) => p?.pdf_download_link)?.pdf_download_link || null;
+      } catch (err: any) {
+        this.logger.debug(`Official batch Delhivery PDF link unavailable: ${err.message}`);
+      }
+    }
+
+    return {
+      size,
+      totalLabels: labels.length,
+      officialBatchPdfUrl,
+      sellerConfig: {
+        sellerName: config.sellerName,
+        sellerAddress: config.sellerAddress,
+        sellerGstin: config.sellerGstin,
+        sellerBrandLogoUrl: (config as any).sellerBrandLogoUrl || '/images/melayurveda-logo.png',
+        returnAddress: config.returnAddress || config.sellerAddress,
+        returnCity: config.returnCity || 'Ahmedabad',
+        returnState: config.returnState || 'Gujarat',
+        returnPincode: config.returnPincode || config.originPincode || '382345',
+      },
+      labels,
+      failed,
     };
   }
 

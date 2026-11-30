@@ -36,7 +36,7 @@ export class DelhiveryController {
   constructor(private readonly delhiveryService: DelhiveryService) {}
 
   @Get('config')
-  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.BILLING_EXECUTIVE)
   @ApiOperation({ summary: 'Retrieve Delhivery API configuration & live logistics telemetry' })
   async getConfig() {
     return this.delhiveryService.getPublicConfig();
@@ -132,7 +132,7 @@ export class DelhiveryController {
   }
 
   @Post('manifest-bulk')
-  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.BILLING_EXECUTIVE)
   @ApiOperation({ summary: 'Bulk manifest multiple billed orders on Delhivery' })
   async manifestBulk(
     @Body() dto: BulkManifestDelhiveryDto,
@@ -193,7 +193,7 @@ export class DelhiveryController {
     return this.delhiveryService.getShipmentScanTimeline(shipmentId);
   }
 
-  // Step 7: Thermal 4R / A4 Shipping Label PDF
+  // Step 7: Thermal 4R / A4 Shipping Label PDF (Single & Batch 4-Up A4)
   @Get('shipment/:shipmentId/label')
   @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.BILLING_EXECUTIVE)
   @ApiOperation({ summary: 'Generate Delhivery 4R thermal or A4 PDF shipping label' })
@@ -202,6 +202,24 @@ export class DelhiveryController {
     @Query('size') size?: '4R' | 'A4',
   ) {
     return this.delhiveryService.getShippingLabel(shipmentId, size === 'A4' ? 'A4' : '4R');
+  }
+
+  @Post('labels/batch')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.BILLING_EXECUTIVE)
+  @ApiOperation({
+    summary: 'Generate batch 4-Up A4 / 4R Delhivery shipping labels for selected billed orders/invoices',
+  })
+  async getBatchShippingLabels(
+    @Body()
+    body: {
+      orderIds?: string[];
+      shipmentIds?: string[];
+      invoiceIds?: string[];
+      size?: '4R' | 'A4';
+    },
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.delhiveryService.getBatchShippingLabels(body, user);
   }
 
   // Step 8: Warehouse Pickup Request (PUR)

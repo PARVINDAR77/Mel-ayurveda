@@ -632,19 +632,21 @@ model Shipment {
   lengthCm              Int?
   widthCm               Int?
   heightCm              Int?
-  delhiveryUploadWbn    String?        @db.VarChar(100)
-  delhiverySortCode     String?        @db.VarChar(100)
-  delhiveryStatusType   String?        @db.VarChar(20)
-  delhiveryRawStatus    String?        @db.VarChar(100)
-  delhiveryNslCode      String?        @db.VarChar(50)
-  delhiveryInstructions String?        @db.Text
-  lastScanLocation      String?        @db.VarChar(255)
-  lastScanAt            DateTime?      @db.Timestamptz
-  deliveryAttemptCount  Int            @default(0)
-  expectedDeliveryDate  DateTime?      @db.Timestamptz
-  estimatedFreightCost  Decimal?       @db.Decimal(10, 2)
-  labelPdfUrl           String?        @db.Text
-  epodUrl               String?        @db.Text
+  delhiveryUploadWbn         String?        @db.VarChar(100)
+  delhiverySortCode          String?        @db.VarChar(100)
+  delhiveryDestinationCenter String?        @db.VarChar(150)
+  delhiveryStatusType        String?        @db.VarChar(20)
+  delhiveryRawStatus         String?        @db.VarChar(100)
+  delhiveryNslCode           String?        @db.VarChar(50)
+  delhiveryInstructions      String?        @db.Text
+  lastScanLocation           String?        @db.VarChar(255)
+  lastScanAt                 DateTime?      @db.Timestamptz
+  deliveryAttemptCount       Int            @default(0)
+  expectedDeliveryDate       DateTime?      @db.Timestamptz
+  estimatedFreightCost       Decimal?       @db.Decimal(10, 2)
+  labelPdfUrl                String?        @db.Text
+  labelPayloadJson           Json?
+  epodUrl                    String?        @db.Text
   pendingNdrAction      String?        @db.VarChar(50)
   pendingNdrUplId       String?        @db.VarChar(100)
 
@@ -895,6 +897,7 @@ model DelhiveryConfig {
   sellerName            String    @default("MELAYURVEDA (INDIA) PRIVATE LIMITED") @db.VarChar(200)
   sellerAddress         String    @default("Shop 441, Maruti Plaza, Krishna Nagar, Ahmedabad, Gujarat - 382345") @db.VarChar(500)
   sellerGstin           String    @default("24AAUCM4880D1Z6") @db.VarChar(30)
+  sellerBrandLogoUrl    String?   @db.Text
   returnAddress         String?   @db.VarChar(500)
   returnCity            String?   @default("Ahmedabad") @db.VarChar(100)
   returnState           String?   @default("Gujarat") @db.VarChar(100)
@@ -905,7 +908,7 @@ model DelhiveryConfig {
   defaultLengthCm       Int       @default(20)
   defaultWidthCm        Int       @default(15)
   defaultHeightCm       Int       @default(10)
-  autoManifestOnInvoice Boolean   @default(false)
+  autoManifestOnInvoice Boolean   @default(true)
   autoPickupEnabled     Boolean   @default(false)
   webhookSecret         String    @db.VarChar(255)
   isActive              Boolean   @default(true)

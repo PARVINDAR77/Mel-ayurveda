@@ -83,6 +83,20 @@ export class InvoicesController {
     return this.invoicesService.getBillingStats();
   }
 
+  @Post('generate-bulk')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.BILLING_EXECUTIVE)
+  @ApiOperation({
+    summary:
+      'Bulk generate GST tax invoices + auto-manifest on Delhivery and return batch 4-Up A4 shipping labels',
+  })
+  @ApiResponse({ status: 201, description: 'Bulk invoices & shipping labels generated' })
+  async generateBulkInvoices(
+    @Body('orderIds') orderIds: string[],
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.invoicesService.generateBulkInvoices(orderIds, user);
+  }
+
   @Post('generate/:orderId')
   @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.BILLING_EXECUTIVE, RoleType.SALESPERSON)
   @ApiOperation({
