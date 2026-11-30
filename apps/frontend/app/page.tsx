@@ -1,10 +1,9 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAuth, getPanelRoute } from '../context/auth-context';
-import { checkBackendHealth } from '../lib/api-client';
 import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import {
@@ -25,11 +24,6 @@ import {
 export default function HomePage() {
   const { user, isAuthenticated, isLoading } = useAuth();
   const router = useRouter();
-  const [health, setHealth] = useState<any>(null);
-
-  useEffect(() => {
-    checkBackendHealth().then(setHealth);
-  }, []);
 
   useEffect(() => {
     if (!isLoading && isAuthenticated && user) {
@@ -57,19 +51,6 @@ export default function HomePage() {
           </div>
 
           <div className="flex items-center gap-3">
-            <div
-              className="flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-600"
-              title={health?.success ? 'Connected to NestJS API' : 'Checking connection'}
-            >
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  health?.success ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-amber-400'
-                }`}
-              />
-              <span className="hidden sm:inline">Backend API:</span>
-              <span className="font-mono text-slate-800 font-semibold">Port 4100</span>
-            </div>
-
             <Link href="/login">
               <Button variant="primary" size="sm" icon={<ArrowRight className="h-3.5 w-3.5" />}>
                 Launch CRM Login
@@ -105,7 +86,7 @@ export default function HomePage() {
             rel="noopener noreferrer"
           >
             <Button variant="outline" size="lg" icon={<Server className="h-4 w-4" />}>
-              Open Swagger API Docs (Port 4100)
+              Open Swagger API Docs
             </Button>
           </a>
         </div>
