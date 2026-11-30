@@ -15,31 +15,95 @@ async function hashPassword(plainText) {
 async function main() {
   console.log('🌱 Seeding initial Melayurveda database...');
 
-  const adminEmail = (process.env.INITIAL_ADMIN_EMAIL || 'admin@melayurveda.com').toLowerCase();
-  const rawAdminPassword = process.env.INITIAL_ADMIN_PASSWORD || 'Melayurveda@Admin2026!';
-  const hashedPassword = await hashPassword(rawAdminPassword);
-
-  // 1. Seed Initial Super Admin
-  const adminUser = await prisma.user.upsert({
-    where: { email: adminEmail },
-    update: {
-      passwordHash: hashedPassword,
-      isActive: true,
-    },
-    create: {
-      employeeCode: 'MEL-ADM-001',
-      email: adminEmail,
-      passwordHash: hashedPassword,
-      firstName: process.env.INITIAL_ADMIN_FIRST_NAME || 'Super',
+  // 1. Seed All Core Role Personas
+  const personas = [
+    {
+      code: 'MEL-ADM-001',
+      email: (process.env.INITIAL_ADMIN_EMAIL || 'admin@melayurveda.com').toLowerCase(),
+      pass: process.env.INITIAL_ADMIN_PASSWORD || 'Melayurveda@Admin2026!',
+      firstName: process.env.INITIAL_ADMIN_FIRST_NAME || 'Executive',
       lastName: process.env.INITIAL_ADMIN_LAST_NAME || 'Admin',
-      phoneNumber: process.env.INITIAL_ADMIN_PHONE || '9876543210',
+      phone: process.env.INITIAL_ADMIN_PHONE || '9876543210',
       role: RoleType.SUPER_ADMIN,
-      isActive: true,
-      isAcceptingLeads: true,
     },
-  });
+    {
+      code: 'MEL-SAL-001',
+      email: 'ramesh.patel@melayurveda.com',
+      pass: 'BrandNewRameshPassword2026!',
+      firstName: 'Ramesh',
+      lastName: 'Patel',
+      phone: '9876543211',
+      role: RoleType.SALESPERSON,
+    },
+    {
+      code: 'MEL-APR-001',
+      email: 'amit.desai@melayurveda.com',
+      pass: 'ApprovalPassword2026!',
+      firstName: 'Amit',
+      lastName: 'Desai',
+      phone: '9876543212',
+      role: RoleType.APPROVAL_OFFICER,
+    },
+    {
+      code: 'MEL-BIL-001',
+      email: 'billing@melayurveda.com',
+      pass: 'Melayurveda@Admin2026!',
+      firstName: 'Ram',
+      lastName: 'Patel',
+      phone: '9876543213',
+      role: RoleType.BILLING_EXECUTIVE,
+    },
+    {
+      code: 'MEL-MGT-001',
+      email: 'neha.mehta@melayurveda.com',
+      pass: 'MgmtPassword2026!',
+      firstName: 'Neha',
+      lastName: 'Mehta',
+      phone: '9876543214',
+      role: RoleType.MANAGEMENT,
+    },
+    {
+      code: 'MEL-FLW-001',
+      email: 'divya.care@melayurveda.com',
+      pass: 'Melayurveda@Admin2026!',
+      firstName: 'Divya',
+      lastName: 'Patel',
+      phone: '9876543215',
+      role: RoleType.FOLLOWUP_EXECUTIVE,
+    },
+    {
+      code: 'MEL-REV-001',
+      email: 'doctor.review@melayurveda.com',
+      pass: 'Melayurveda@Admin2026!',
+      firstName: 'Dr. Sanjay',
+      lastName: 'Verma',
+      phone: '9876543216',
+      role: RoleType.PENDING_REVIEWER,
+    },
+  ];
 
-  console.log(`✅ Initial Super Admin verified: ${adminUser.employeeCode} (${adminUser.email})`);
+  for (const p of personas) {
+    const passwordHash = await hashPassword(p.pass);
+    const user = await prisma.user.upsert({
+      where: { email: p.email },
+      update: {
+        passwordHash,
+        isActive: true,
+      },
+      create: {
+        employeeCode: p.code,
+        email: p.email,
+        passwordHash,
+        firstName: p.firstName,
+        lastName: p.lastName,
+        phoneNumber: p.phone,
+        role: p.role,
+        isActive: true,
+        isAcceptingLeads: true,
+      },
+    });
+    console.log(`✅ Seeded persona: ${user.employeeCode} (${user.email}) -> Role: ${user.role}`);
+  }
 
   // 2. Seed Therapeutic Product Categories
   const categories = [
