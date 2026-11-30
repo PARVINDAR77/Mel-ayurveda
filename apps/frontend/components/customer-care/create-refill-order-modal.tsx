@@ -596,7 +596,7 @@ export function CreateRefillOrderModal({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-5 gap-3">
               <div className="sm:col-span-2">
                 <label className="block font-bold text-slate-700 mb-1">Courier Shipping Address *</label>
                 <input
@@ -606,6 +606,34 @@ export function CreateRefillOrderModal({
                   required
                   placeholder="House / Flat No, Street, Landmark"
                   className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Postal Pincode *</label>
+                <input
+                  type="text"
+                  maxLength={6}
+                  value={pincode}
+                  onChange={(e) => {
+                    const val = e.target.value.replace(/\D/g, '');
+                    setPincode(val);
+                    if (val.length === 6) {
+                      apiClient
+                        .get(`/delhivery/serviceability/${val}`)
+                        .then((res) => {
+                          if (res.data?.serviceable) {
+                            if (res.data.city && !city.trim()) setCity(res.data.city);
+                            if (res.data.stateName && INDIAN_STATES.includes(res.data.stateName)) {
+                              setState(res.data.stateName);
+                            }
+                          }
+                        })
+                        .catch(() => {});
+                    }
+                  }}
+                  placeholder="6-digit PIN"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-mono font-semibold text-slate-900"
                 />
               </div>
 

@@ -388,6 +388,44 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
   const [error, setError] = useState<string | null>(null);
   const [createdOrderNumber, setCreatedOrderNumber] = useState<string | null>(null);
 
+  // Live Delhivery Pincode Serviceability state
+  const [pincodeStatus, setPincodeStatus] = useState<any | null>(null);
+  const [isCheckingPin, setIsCheckingPin] = useState(false);
+
+  useEffect(() => {
+    const clean = pincode.replace(/\D/g, '');
+    if (clean.length !== 6) {
+      setPincodeStatus(null);
+      return;
+    }
+    let cancelled = false;
+    setIsCheckingPin(true);
+    apiClient
+      .get(`/delhivery/serviceability/${clean}`)
+      .then((res) => {
+        if (cancelled) return;
+        const data = res.data;
+        setPincodeStatus(data);
+        if (data?.configured && data?.serviceable) {
+          if (data.city && !city.trim()) {
+            setCity(data.city);
+          }
+          if (data.stateName && INDIAN_STATES.includes(data.stateName)) {
+            setState(data.stateName);
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setPincodeStatus(null);
+      })
+      .finally(() => {
+        if (!cancelled) setIsCheckingPin(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pincode]);
+
   // Sync lead details & user info when opened
   useEffect(() => {
     if (user) {
@@ -831,6 +869,28 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
                   style={{ color: '#0f172a', backgroundColor: '#ffffff' }}
                   className="w-full px-3 py-1.5 text-xs font-bold font-mono bg-white text-slate-900 border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-700 shadow-xs"
                 />
+                {isCheckingPin && (
+                  <span className="text-[10px] text-slate-500 mt-0.5 block">
+                    Checking Delhivery serviceability...
+                  </span>
+                )}
+                {!isCheckingPin && pincodeStatus?.configured && (
+                  <span
+                    className={`text-[10px] font-bold mt-0.5 block ${
+                      pincodeStatus.serviceable
+                        ? pincodeStatus.codAvailable
+                          ? 'text-emerald-700'
+                          : 'text-amber-700'
+                        : 'text-rose-700'
+                    }`}
+                  >
+                    {pincodeStatus.serviceable
+                      ? pincodeStatus.codAvailable
+                        ? `✓ Delhivery Serviceable (${pincodeStatus.city || 'COD + Prepaid'})`
+                        : `⚠ Serviceable — Prepaid Only (COD unavailable)`
+                      : `✕ Delhivery Non-Serviceable (${pincodeStatus.remarks || 'NSZ'})`}
+                  </span>
+                )}
               </div>
             </div>
 

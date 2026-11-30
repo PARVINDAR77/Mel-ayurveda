@@ -1,0 +1,1573 @@
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  BadRequestException,
+  ConflictException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import * as crypto from 'crypto';
+import { PrismaService } from '../../prisma/prisma.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import {
+  DelhiveryClient,
+  DelhiveryActiveCredentials,
+  DelhiveryEnvironment,
+  DelhiveryShipmentItemPayload,
+} from './delhivery.client';
+import {
+  mapDelhiveryCompositeStatus,
+  isAfterNinePmIst,
+  ACTIONABLE_FORWARD_NDR_NSL_CODES,
+  ACTIONABLE_RVP_NDR_NSL_CODES,
+} from './utils/delhivery-status-mapper.util';
+import {
+  UpdateDelhiveryConfigDto,
+  CreateDelhiveryWarehouseDto,
+  UpdateDelhiveryWarehouseDto,
+  ManifestDelhiveryOrderDto,
+  BulkManifestDelhiveryDto,
+  ManifestReversePickupDto,
+  EditDelhiveryShipmentDto,
+  RaiseDelhiveryPickupDto,
+  SubmitDelhiveryNdrDto,
+} from './dto/delhivery.dto';
+import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
+import {
+  InventoryTxType,
+  NotificationType,
+  OFDCallStatus,
+  OrderStatus,
+  PaymentMode,
+  PaymentStatus,
+  ReturnReason,
+  ReturnStatus,
+  RoleType,
+  ShipmentStatus,
+} from '@prisma/client';
+
+const INDIAN_STATE_CODE_MAP: Record<string, string> = {
+  AN: 'Andaman and Nicobar Islands',
+  AP: 'Andhra Pradesh',
+  AR: 'Arunachal Pradesh',
+  AS: 'Assam',
+  BR: 'Bihar',
+  CG: 'Chhattisgarh',
+  CH: 'Chandigarh',
+  DD: 'Dadra and Nagar Haveli and Daman and Diu',
+  DL: 'Delhi',
+  GA: 'Goa',
+  GJ: 'Gujarat',
+  HP: 'Himachal Pradesh',
+  HR: 'Haryana',
+  JH: 'Jharkhand',
+  JK: 'Jammu and Kashmir',
+  KA: 'Karnataka',
+  KL: 'Kerala',
+  LA: 'Ladakh',
+  MH: 'Maharashtra',
+  ML: 'Meghalaya',
+  MN: 'Manipur',
+  MP: 'Madhya Pradesh',
+  MZ: 'Mizoram',
+  NL: 'Nagaland',
+  OD: 'Odisha',
+  OR: 'Odisha',
+  PB: 'Punjab',
+  PY: 'Puducherry',
+  RJ: 'Rajasthan',
+  SK: 'Sikkim',
+  TG: 'Telangana',
+  TN: 'Tamil Nadu',
+  TR: 'Tripura',
+  TS: 'Telangana',
+  UK: 'Uttarakhand',
+  UP: 'Uttar Pradesh',
+  WB: 'West Bengal',
+};
+
+@Injectable()
+export class DelhiveryService {
+  private readonly logger = new Logger(DelhiveryService.name);
+
+  // 30-minute in-memory pincode serviceability cache
+  private readonly pincodeCache = new Map<string, { expiresAt: number; data: any }>();
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly delhiveryClient: DelhiveryClient,
+    private readonly notificationsService: NotificationsService,
+  ) {}
+
+  private maskSecret(token?: string | null): string {
+    if (!token) return '';
+    if (token.length <= 8) return '••••••••';
+    return `••••••••••••${token.slice(-6)}`;
+  }
+
+  /**
+   * Retrieves or initializes the singleton DelhiveryConfig row
+   */
+  async getOrCreateConfig() {
+    let config = await this.prisma.delhiveryConfig.findFirst({
+      orderBy: { createdAt: 'asc' },
+    });
+
+    if (!config) {
+      const envFromProcess =
+        process.env.DELHIVERY_ENV === 'production' ? 'production' : 'staging';
+      config = await this.prisma.delhiveryConfig.create({
+        data: {
+          environment: envFromProcess,
+          stagingApiToken: process.env.DELHIVERY_STAGING_TOKEN || null,
+          productionApiToken: process.env.DELHIVERY_API_TOKEN || null,
+          clientName: process.env.DELHIVERY_CLIENT_NAME || 'MELAYURVEDA INDIA PVT LTD',
+          pickupWarehouseName: process.env.DELHIVERY_WAREHOUSE_NAME || '',
+          originPincode: process.env.DELHIVERY_ORIGIN_PIN || '382345',
+          returnAddress:
+            'Shop 441, Maruti Plaza, Krishna Nagar, Opp. Vijay Park BRTS Stand, Ahmedabad, Gujarat - 382345',
+          returnCity: 'Ahmedabad',
+          returnState: 'Gujarat',
+          returnPincode: '382345',
+          returnPhone: '9974918282',
+          webhookSecret: `dlv_wh_${crypto.randomBytes(20).toString('hex')}`,
+        },
+      });
+    }
+
+    return config;
+  }
+
+  async getActiveCredentials(): Promise<{
+    creds: DelhiveryActiveCredentials;
+    config: Awaited<ReturnType<DelhiveryService['getOrCreateConfig']>>;
+  }> {
+    const config = await this.getOrCreateConfig();
+    const env: DelhiveryEnvironment =
+      config.environment === 'production' ? 'production' : 'staging';
+    const token =
+      env === 'production'
+        ? config.productionApiToken || process.env.DELHIVERY_API_TOKEN || ''
+        : config.stagingApiToken || process.env.DELHIVERY_STAGING_TOKEN || '';
+
+    return {
+      config,
+      creds: {
+        environment: env,
+        apiToken: token,
+        pickupWarehouseName: config.pickupWarehouseName,
+        clientName: config.clientName,
+        originPincode: config.originPincode,
+      },
+    };
+  }
+
+  /**
+   * Returns masked configuration safe for Frontend UI
+   */
+  async getPublicConfig() {
+    const config = await this.getOrCreateConfig();
+    const [waybillPoolAvailable, activeShipmentsCount, openPickupsCount] = await Promise.all([
+      this.prisma.delhiveryWaybillPool.count({
+        where: { environment: config.environment, isConsumed: false },
+      }),
+      this.prisma.shipment.count({
+        where: {
+          courierPartner: { contains: 'Delhivery', mode: 'insensitive' },
+          status: {
+            notIn: [ShipmentStatus.DELIVERED, ShipmentStatus.RTO, ShipmentStatus.CANCELLED],
+          },
+        },
+      }),
+      this.prisma.delhiveryPickupRequest.count({
+        where: { status: 'OPEN' },
+      }),
+    ]);
+
+    const activeToken =
+      config.environment === 'production' ? config.productionApiToken : config.stagingApiToken;
+
+    return {
+      ...config,
+      stagingApiToken: this.maskSecret(config.stagingApiToken),
+      productionApiToken: this.maskSecret(config.productionApiToken),
+      hasStagingToken: Boolean(config.stagingApiToken?.trim()),
+      hasProductionToken: Boolean(config.productionApiToken?.trim()),
+      isTokenConfigured: Boolean(activeToken?.trim()),
+      baseUrl: this.delhiveryClient.getBaseUrl(
+        config.environment === 'production' ? 'production' : 'staging',
+      ),
+      metrics: {
+        waybillPoolAvailable,
+        activeShipmentsCount,
+        openPickupsCount,
+      },
+    };
+  }
+
+  /**
+   * Updates Delhivery configuration (Super Admin / Management)
+   */
+  async updateConfig(dto: UpdateDelhiveryConfigDto, user: AuthenticatedUser) {
+    const existing = await this.getOrCreateConfig();
+    const data: Record<string, any> = {
+      updatedById: user.id,
+    };
+
+    if (dto.environment !== undefined) data.environment = dto.environment;
+    if (
+      dto.stagingApiToken !== undefined &&
+      !dto.stagingApiToken.startsWith('••••')
+    ) {
+      data.stagingApiToken = dto.stagingApiToken.trim() || null;
+    }
+    if (
+      dto.productionApiToken !== undefined &&
+      !dto.productionApiToken.startsWith('••••')
+    ) {
+      data.productionApiToken = dto.productionApiToken.trim() || null;
+    }
+    if (dto.clientName !== undefined) data.clientName = dto.clientName.trim();
+    if (dto.pickupWarehouseName !== undefined) {
+      // Preserve exact interior spaces, only trim accidental leading/trailing whitespace
+      data.pickupWarehouseName = dto.pickupWarehouseName.trim();
+    }
+    if (dto.originPincode !== undefined) data.originPincode = dto.originPincode.trim();
+    if (dto.sellerName !== undefined) data.sellerName = dto.sellerName.trim();
+    if (dto.sellerAddress !== undefined) data.sellerAddress = dto.sellerAddress.trim();
+    if (dto.sellerGstin !== undefined) data.sellerGstin = dto.sellerGstin.trim();
+    if (dto.returnAddress !== undefined) data.returnAddress = dto.returnAddress.trim();
+    if (dto.returnCity !== undefined) data.returnCity = dto.returnCity.trim();
+    if (dto.returnState !== undefined) data.returnState = dto.returnState.trim();
+    if (dto.returnPincode !== undefined) data.returnPincode = dto.returnPincode.trim();
+    if (dto.returnPhone !== undefined) data.returnPhone = dto.returnPhone.trim();
+    if (dto.defaultShippingMode !== undefined) data.defaultShippingMode = dto.defaultShippingMode;
+    if (dto.defaultWeightGrams !== undefined) data.defaultWeightGrams = dto.defaultWeightGrams;
+    if (dto.defaultLengthCm !== undefined) data.defaultLengthCm = dto.defaultLengthCm;
+    if (dto.defaultWidthCm !== undefined) data.defaultWidthCm = dto.defaultWidthCm;
+    if (dto.defaultHeightCm !== undefined) data.defaultHeightCm = dto.defaultHeightCm;
+    if (dto.autoManifestOnInvoice !== undefined)
+      data.autoManifestOnInvoice = dto.autoManifestOnInvoice;
+    if (dto.autoPickupEnabled !== undefined) data.autoPickupEnabled = dto.autoPickupEnabled;
+    if (dto.isActive !== undefined) data.isActive = dto.isActive;
+    if (dto.regenerateWebhookSecret) {
+      data.webhookSecret = `dlv_wh_${crypto.randomBytes(20).toString('hex')}`;
+    }
+
+    await this.prisma.delhiveryConfig.update({
+      where: { id: existing.id },
+      data,
+    });
+
+    this.pincodeCache.clear();
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId: user.id,
+        action: 'DELHIVERY_CONFIG_UPDATED',
+        entityType: 'DelhiveryConfig',
+        entityId: existing.id,
+        newState: {
+          environment: data.environment || existing.environment,
+          pickupWarehouseName: data.pickupWarehouseName ?? existing.pickupWarehouseName,
+          autoManifestOnInvoice: data.autoManifestOnInvoice ?? existing.autoManifestOnInvoice,
+          updatedBy: user.employeeCode,
+        },
+      },
+    });
+
+    return this.getPublicConfig();
+  }
+
+  /**
+   * Tests live connectivity with Delhivery API using origin pincode
+   */
+  async testConnection() {
+    const { creds, config } = await this.getActiveCredentials();
+    const testPin = config.originPincode || '382345';
+    const startMs = Date.now();
+    const pinResult = await this.delhiveryClient.checkPincodeServiceability(creds, testPin);
+    const latencyMs = Date.now() - startMs;
+
+    return {
+      connected: true,
+      environment: creds.environment,
+      baseUrl: this.delhiveryClient.getBaseUrl(creds.environment),
+      latencyMs,
+      testedPincode: testPin,
+      warehouseConfigured: Boolean(config.pickupWarehouseName?.trim()),
+      pickupWarehouseName: config.pickupWarehouseName || null,
+      pincodeResult: pinResult,
+    };
+  }
+
+  // ===========================================================================
+  // STEP 1: PINCODE SERVICEABILITY & EXPECTED TAT
+  // ===========================================================================
+  async checkPincode(pincode: string, mode?: 'Surface' | 'Express') {
+    const cleanPin = String(pincode).replace(/\D/g, '').slice(0, 6);
+    if (cleanPin.length !== 6) {
+      throw new BadRequestException('Pincode must be a 6-digit number');
+    }
+
+    const { creds, config } = await this.getActiveCredentials();
+    if (!creds.apiToken?.trim()) {
+      return {
+        configured: false,
+        pincode: cleanPin,
+        serviceable: null,
+        message: 'Delhivery API token not configured yet',
+      };
+    }
+
+    const cacheKey = `${creds.environment}:${cleanPin}:${mode || config.defaultShippingMode}`;
+    const cached = this.pincodeCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data;
+    }
+
+    const [pinInfo, tatInfo] = await Promise.all([
+      this.delhiveryClient.checkPincodeServiceability(creds, cleanPin),
+      this.delhiveryClient.getExpectedTat(
+        creds,
+        config.originPincode || '382345',
+        cleanPin,
+        mode || (config.defaultShippingMode as 'Surface' | 'Express') || 'Surface',
+      ),
+    ]);
+
+    const stateName = pinInfo.stateCode
+      ? INDIAN_STATE_CODE_MAP[pinInfo.stateCode.toUpperCase()] || pinInfo.stateCode
+      : null;
+
+    const result = {
+      configured: true,
+      environment: creds.environment,
+      ...pinInfo,
+      stateName,
+      tat: tatInfo,
+    };
+
+    this.pincodeCache.set(cacheKey, {
+      expiresAt: Date.now() + 30 * 60 * 1000,
+      data: result,
+    });
+
+    return result;
+  }
+
+  // ===========================================================================
+  // STEP 2 & 3: WAREHOUSE MANAGEMENT & WAYBILL POOL
+  // ===========================================================================
+  async createWarehouse(dto: CreateDelhiveryWarehouseDto, user: AuthenticatedUser) {
+    const { creds, config } = await this.getActiveCredentials();
+    const res = await this.delhiveryClient.createWarehouse(creds, {
+      ...dto,
+      registered_name: dto.registered_name || config.clientName || undefined,
+    });
+
+    // Automatically bind pickupWarehouseName if not yet set
+    if (!config.pickupWarehouseName) {
+      await this.prisma.delhiveryConfig.update({
+        where: { id: config.id },
+        data: {
+          pickupWarehouseName: dto.name.trim(),
+          originPincode: dto.pin.trim(),
+          updatedById: user.id,
+        },
+      });
+    }
+
+    return res;
+  }
+
+  async updateWarehouse(dto: UpdateDelhiveryWarehouseDto) {
+    const { creds } = await this.getActiveCredentials();
+    return this.delhiveryClient.updateWarehouse(creds, dto);
+  }
+
+  async prefetchWaybills(count = 25) {
+    const { creds } = await this.getActiveCredentials();
+    const waybills = await this.delhiveryClient.fetchWaybills(creds, count);
+    let inserted = 0;
+
+    for (const wb of waybills) {
+      try {
+        await this.prisma.delhiveryWaybillPool.upsert({
+          where: { waybill: wb },
+          update: {},
+          create: {
+            waybill: wb,
+            environment: creds.environment,
+            isConsumed: false,
+          },
+        });
+        inserted++;
+      } catch {
+        // Ignore duplicates
+      }
+    }
+
+    const available = await this.prisma.delhiveryWaybillPool.count({
+      where: { environment: creds.environment, isConsumed: false },
+    });
+
+    return {
+      fetchedCount: waybills.length,
+      storedCount: inserted,
+      availableInPool: available,
+    };
+  }
+
+  // ===========================================================================
+  // STEP 4: SHIPPING COST ESTIMATOR (SURFACE VS EXPRESS)
+  // ===========================================================================
+  async estimateShippingCost(params: {
+    destinationPin: string;
+    weightGrams?: number;
+    paymentMode?: string;
+  }) {
+    const { creds, config } = await this.getActiveCredentials();
+    if (!creds.apiToken?.trim()) {
+      return { configured: false, surface: null, express: null };
+    }
+
+    const cleanDest = String(params.destinationPin || '').replace(/\D/g, '').slice(0, 6);
+    if (cleanDest.length !== 6) {
+      throw new BadRequestException('Valid 6-digit destination pincode is required for rate check');
+    }
+
+    const pt: 'COD' | 'Pre-paid' =
+      params.paymentMode === 'CASH_ON_DELIVERY' || params.paymentMode === 'COD'
+        ? 'COD'
+        : 'Pre-paid';
+    const weight = params.weightGrams || config.defaultWeightGrams || 500;
+    const originPin = config.originPincode || '382345';
+
+    const [surface, express] = await Promise.all([
+      this.delhiveryClient
+        .calculateShippingCost(creds, {
+          originPin,
+          destinationPin: cleanDest,
+          weightGrams: weight,
+          mode: 'Surface',
+          paymentType: pt,
+        })
+        .catch(() => null),
+      this.delhiveryClient
+        .calculateShippingCost(creds, {
+          originPin,
+          destinationPin: cleanDest,
+          weightGrams: weight,
+          mode: 'Express',
+          paymentType: pt,
+        })
+        .catch(() => null),
+    ]);
+
+    return {
+      configured: true,
+      environment: creds.environment,
+      note:
+        creds.environment === 'staging'
+          ? 'Note: Delhivery Staging environment returns ₹0 rate cards; switch to Production for live contract rates.'
+          : undefined,
+      originPin,
+      destinationPin: cleanDest,
+      weightGrams: weight,
+      paymentType: pt,
+      surface,
+      express,
+    };
+  }
+
+  // ===========================================================================
+  // STEP 5: MANIFEST FORWARD SHIPMENT (1-CLICK, BULK & AUTO-MANIFEST)
+  // ===========================================================================
+  async manifestOrder(
+    orderId: string,
+    dto: ManifestDelhiveryOrderDto,
+    user: AuthenticatedUser,
+  ) {
+    const { creds, config } = await this.getActiveCredentials();
+
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      include: {
+        customer: { include: { convertedFrom: true } },
+        invoice: true,
+        shipment: true,
+        items: { include: { product: true } },
+      },
+    });
+
+    if (!order) {
+      throw new NotFoundException(`Order ${orderId} not found`);
+    }
+    if (!order.invoice) {
+      throw new BadRequestException(
+        `Cannot manifest Order ${order.orderNumber}: Official GST Tax Invoice must be generated first.`,
+      );
+    }
+    if (order.shipment) {
+      throw new ConflictException(
+        `Order ${order.orderNumber} is already manifested with AWB ${order.shipment.trackingAwb}.`,
+      );
+    }
+
+    const destPin = String(order.customer?.pincode || '').replace(/\D/g, '').slice(0, 6);
+    if (destPin.length !== 6) {
+      throw new BadRequestException(
+        `Customer pincode "${order.customer?.pincode || 'empty'}" is missing or not a valid 6-digit pincode. Please update customer pincode before manifesting on Delhivery.`,
+      );
+    }
+
+    const isCod = order.paymentMode === PaymentMode.CASH_ON_DELIVERY;
+    const grandTotal = Number(order.invoice.grandTotal || order.totalAmount || 0);
+    const shippingMode =
+      dto.shippingMode || (config.defaultShippingMode as 'Surface' | 'Express') || 'Surface';
+    const weightGrams = dto.weightGrams || config.defaultWeightGrams || 500;
+    const lengthCm = dto.lengthCm || config.defaultLengthCm || 20;
+    const widthCm = dto.widthCm || config.defaultWidthCm || 15;
+    const heightCm = dto.heightCm || config.defaultHeightCm || 10;
+
+    const totalQty = order.items.reduce((sum, it) => sum + (it.quantity || 1), 0);
+    const productNames = order.items
+      .map((it) => `${it.product?.name || 'Ayurvedic Formulation'} x${it.quantity}`)
+      .join(', ');
+
+    const shipmentPayload: DelhiveryShipmentItemPayload = {
+      name: order.customer.fullName || 'Patient',
+      add: order.customer.address || `${order.customer.city || ''}, ${order.customer.state || ''}`,
+      pin: destPin,
+      city: order.customer.city || 'Ahmedabad',
+      state: order.customer.state || 'Gujarat',
+      country: 'India',
+      phone: order.customer.phoneNumber,
+      order: order.orderNumber,
+      payment_mode: isCod ? 'COD' : 'Prepaid',
+      cod_amount: isCod ? grandTotal.toFixed(2) : 0,
+      total_amount: grandTotal.toFixed(2),
+      products_desc: productNames || 'Ayurvedic Wellness Formulations',
+      hsn_code: '30049011',
+      seller_name: config.sellerName,
+      seller_add: config.sellerAddress,
+      seller_inv: order.invoice.invoiceNumber,
+      quantity: String(totalQty || 1),
+      waybill: dto.waybill?.trim() || '',
+      weight: weightGrams,
+      shipment_length: lengthCm,
+      shipment_width: widthCm,
+      shipment_height: heightCm,
+      shipping_mode: shippingMode,
+      address_type: 'home',
+      fragile_shipment: Boolean(dto.fragileShipment),
+      ewbn: dto.ewbn?.trim() || '',
+      order_date: order.createdAt.toISOString().replace('T', ' ').slice(0, 19),
+      return_name: config.sellerName,
+      return_add: config.returnAddress || config.sellerAddress,
+      return_city: config.returnCity || 'Ahmedabad',
+      return_state: config.returnState || 'Gujarat',
+      return_pin: config.returnPincode || config.originPincode || '382345',
+      return_country: 'India',
+      return_phone: config.returnPhone || '9974918282',
+    };
+
+    const cmuRes = await this.delhiveryClient.manifestShipments(
+      creds,
+      [shipmentPayload],
+      config.pickupWarehouseName || '',
+    );
+
+    const pkg = Array.isArray(cmuRes?.packages) ? cmuRes.packages[0] : null;
+    if (!cmuRes?.success || !pkg || String(pkg.status).toLowerCase() !== 'success' || !pkg.waybill) {
+      const remarks = Array.isArray(pkg?.remarks)
+        ? pkg.remarks.filter(Boolean).join('; ')
+        : pkg?.remarks || cmuRes?.rmk || JSON.stringify(cmuRes).slice(0, 220);
+      throw new BadRequestException(
+        `Delhivery Manifestation Rejected for ${order.orderNumber}: ${remarks || 'Check warehouse name, wallet balance, or pincode serviceability'}`,
+      );
+    }
+
+    const awb = String(pkg.waybill).trim();
+    const trackingUrl = `https://www.delhivery.com/track/package/${awb}`;
+
+    const createdShipment = await this.prisma.$transaction(async (tx) => {
+      const shipment = await tx.shipment.create({
+        data: {
+          orderId: order.id,
+          courierPartner: 'Delhivery',
+          trackingAwb: awb,
+          trackingUrl,
+          status: ShipmentStatus.MANIFESTED,
+          dispatchedAt: new Date(),
+          shipmentDirection: 'FORWARD',
+          shippingMode,
+          weightGrams,
+          lengthCm,
+          widthCm,
+          heightCm,
+          delhiveryUploadWbn: cmuRes.upload_wbn || null,
+          delhiverySortCode: pkg.sort_code || null,
+          delhiveryStatusType: 'UD',
+          delhiveryRawStatus: 'Manifested',
+          delhiveryInstructions: 'Consignment manifested via Delhivery B2C API',
+          lastScanAt: new Date(),
+        },
+      });
+
+      await tx.shipmentScanEvent.create({
+        data: {
+          shipmentId: shipment.id,
+          statusType: 'UD',
+          status: 'Manifested',
+          scannedLocation: config.pickupWarehouseName || 'Origin Warehouse',
+          instructions: `Manifested on Delhivery (${shippingMode}, ${weightGrams}g)`,
+          scanDateTime: new Date(),
+          rawPayload: pkg,
+        },
+      });
+
+      await tx.order.update({
+        where: { id: order.id },
+        data: { status: OrderStatus.SHIPPED },
+      });
+
+      if (dto.waybill) {
+        await tx.delhiveryWaybillPool
+          .updateMany({
+            where: { waybill: awb },
+            data: {
+              isConsumed: true,
+              consumedByOrderId: order.id,
+              consumedAt: new Date(),
+            },
+          })
+          .catch(() => {});
+      }
+
+      await tx.auditLog.create({
+        data: {
+          userId: user.id,
+          action: 'DELHIVERY_SHIPMENT_MANIFESTED',
+          entityType: 'Shipment',
+          entityId: shipment.id,
+          newState: {
+            orderNumber: order.orderNumber,
+            awb,
+            uploadWbn: cmuRes.upload_wbn,
+            shippingMode,
+            weightGrams,
+            environment: creds.environment,
+          },
+        },
+      });
+
+      return shipment;
+    });
+
+    // Notify Salesperson & Management asynchronously
+    this.notifyOrderDispatched(order, createdShipment, user).catch((err) =>
+      this.logger.warn(`Notification warning: ${err.message}`),
+    );
+
+    return createdShipment;
+  }
+
+  async manifestBulkOrders(dto: BulkManifestDelhiveryDto, user: AuthenticatedUser) {
+    const succeeded: Array<{ orderId: string; orderNumber?: string; awb: string }> = [];
+    const failed: Array<{ orderId: string; error: string }> = [];
+
+    for (const orderId of dto.orderIds) {
+      try {
+        const shipment = await this.manifestOrder(
+          orderId,
+          {
+            shippingMode: dto.shippingMode,
+            weightGrams: dto.weightGrams,
+          },
+          user,
+        );
+        succeeded.push({
+          orderId,
+          awb: shipment.trackingAwb,
+        });
+      } catch (err: any) {
+        failed.push({
+          orderId,
+          error: err?.message || 'Manifestation failed',
+        });
+      }
+    }
+
+    return {
+      totalRequested: dto.orderIds.length,
+      succeededCount: succeeded.length,
+      failedCount: failed.length,
+      succeeded,
+      failed,
+    };
+  }
+
+  /**
+   * Optional Zero-Touch Hook invoked by InvoicesService when `autoManifestOnInvoice` is enabled
+   */
+  async tryAutoManifestAfterInvoice(orderId: string, user: AuthenticatedUser) {
+    const config = await this.getOrCreateConfig();
+    if (!config.isActive || !config.autoManifestOnInvoice) {
+      return null;
+    }
+    try {
+      return await this.manifestOrder(orderId, {}, user);
+    } catch (err: any) {
+      this.logger.warn(
+        `Auto-manifest skipped for order ${orderId} (can be manifested manually from Dispatch desk): ${err.message}`,
+      );
+      return null;
+    }
+  }
+
+  // ===========================================================================
+  // STEP 5 (REVERSE): MANIFEST RVP / REPLACEMENT SHIPMENT FROM RETURNS DESK
+  // ===========================================================================
+  async manifestReversePickup(
+    returnId: string,
+    dto: ManifestReversePickupDto,
+    user: AuthenticatedUser,
+  ) {
+    const { creds, config } = await this.getActiveCredentials();
+
+    const orderReturn = await this.prisma.orderReturn.findUnique({
+      where: { id: returnId },
+      include: {
+        order: {
+          include: {
+            customer: true,
+            items: { include: { product: true } },
+            invoice: true,
+          },
+        },
+        shipment: true,
+      },
+    });
+
+    if (!orderReturn) {
+      throw new NotFoundException(`Return record ${returnId} not found`);
+    }
+
+    const order = orderReturn.order;
+    const custPin = String(order.customer?.pincode || '').replace(/\D/g, '').slice(0, 6);
+    if (custPin.length !== 6) {
+      throw new BadRequestException('Customer 6-digit pincode is required for Reverse Pickup.');
+    }
+
+    const mode = dto.mode || 'Pickup';
+    const weightGrams = dto.weightGrams || config.defaultWeightGrams || 500;
+    const productNames = order.items
+      .map((it) => `${it.product?.name || 'Ayurvedic Formulation'} x${it.quantity}`)
+      .join(', ');
+
+    const rvpOrderRef = `${orderReturn.returnCode}`;
+
+    const rvpPayload: DelhiveryShipmentItemPayload = {
+      name: order.customer.fullName || 'Patient',
+      add: order.customer.address || `${order.customer.city || ''}, ${order.customer.state || ''}`,
+      pin: custPin,
+      city: order.customer.city || '',
+      state: order.customer.state || '',
+      country: 'India',
+      phone: order.customer.phoneNumber,
+      order: rvpOrderRef,
+      payment_mode: mode,
+      cod_amount: 0,
+      total_amount: Number(order.totalAmount || 0).toFixed(2),
+      products_desc: productNames,
+      hsn_code: '30049011',
+      quantity: String(order.items.reduce((s, i) => s + i.quantity, 0) || 1),
+      weight: weightGrams,
+      shipping_mode: 'Surface',
+      return_name: config.sellerName,
+      return_add: config.returnAddress || config.sellerAddress,
+      return_city: config.returnCity || 'Ahmedabad',
+      return_state: config.returnState || 'Gujarat',
+      return_pin: config.returnPincode || config.originPincode || '382345',
+      return_country: 'India',
+      return_phone: config.returnPhone || '9974918282',
+    };
+
+    const cmuRes = await this.delhiveryClient.manifestShipments(
+      creds,
+      [rvpPayload],
+      config.pickupWarehouseName || '',
+    );
+
+    const pkg = Array.isArray(cmuRes?.packages) ? cmuRes.packages[0] : null;
+    if (!cmuRes?.success || !pkg || String(pkg.status).toLowerCase() !== 'success' || !pkg.waybill) {
+      const remarks = Array.isArray(pkg?.remarks)
+        ? pkg.remarks.filter(Boolean).join('; ')
+        : pkg?.remarks || cmuRes?.rmk || 'Reverse pickup rejected by Delhivery';
+      throw new BadRequestException(`Delhivery Reverse Pickup Failed: ${remarks}`);
+    }
+
+    const rvpAwb = String(pkg.waybill).trim();
+
+    await this.prisma.orderReturn.update({
+      where: { id: orderReturn.id },
+      data: {
+        status: ReturnStatus.RETURN_APPROVED,
+        callNotes: `${orderReturn.callNotes ? orderReturn.callNotes + '\n' : ''}[DELHIVERY ${mode} AWB: ${rvpAwb}] Reverse pickup scheduled at customer doorstep.`,
+      },
+    });
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId: user.id,
+        action: 'DELHIVERY_RVP_MANIFESTED',
+        entityType: 'OrderReturn',
+        entityId: orderReturn.id,
+        newState: {
+          returnCode: orderReturn.returnCode,
+          rvpAwb,
+          mode,
+        },
+      },
+    });
+
+    return {
+      success: true,
+      returnCode: orderReturn.returnCode,
+      rvpAwb,
+      mode,
+      trackingUrl: `https://www.delhivery.com/track/package/${rvpAwb}`,
+    };
+  }
+
+  // ===========================================================================
+  // STEP 5B & 5C: EDIT & CANCEL SHIPMENT
+  // ===========================================================================
+  async editShipment(
+    shipmentId: string,
+    dto: EditDelhiveryShipmentDto,
+    user: AuthenticatedUser,
+  ) {
+    const shipment = await this.prisma.shipment.findUnique({
+      where: { id: shipmentId },
+      include: { order: { include: { customer: true } } },
+    });
+    if (!shipment) throw new NotFoundException(`Shipment ${shipmentId} not found`);
+
+    const editBlockedStatuses: ShipmentStatus[] = [
+      ShipmentStatus.OUT_FOR_DELIVERY,
+      ShipmentStatus.DELIVERED,
+      ShipmentStatus.RTO,
+      ShipmentStatus.CANCELLED,
+      ShipmentStatus.LOST,
+    ];
+    if (editBlockedStatuses.includes(shipment.status)) {
+      throw new BadRequestException(
+        `Delhivery blocks edits once shipment is in ${shipment.status} status.`,
+      );
+    }
+
+    const { creds } = await this.getActiveCredentials();
+    const res = await this.delhiveryClient.editShipment(creds, {
+      waybill: shipment.trackingAwb,
+      name: dto.name,
+      phone: dto.phone,
+      add: dto.add,
+      pt: dto.paymentType,
+      cod: dto.codAmount,
+      gm: dto.weightGrams,
+    });
+
+    if (dto.add || dto.phone || dto.name) {
+      await this.prisma.customer.update({
+        where: { id: shipment.order.customerId },
+        data: {
+          ...(dto.name ? { fullName: dto.name.trim() } : {}),
+          ...(dto.add ? { address: dto.add.trim() } : {}),
+        },
+      });
+    }
+
+    await this.prisma.auditLog.create({
+      data: {
+        userId: user.id,
+        action: 'DELHIVERY_SHIPMENT_EDITED',
+        entityType: 'Shipment',
+        entityId: shipment.id,
+        newState: { waybill: shipment.trackingAwb, changes: dto as any, response: res },
+      },
+    });
+
+    return { shipmentId: shipment.id, waybill: shipment.trackingAwb, delhiveryResponse: res };
+  }
+
+  async cancelShipment(shipmentId: string, user: AuthenticatedUser) {
+    const shipment = await this.prisma.shipment.findUnique({
+      where: { id: shipmentId },
+      include: { order: { include: { items: true } } },
+    });
+    if (!shipment) throw new NotFoundException(`Shipment ${shipmentId} not found`);
+
+    const cancelBlockedStatuses: ShipmentStatus[] = [
+      ShipmentStatus.OUT_FOR_DELIVERY,
+      ShipmentStatus.DELIVERED,
+      ShipmentStatus.RTO,
+      ShipmentStatus.CANCELLED,
+    ];
+    if (cancelBlockedStatuses.includes(shipment.status)) {
+      throw new BadRequestException(`Cannot cancel shipment in ${shipment.status} state.`);
+    }
+
+    const { creds } = await this.getActiveCredentials();
+    const res = await this.delhiveryClient.cancelShipment(creds, shipment.trackingAwb);
+
+    const isPrePickup =
+      shipment.status === ShipmentStatus.MANIFESTED ||
+      shipment.status === ShipmentStatus.NOT_PICKED;
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.shipment.update({
+        where: { id: shipment.id },
+        data: {
+          status: isPrePickup ? ShipmentStatus.CANCELLED : ShipmentStatus.RTO_IN_TRANSIT,
+          delhiveryInstructions: isPrePickup
+            ? 'Cancelled pre-pickup via Delhivery API'
+            : 'Cancelled in-transit (converting to RTO)',
+        },
+      });
+
+      if (isPrePickup) {
+        // Restore reserved stock back to available warehouse pool since box never left warehouse
+        for (const item of shipment.order.items) {
+          const inv = await tx.inventory.findUnique({ where: { productId: item.productId } });
+          if (inv) {
+            const newAvailable = inv.availableQuantity + item.quantity;
+            const newReserved = Math.max(0, inv.reservedQuantity - item.quantity);
+            await tx.inventory.update({
+              where: { id: inv.id },
+              data: { availableQuantity: newAvailable, reservedQuantity: newReserved },
+            });
+            await tx.inventoryTransaction.create({
+              data: {
+                inventoryId: inv.id,
+                type: InventoryTxType.ORDER_CANCELLED,
+                quantity: item.quantity,
+                balanceAfter: newAvailable,
+                notes: `Pre-pickup Delhivery shipment ${shipment.trackingAwb} cancelled`,
+              },
+            });
+          }
+        }
+      }
+
+      await tx.auditLog.create({
+        data: {
+          userId: user.id,
+          action: 'DELHIVERY_SHIPMENT_CANCELLED',
+          entityType: 'Shipment',
+          entityId: shipment.id,
+          newState: { waybill: shipment.trackingAwb, isPrePickup, response: res },
+        },
+      });
+    });
+
+    return {
+      cancelled: true,
+      waybill: shipment.trackingAwb,
+      newStatus: isPrePickup ? ShipmentStatus.CANCELLED : ShipmentStatus.RTO_IN_TRANSIT,
+      delhiveryResponse: res,
+    };
+  }
+
+  // ===========================================================================
+  // STEP 7: THERMAL 4R / A4 SHIPPING LABEL & EPOD
+  // ===========================================================================
+  async getShippingLabel(shipmentId: string, size: '4R' | 'A4' = '4R') {
+    const shipment = await this.prisma.shipment.findUnique({
+      where: { id: shipmentId },
+      include: {
+        order: {
+          include: {
+            customer: true,
+            invoice: true,
+            items: { include: { product: true } },
+          },
+        },
+      },
+    });
+    if (!shipment) throw new NotFoundException(`Shipment ${shipmentId} not found`);
+
+    const { creds } = await this.getActiveCredentials();
+    const res = await this.delhiveryClient.generateShippingLabel(
+      creds,
+      shipment.trackingAwb,
+      true,
+      size,
+    );
+
+    const pkg = Array.isArray(res?.packages) ? res.packages[0] : null;
+    const pdfUrl = pkg?.pdf_download_link || null;
+
+    if (pdfUrl && pdfUrl !== shipment.labelPdfUrl) {
+      await this.prisma.shipment.update({
+        where: { id: shipment.id },
+        data: { labelPdfUrl: pdfUrl },
+      });
+    }
+
+    return {
+      waybill: shipment.trackingAwb,
+      pdfSize: size,
+      pdfDownloadUrl: pdfUrl,
+      packageData: pkg,
+      orderNumber: shipment.order.orderNumber,
+    };
+  }
+
+  // ===========================================================================
+  // STEP 8: RAISE WAREHOUSE PICKUP REQUEST (PUR)
+  // ===========================================================================
+  async raisePickupRequest(dto: RaiseDelhiveryPickupDto, user: AuthenticatedUser) {
+    const { creds, config } = await this.getActiveCredentials();
+    const warehouseName = (dto.warehouseName || config.pickupWarehouseName || '').trim();
+    if (!warehouseName) {
+      throw new BadRequestException(
+        'Delhivery Pickup Warehouse Name is not configured. Please configure it in Delhivery Settings.',
+      );
+    }
+
+    let expectedCount = dto.expectedPackageCount;
+    if (!expectedCount) {
+      const manifestedCount = await this.prisma.shipment.count({
+        where: {
+          courierPartner: { contains: 'Delhivery', mode: 'insensitive' },
+          status: { in: [ShipmentStatus.MANIFESTED, ShipmentStatus.NOT_PICKED] },
+        },
+      });
+      expectedCount = Math.max(1, manifestedCount);
+    }
+
+    const res = await this.delhiveryClient.raisePickupRequest(creds, {
+      pickup_date: dto.pickupDate,
+      pickup_time: dto.pickupTime.length === 5 ? `${dto.pickupTime}:00` : dto.pickupTime,
+      pickup_location: warehouseName,
+      expected_package_count: expectedCount,
+    });
+
+    const pickupRecord = await this.prisma.delhiveryPickupRequest.create({
+      data: {
+        pickupId: res?.pickup_id ? String(res.pickup_id) : null,
+        warehouseName,
+        pickupDate: dto.pickupDate,
+        pickupTime: dto.pickupTime,
+        expectedPackageCount: expectedCount,
+        status: 'OPEN',
+        responsePayload: res,
+        createdById: user.id,
+      },
+    });
+
+    return pickupRecord;
+  }
+
+  async listPickupRequests() {
+    return this.prisma.delhiveryPickupRequest.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: 30,
+    });
+  }
+
+  // ===========================================================================
+  // STEP 9: NDR RE-ATTEMPT & POST-9PM IST QUEUEING
+  // ===========================================================================
+  async submitNdrAction(
+    shipmentId: string,
+    dto: SubmitDelhiveryNdrDto,
+    user: AuthenticatedUser,
+  ) {
+    const shipment = await this.prisma.shipment.findUnique({
+      where: { id: shipmentId },
+      include: { order: { include: { customer: true } } },
+    });
+    if (!shipment) throw new NotFoundException(`Shipment ${shipmentId} not found`);
+
+    const nsl = (shipment.delhiveryNslCode || '').toUpperCase();
+    if (
+      dto.action === 'RE-ATTEMPT' &&
+      nsl &&
+      !(ACTIONABLE_FORWARD_NDR_NSL_CODES as readonly string[]).includes(nsl)
+    ) {
+      throw new BadRequestException(
+        `Current Delhivery NSL Code "${nsl}" is not eligible for automated RE-ATTEMPT. Allowed NSL codes: ${ACTIONABLE_FORWARD_NDR_NSL_CODES.join(', ')}`,
+      );
+    }
+
+    if (
+      dto.action === 'PICKUP_RESCHEDULE' &&
+      nsl &&
+      !(ACTIONABLE_RVP_NDR_NSL_CODES as readonly string[]).includes(nsl)
+    ) {
+      throw new BadRequestException(
+        `Current NSL Code "${nsl}" is not eligible for PICKUP_RESCHEDULE. Allowed: ${ACTIONABLE_RVP_NDR_NSL_CODES.join(', ')}`,
+      );
+    }
+
+    const { creds } = await this.getActiveCredentials();
+
+    // 1. Apply consignee address/phone correction via Edit API first if requested
+    if (dto.updatedAddress || dto.updatedPhone) {
+      await this.editShipment(
+        shipment.id,
+        {
+          add: dto.updatedAddress,
+          phone: dto.updatedPhone,
+        },
+        user,
+      );
+    }
+
+    // 2. Attempt immediate NDR submission; if Delhivery reports active open dispatch (daytime lock), queue for 9:10 PM IST!
+    try {
+      const res = await this.delhiveryClient.submitNdrActions(creds, [
+        { waybill: shipment.trackingAwb, act: dto.action },
+      ]);
+      const uplId = res?.request_id || res?.upl_id || (typeof res === 'string' ? res : null);
+
+      await this.prisma.shipment.update({
+        where: { id: shipment.id },
+        data: {
+          pendingNdrAction: null,
+          pendingNdrUplId: uplId ? String(uplId) : null,
+          ofdCallStatus: OFDCallStatus.RE_ATTEMPT_SCHEDULED,
+          ofdCallNotes: dto.remarks || `Delhivery NDR ${dto.action} submitted (UPL: ${uplId || 'OK'})`,
+        },
+      });
+
+      return {
+        queuedForTonight: false,
+        submittedImmediately: true,
+        uplId,
+        delhiveryResponse: res,
+      };
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (!isAfterNinePmIst() || msg.toLowerCase().includes('dispatch')) {
+        await this.prisma.shipment.update({
+          where: { id: shipment.id },
+          data: {
+            pendingNdrAction: dto.action,
+            ofdCallStatus: OFDCallStatus.RE_ATTEMPT_SCHEDULED,
+            ofdCallNotes:
+              dto.remarks ||
+              `Queued Delhivery NDR ${dto.action} for automatic execution at 9:10 PM IST after hub dispatch closes.`,
+          },
+        });
+
+        return {
+          queuedForTonight: true,
+          submittedImmediately: false,
+          message:
+            'Package is currently in an open hub dispatch. Action has been queued and will be submitted automatically after 9:00 PM IST.',
+        };
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Flushes queued NDR actions after 9:00 PM IST
+   */
+  async flushQueuedNdrActions() {
+    const queued = await this.prisma.shipment.findMany({
+      where: { pendingNdrAction: { not: null } },
+      take: 500,
+    });
+    if (queued.length === 0) return { processed: 0 };
+
+    const { creds } = await this.getActiveCredentials();
+    if (!creds.apiToken?.trim()) return { processed: 0 };
+
+    const actions = queued.map((s) => ({
+      waybill: s.trackingAwb,
+      act: (s.pendingNdrAction === 'PICKUP_RESCHEDULE'
+        ? 'PICKUP_RESCHEDULE'
+        : 'RE-ATTEMPT') as 'RE-ATTEMPT' | 'PICKUP_RESCHEDULE',
+    }));
+
+    const res = await this.delhiveryClient.submitNdrActions(creds, actions);
+    const uplId = res?.request_id || res?.upl_id || null;
+
+    await this.prisma.shipment.updateMany({
+      where: { id: { in: queued.map((q) => q.id) } },
+      data: {
+        pendingNdrAction: null,
+        pendingNdrUplId: uplId ? String(uplId) : null,
+      },
+    });
+
+    this.logger.log(
+      `Submitted ${queued.length} queued Delhivery NDR action(s) in batch (UPL: ${uplId || 'OK'})`,
+    );
+    return { processed: queued.length, uplId };
+  }
+
+  // ===========================================================================
+  // STEP 6: WEBHOOK SCAN PUSH & BATCH PULL TRACKING RECONCILIATION
+  // ===========================================================================
+  async handleIncomingWebhook(headers: Record<string, any>, payload: any) {
+    const config = await this.getOrCreateConfig();
+
+    const providedSecret =
+      headers['x-delhivery-webhook-secret'] ||
+      headers['x-webhook-secret'] ||
+      (typeof headers['authorization'] === 'string'
+        ? headers['authorization'].replace(/^(Bearer|Token)\s+/i, '').trim()
+        : '');
+
+    if (config.webhookSecret && providedSecret !== config.webhookSecret) {
+      throw new UnauthorizedException('Invalid Delhivery webhook secret');
+    }
+
+    const shipmentNode = payload?.Shipment || payload?.shipment || payload;
+    const awb = String(shipmentNode?.AWB || shipmentNode?.awb || '').trim();
+    if (!awb) {
+      throw new BadRequestException('Webhook payload missing AWB');
+    }
+
+    const statusObj = shipmentNode?.Status || shipmentNode?.status || {};
+    await this.applyShipmentScanUpdate({
+      awb,
+      statusType: statusObj.StatusType || 'UD',
+      status: statusObj.Status || '',
+      statusCode: statusObj.StatusCode || null,
+      nslCode: shipmentNode?.NSLCode || statusObj.NSLCode || null,
+      scannedLocation: statusObj.StatusLocation || null,
+      instructions: statusObj.Instructions || null,
+      scanDateTime: statusObj.StatusDateTime ? new Date(statusObj.StatusDateTime) : new Date(),
+      rawPayload: payload,
+    });
+
+    return { received: true, awb };
+  }
+
+  /**
+   * Batch pulls tracking updates from Delhivery `/api/v1/packages/json/` (50 AWBs per request)
+   */
+  async syncActiveShipments(specificShipmentId?: string) {
+    const { creds } = await this.getActiveCredentials();
+    if (!creds.apiToken?.trim()) {
+      return { synced: 0, message: 'Delhivery API token not configured' };
+    }
+
+    const shipments = await this.prisma.shipment.findMany({
+      where: specificShipmentId
+        ? { id: specificShipmentId }
+        : {
+            courierPartner: { contains: 'Delhivery', mode: 'insensitive' },
+            status: {
+              notIn: [
+                ShipmentStatus.DELIVERED,
+                ShipmentStatus.RTO,
+                ShipmentStatus.CANCELLED,
+                ShipmentStatus.LOST,
+              ],
+            },
+          },
+      take: 250,
+    });
+
+    if (shipments.length === 0) {
+      return { synced: 0, updated: 0 };
+    }
+
+    const shipmentDataList = await this.delhiveryClient.trackShipmentsByWaybills(
+      creds,
+      shipments.map((s) => s.trackingAwb),
+    );
+
+    let updated = 0;
+    for (const entry of shipmentDataList) {
+      const shp = entry?.Shipment;
+      if (!shp?.AWB) continue;
+
+      const statusObj = shp.Status || {};
+      const scans = Array.isArray(shp.Scans) ? shp.Scans : [];
+      const latestScan = scans.length > 0 ? scans[scans.length - 1]?.ScanDetail : null;
+
+      await this.applyShipmentScanUpdate({
+        awb: String(shp.AWB).trim(),
+        statusType: statusObj.StatusType || latestScan?.ScanType || 'UD',
+        status: statusObj.Status || latestScan?.Scan || '',
+        statusCode: statusObj.StatusCode || latestScan?.StatusCode || null,
+        nslCode: shp.NSLCode || latestScan?.StatusCode || null,
+        scannedLocation: statusObj.StatusLocation || latestScan?.ScannedLocation || null,
+        instructions: statusObj.Instructions || latestScan?.Instructions || null,
+        scanDateTime: statusObj.StatusDateTime
+          ? new Date(statusObj.StatusDateTime)
+          : new Date(),
+        attemptCount: Number(shp.DispatchCount || 0) || undefined,
+        expectedDeliveryDate: shp.ExpectedDeliveryDate
+          ? new Date(shp.ExpectedDeliveryDate)
+          : undefined,
+        scansList: scans,
+        rawPayload: shp,
+      });
+      updated++;
+    }
+
+    return { synced: shipments.length, updated };
+  }
+
+  /**
+   * Core Idempotent State Machine Processor for both Webhook & Cron Pull
+   */
+  private async applyShipmentScanUpdate(input: {
+    awb: string;
+    statusType: string;
+    status: string;
+    statusCode?: string | null;
+    nslCode?: string | null;
+    scannedLocation?: string | null;
+    instructions?: string | null;
+    scanDateTime: Date;
+    attemptCount?: number;
+    expectedDeliveryDate?: Date;
+    scansList?: any[];
+    rawPayload?: any;
+  }) {
+    const shipment = await this.prisma.shipment.findUnique({
+      where: { trackingAwb: input.awb },
+      include: {
+        order: {
+          include: {
+            items: true,
+            customer: { include: { convertedFrom: true } },
+          },
+        },
+      },
+    });
+
+    if (!shipment) {
+      this.logger.debug(`Received Delhivery scan for unknown AWB ${input.awb}; ignoring.`);
+      return;
+    }
+
+    const mapped = mapDelhiveryCompositeStatus({
+      statusType: input.statusType,
+      status: input.status,
+      nslCode: input.nslCode,
+      attemptCount: input.attemptCount ?? (shipment.deliveryAttemptCount || 1),
+      shipmentDirection: shipment.shipmentDirection,
+    });
+
+    const scanTime = isNaN(input.scanDateTime.getTime()) ? new Date() : input.scanDateTime;
+
+    await this.prisma.$transaction(async (tx) => {
+      // 1. Deduplicate and append scan event(s)
+      const existingScan = await tx.shipmentScanEvent.findFirst({
+        where: {
+          shipmentId: shipment.id,
+          statusType: input.statusType,
+          status: input.status,
+          scanDateTime: scanTime,
+        },
+      });
+
+      if (!existingScan) {
+        await tx.shipmentScanEvent.create({
+          data: {
+            shipmentId: shipment.id,
+            statusType: input.statusType,
+            status: input.status,
+            statusCode: input.statusCode || null,
+            nslCode: input.nslCode || null,
+            scannedLocation: input.scannedLocation || null,
+            instructions: input.instructions || null,
+            scanDateTime: scanTime,
+            rawPayload: input.rawPayload || undefined,
+          },
+        });
+      }
+
+      // 2. Update Shipment status & telemetry
+      const deliveredAt =
+        mapped.shipmentStatus === ShipmentStatus.DELIVERED && !shipment.deliveredAt
+          ? scanTime
+          : shipment.deliveredAt;
+
+      const nextAttemptCount =
+        mapped.shipmentStatus === ShipmentStatus.OUT_FOR_DELIVERY &&
+        shipment.status !== ShipmentStatus.OUT_FOR_DELIVERY
+          ? (shipment.deliveryAttemptCount || 0) + 1
+          : input.attemptCount ?? shipment.deliveryAttemptCount;
+
+      await tx.shipment.update({
+        where: { id: shipment.id },
+        data: {
+          status: mapped.shipmentStatus,
+          deliveredAt,
+          delhiveryStatusType: input.statusType,
+          delhiveryRawStatus: input.status,
+          delhiveryNslCode: input.nslCode || shipment.delhiveryNslCode,
+          delhiveryInstructions: input.instructions || shipment.delhiveryInstructions,
+          lastScanLocation: input.scannedLocation || shipment.lastScanLocation,
+          lastScanAt: scanTime,
+          deliveryAttemptCount: nextAttemptCount,
+          ...(input.expectedDeliveryDate && !isNaN(input.expectedDeliveryDate.getTime())
+            ? { expectedDeliveryDate: input.expectedDeliveryDate }
+            : {}),
+          // Reset OFD calling to PENDING_CALL when freshly entering OUT_FOR_DELIVERY or PENDING_NDR
+          ...(mapped.triggerOfdQueue &&
+          shipment.ofdCallStatus !== OFDCallStatus.DELIVERED_CONFIRMED
+            ? { ofdCallStatus: OFDCallStatus.PENDING_CALL }
+            : {}),
+        },
+      });
+
+      // 3. Forward Delivery Fulfillment (DL:Delivered) — Idempotent inventory guard!
+      if (mapped.targetOrderStatus === OrderStatus.DELIVERED) {
+        await tx.order.update({
+          where: { id: shipment.orderId },
+          data: {
+            status: OrderStatus.DELIVERED,
+            paymentStatus:
+              shipment.order.paymentMode === PaymentMode.CASH_ON_DELIVERY
+                ? PaymentStatus.PAID
+                : shipment.order.paymentStatus,
+          },
+        });
+
+        if (mapped.fulfillReservedInventory) {
+          for (const item of shipment.order.items) {
+            const inv = await tx.inventory.findUnique({ where: { productId: item.productId } });
+            if (!inv) continue;
+
+            const alreadyFulfilled = await tx.inventoryTransaction.findFirst({
+              where: {
+                inventoryId: inv.id,
+                type: InventoryTxType.ORDER_FULFILLED,
+                notes: { contains: shipment.order.orderNumber },
+              },
+            });
+
+            if (!alreadyFulfilled) {
+              const newReserved = Math.max(0, inv.reservedQuantity - item.quantity);
+              await tx.inventory.update({
+                where: { id: inv.id },
+                data: { reservedQuantity: newReserved },
+              });
+              await tx.inventoryTransaction.create({
+                data: {
+                  inventoryId: inv.id,
+                  type: InventoryTxType.ORDER_FULFILLED,
+                  quantity: item.quantity,
+                  balanceAfter: inv.availableQuantity,
+                  notes: `Delhivery Delivered (${input.awb}) for Order ${shipment.order.orderNumber}`,
+                },
+              });
+            }
+          }
+        }
+      }
+
+      // 4. RTO / Return Desk Case Creation (RT:* or DL:RTO)
+      if (mapped.openRtoReturnCase) {
+        await tx.order.update({
+          where: { id: shipment.orderId },
+          data: { status: OrderStatus.RETURNED },
+        });
+
+        let returnCase = await tx.orderReturn.findFirst({
+          where: { orderId: shipment.orderId },
+        });
+
+        if (!returnCase) {
+          const year = new Date().getFullYear();
+          const count = await tx.orderReturn.count();
+          const returnCode = `MEL-RET-${year}-${String(count + 1).padStart(6, '0')}`;
+
+          returnCase = await tx.orderReturn.create({
+            data: {
+              returnCode,
+              orderId: shipment.orderId,
+              shipmentId: shipment.id,
+              status: ReturnStatus.PENDING_CALL,
+              returnReason: ReturnReason.CUSTOMER_REFUSED,
+              customerRemarks: `Delhivery ${input.statusType}:${input.status} (${input.nslCode || 'RTO'}) — ${input.instructions || 'Returning to origin'}`,
+              isRestocked: false,
+            },
+          });
+        }
+
+        // Physical warehouse restock ONLY when terminal DL:RTO / DL:DTO arrives and not yet restocked!
+        if (mapped.restockReturnedInventory && !returnCase.isRestocked) {
+          for (const item of shipment.order.items) {
+            const inv = await tx.inventory.findUnique({ where: { productId: item.productId } });
+            if (!inv) continue;
+
+            const newAvailable = inv.availableQuantity + item.quantity;
+            const newReserved = Math.max(0, inv.reservedQuantity - item.quantity);
+
+            await tx.inventory.update({
+              where: { id: inv.id },
+              data: { availableQuantity: newAvailable, reservedQuantity: newReserved },
+            });
+
+            await tx.inventoryTransaction.create({
+              data: {
+                inventoryId: inv.id,
+                type: InventoryTxType.ORDER_CANCELLED,
+                quantity: item.quantity,
+                balanceAfter: newAvailable,
+                notes: `Delhivery Physical RTO Received (${input.awb}) for Order ${shipment.order.orderNumber}`,
+              },
+            });
+          }
+
+          await tx.orderReturn.update({
+            where: { id: returnCase.id },
+            data: {
+              isRestocked: true,
+              restockedAt: new Date(),
+            },
+          });
+        }
+      }
+    });
+  }
+
+  /**
+   * Retrieves chronological scan events for a shipment
+   */
+  async getShipmentScanTimeline(shipmentId: string) {
+    return this.prisma.shipmentScanEvent.findMany({
+      where: { shipmentId },
+      orderBy: { scanDateTime: 'desc' },
+    });
+  }
+
+  private async notifyOrderDispatched(order: any, shipment: any, user: AuthenticatedUser) {
+    const clientName = order.customer?.fullName || 'Patient';
+    if (order.createdById) {
+      await this.notificationsService.createNotification({
+        userId: order.createdById,
+        title: `📦 Order ${order.orderNumber} Manifested on Delhivery!`,
+        message: `Parcel for ${clientName} manifested on Delhivery (${shipment.shippingMode}) — Live AWB: ${shipment.trackingAwb}.`,
+        type: NotificationType.DISPATCH_UPDATE,
+        link: `/sales`,
+      });
+    }
+
+    await this.notificationsService.dispatchToRole(
+      [RoleType.SUPER_ADMIN, RoleType.MANAGEMENT],
+      {
+        title: `🚚 Delhivery AWB ${shipment.trackingAwb} Created`,
+        message: `Order ${order.orderNumber} (${clientName}) manifested on Delhivery by ${user.employeeCode}.`,
+        type: NotificationType.INFO,
+        link: `/management/dispatch`,
+      },
+    );
+  }
+}

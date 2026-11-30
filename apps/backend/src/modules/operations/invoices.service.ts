@@ -4,9 +4,11 @@ import {
   BadRequestException,
   ConflictException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { DelhiveryService } from '../delhivery/delhivery.service';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { OrderStatus, RoleType, NotificationType, InventoryTxType } from '@prisma/client';
 
@@ -18,6 +20,7 @@ export class InvoicesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notificationsService: NotificationsService,
+    @Optional() private readonly delhiveryService?: DelhiveryService,
   ) {}
 
   /**
@@ -231,6 +234,11 @@ export class InvoicesService {
       );
     } catch (notifErr) {
       this.logger.warn(`Failed to dispatch invoice notification to management: ${notifErr}`);
+    }
+
+    // 5. Optional Zero-Touch Delhivery Auto-Manifestation (if enabled by Super Admin)
+    if (this.delhiveryService) {
+      await this.delhiveryService.tryAutoManifestAfterInvoice(order.id, user);
     }
 
     return createdInvoice;

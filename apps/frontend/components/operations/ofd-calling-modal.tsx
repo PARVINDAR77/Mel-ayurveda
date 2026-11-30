@@ -46,6 +46,9 @@ export function OFDCallingModal({
   const [refusalReason, setRefusalReason] = useState<string>('CUSTOMER_REFUSED');
   const [customerRemarks, setCustomerRemarks] = useState<string>('');
   const [callNotes, setCallNotes] = useState<string>('');
+  const [pushDelhiveryNdr, setPushDelhiveryNdr] = useState<boolean>(true);
+  const [updatedAddress, setUpdatedAddress] = useState<string>('');
+  const [updatedPhone, setUpdatedPhone] = useState<string>('');
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -114,6 +117,24 @@ export function OFDCallingModal({
             ? parseFloat(codAmountCollected)
             : undefined,
       });
+
+      // Trigger automated Delhivery NDR RE-ATTEMPT (or 9 PM IST queue) when selected
+      if (
+        callOutcome === 'RE_ATTEMPT_SCHEDULED' &&
+        pushDelhiveryNdr &&
+        (shipment.courierPartner || '').toLowerCase().includes('delhivery')
+      ) {
+        await apiClient
+          .post(`/delhivery/shipment/${shipment.id}/ndr-action`, {
+            action: 'RE-ATTEMPT',
+            updatedAddress: updatedAddress.trim() || undefined,
+            updatedPhone: updatedPhone.trim() || undefined,
+            remarks: customerRemarks.trim() || callNotes.trim() || undefined,
+          })
+          .catch(() => {
+            // Non-blocking if shipment is not in an actionable NDR NSL code yet
+          });
+      }
 
       onSuccess();
       onClose();
@@ -460,6 +481,47 @@ export function OFDCallingModal({
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-amber-500 focus:border-amber-500"
               />
             </div>
+
+            {(shipment.courierPartner || '').toLowerCase().includes('delhivery') && (
+              <div className="pt-2 border-t border-amber-200/80 space-y-2.5 text-xs">
+                <label className="flex items-center gap-2 font-bold text-amber-950 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pushDelhiveryNdr}
+                    onChange={(e) => setPushDelhiveryNdr(e.target.checked)}
+                    className="rounded border-amber-400 text-amber-700"
+                  />
+                  <span>
+                    Push Official Delhivery NDR `RE-ATTEMPT` via API (Auto-queues for 9:10 PM IST if hub dispatch is open)
+                  </span>
+                </label>
+                {shipment.delhiveryNslCode && (
+                  <div className="font-mono text-[11px] text-amber-800">
+                    Current Delhivery NSL: <strong>{shipment.delhiveryNslCode}</strong>{' '}
+                    {shipment.lastScanLocation ? `• ${shipment.lastScanLocation}` : ''}
+                  </div>
+                )}
+                {pushDelhiveryNdr && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={updatedAddress}
+                      onChange={(e) => setUpdatedAddress(e.target.value)}
+                      placeholder="Optional corrected delivery address (/api/p/edit)"
+                      className="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs"
+                    />
+                    <input
+                      type="tel"
+                      maxLength={10}
+                      value={updatedPhone}
+                      onChange={(e) => setUpdatedPhone(e.target.value.replace(/\D/g, ''))}
+                      placeholder="Optional corrected 10-digit phone"
+                      className="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white font-mono text-xs"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 

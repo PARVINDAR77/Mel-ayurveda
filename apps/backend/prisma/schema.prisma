@@ -562,11 +562,16 @@ model InventoryTransaction {
 
 enum ShipmentStatus {
   MANIFESTED
+  NOT_PICKED
   PICKED_UP
   IN_TRANSIT
+  PENDING_NDR
   OUT_FOR_DELIVERY
   DELIVERED
+  RTO_IN_TRANSIT
   RTO
+  CANCELLED
+  LOST
 }
 
 enum OFDCallStatus {
@@ -588,6 +593,29 @@ model Shipment {
   dispatchedAt          DateTime?      @db.Timestamptz
   deliveredAt           DateTime?      @db.Timestamptz
 
+  // Delhivery One B2C Logistics & Telemetry Fields
+  shipmentDirection     String         @default("FORWARD") @db.VarChar(30)
+  shippingMode          String         @default("Surface") @db.VarChar(20)
+  weightGrams           Int            @default(500)
+  lengthCm              Int?
+  widthCm               Int?
+  heightCm              Int?
+  delhiveryUploadWbn    String?        @db.VarChar(100)
+  delhiverySortCode     String?        @db.VarChar(100)
+  delhiveryStatusType   String?        @db.VarChar(20)
+  delhiveryRawStatus    String?        @db.VarChar(100)
+  delhiveryNslCode      String?        @db.VarChar(50)
+  delhiveryInstructions String?        @db.Text
+  lastScanLocation      String?        @db.VarChar(255)
+  lastScanAt            DateTime?      @db.Timestamptz
+  deliveryAttemptCount  Int            @default(0)
+  expectedDeliveryDate  DateTime?      @db.Timestamptz
+  estimatedFreightCost  Decimal?       @db.Decimal(10, 2)
+  labelPdfUrl           String?        @db.Text
+  epodUrl               String?        @db.Text
+  pendingNdrAction      String?        @db.VarChar(50)
+  pendingNdrUplId       String?        @db.VarChar(100)
+
   // OFD Calling & Delivery Confirmation Engine
   ofdCallStatus         OFDCallStatus  @default(PENDING_CALL)
   ofdCallAttempts       Int            @default(0)
@@ -601,12 +629,14 @@ model Shipment {
   createdAt             DateTime       @default(now()) @db.Timestamptz
   updatedAt             DateTime       @updatedAt @db.Timestamptz
 
-  order                 Order          @relation(fields: [orderId], references: [id])
+  order                 Order               @relation(fields: [orderId], references: [id])
   returns               OrderReturn[]
-  ofdConfirmedBy        User?          @relation("OFDConfirmedShipments", fields: [ofdConfirmedById], references: [id])
+  scanEvents            ShipmentScanEvent[]
+  ofdConfirmedBy        User?               @relation("OFDConfirmedShipments", fields: [ofdConfirmedById], references: [id])
 
   @@index([status, createdAt])
   @@index([status, ofdCallStatus])
+  @@index([pendingNdrAction])
   @@map("shipments")
 }
 
@@ -816,6 +846,90 @@ model RecycleBinItem {
   @@index([expiresAt, isRestored])
   @@index([itemIdentifier])
   @@map("recycle_bin_items")
+}
+
+// ==========================================
+// 11. DELHIVERY ONE B2C LOGISTICS AUTOMATION
+// ==========================================
+
+model DelhiveryConfig {
+  id                    String    @id @default(uuid()) @db.Uuid
+  environment           String    @default("staging") @db.VarChar(20)
+  stagingApiToken       String?   @db.VarChar(500)
+  productionApiToken    String?   @db.VarChar(500)
+  clientName            String?   @db.VarChar(150)
+  pickupWarehouseName   String?   @db.VarChar(150)
+  originPincode         String    @default("382345") @db.VarChar(10)
+  sellerName            String    @default("MELAYURVEDA (INDIA) PRIVATE LIMITED") @db.VarChar(200)
+  sellerAddress         String    @default("Shop 441, Maruti Plaza, Krishna Nagar, Ahmedabad, Gujarat - 382345") @db.VarChar(500)
+  sellerGstin           String    @default("24AAUCM4880D1Z6") @db.VarChar(30)
+  returnAddress         String?   @db.VarChar(500)
+  returnCity            String?   @default("Ahmedabad") @db.VarChar(100)
+  returnState           String?   @default("Gujarat") @db.VarChar(100)
+  returnPincode         String?   @default("382345") @db.VarChar(10)
+  returnPhone           String?   @default("9974918282") @db.VarChar(20)
+  defaultShippingMode   String    @default("Surface") @db.VarChar(20)
+  defaultWeightGrams    Int       @default(500)
+  defaultLengthCm       Int       @default(20)
+  defaultWidthCm        Int       @default(15)
+  defaultHeightCm       Int       @default(10)
+  autoManifestOnInvoice Boolean   @default(false)
+  autoPickupEnabled     Boolean   @default(false)
+  webhookSecret         String    @db.VarChar(255)
+  isActive              Boolean   @default(true)
+  updatedById           String?   @db.Uuid
+  createdAt             DateTime  @default(now()) @db.Timestamptz
+  updatedAt             DateTime  @updatedAt @db.Timestamptz
+
+  @@map("delhivery_configs")
+}
+
+model ShipmentScanEvent {
+  id              String    @id @default(uuid()) @db.Uuid
+  shipmentId      String    @db.Uuid
+  statusType      String    @db.VarChar(20)
+  status          String    @db.VarChar(100)
+  statusCode      String?   @db.VarChar(50)
+  nslCode         String?   @db.VarChar(50)
+  scannedLocation String?   @db.VarChar(255)
+  instructions    String?   @db.Text
+  scanDateTime    DateTime  @db.Timestamptz
+  rawPayload      Json?
+  createdAt       DateTime  @default(now()) @db.Timestamptz
+
+  shipment        Shipment  @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+
+  @@index([shipmentId, scanDateTime])
+  @@map("shipment_scan_events")
+}
+
+model DelhiveryPickupRequest {
+  id                   String    @id @default(uuid()) @db.Uuid
+  pickupId             String?   @db.VarChar(100)
+  warehouseName        String    @db.VarChar(150)
+  pickupDate           String    @db.VarChar(20)
+  pickupTime           String    @db.VarChar(20)
+  expectedPackageCount Int
+  status               String    @default("OPEN") @db.VarChar(30)
+  responsePayload      Json?
+  createdById          String?   @db.Uuid
+  createdAt            DateTime  @default(now()) @db.Timestamptz
+  updatedAt            DateTime  @updatedAt @db.Timestamptz
+
+  @@index([pickupDate, status])
+  @@map("delhivery_pickup_requests")
+}
+
+model DelhiveryWaybillPool {
+  waybill           String    @id @db.VarChar(50)
+  environment       String    @default("production") @db.VarChar(20)
+  isConsumed        Boolean   @default(false)
+  consumedByOrderId String?   @db.Uuid
+  fetchedAt         DateTime  @default(now()) @db.Timestamptz
+  consumedAt        DateTime? @db.Timestamptz
+
+  @@index([environment, isConsumed])
+  @@map("delhivery_waybill_pool")
 }
 
 

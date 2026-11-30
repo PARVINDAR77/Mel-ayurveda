@@ -185,10 +185,14 @@ export class OrdersService {
       },
     });
 
-    // Auto-resolve missing or unseeded formulations gracefully so sales/orders never fail
+    // Auto-resolve unseeded official MEL-* catalog SKUs gracefully while rejecting invalid/inactive IDs
     for (const item of dto.items) {
       const found = products.find((p) => p.id === item.productId || p.sku === item.productId);
       if (!found) {
+        const isOfficialCatalogSku = /^MEL-[A-Z0-9-]+$/i.test(item.productId);
+        if (!isOfficialCatalogSku || !this.prisma.productCategory) {
+          throw new BadRequestException(`Formulation "${item.productId}" is invalid or inactive`);
+        }
         let defaultCategory = await this.prisma.productCategory.findFirst();
         if (!defaultCategory) {
           defaultCategory = await this.prisma.productCategory.create({
@@ -197,7 +201,7 @@ export class OrdersService {
         }
         const createdProduct = await this.prisma.product.create({
           data: {
-            sku: isUuid(item.productId) ? `MEL-PRD-${Date.now().toString().slice(-6)}` : item.productId,
+            sku: item.productId,
             name: item.dosageInstructions?.replace(/^Prescribed for /, '') || 'Ayurvedic Formulation',
             sellingPrice: item.unitPrice || 1850,
             mrpPrice: (item.unitPrice || 1850) * 1.25,

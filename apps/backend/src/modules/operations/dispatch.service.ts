@@ -130,6 +130,10 @@ export class DispatchService {
               },
             },
           },
+          scanEvents: {
+            orderBy: { scanDateTime: 'desc' },
+            take: 15,
+          },
         },
       }),
     ]);

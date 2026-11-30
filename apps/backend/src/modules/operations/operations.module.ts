@@ -9,9 +9,10 @@ import { ReturnsController } from './returns.controller';
 import { ReturnsService } from './returns.service';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { DelhiveryModule } from '../delhivery/delhivery.module';
 
 @Module({
-  imports: [PrismaModule, NotificationsModule],
+  imports: [PrismaModule, NotificationsModule, DelhiveryModule],
   controllers: [
     InvoicesController,
     InventoryController,

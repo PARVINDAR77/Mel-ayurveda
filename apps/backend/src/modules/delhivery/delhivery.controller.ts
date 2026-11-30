@@ -1,0 +1,236 @@
+import {
+  Controller,
+  Get,
+  Post,
+  Put,
+  Patch,
+  Body,
+  Param,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { RoleType } from '@prisma/client';
+import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { RolesGuard } from '../../common/guards/roles.guard';
+import { Roles } from '../../common/decorators/roles.decorator';
+import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
+import { DelhiveryService } from './delhivery.service';
+import {
+  UpdateDelhiveryConfigDto,
+  CreateDelhiveryWarehouseDto,
+  UpdateDelhiveryWarehouseDto,
+  ManifestDelhiveryOrderDto,
+  BulkManifestDelhiveryDto,
+  ManifestReversePickupDto,
+  EditDelhiveryShipmentDto,
+  RaiseDelhiveryPickupDto,
+  SubmitDelhiveryNdrDto,
+} from './dto/delhivery.dto';
+
+@ApiTags('Delhivery One B2C Logistics Automation')
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Controller('delhivery')
+export class DelhiveryController {
+  constructor(private readonly delhiveryService: DelhiveryService) {}
+
+  @Get('config')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'Retrieve Delhivery API configuration & live logistics telemetry' })
+  async getConfig() {
+    return this.delhiveryService.getPublicConfig();
+  }
+
+  @Put('config')
+  @Roles(RoleType.SUPER_ADMIN)
+  @ApiOperation({ summary: 'Update Delhivery Staging/Production tokens, warehouse & automation rules' })
+  async updateConfig(
+    @Body() dto: UpdateDelhiveryConfigDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.delhiveryService.updateConfig(dto, user);
+  }
+
+  @Post('test-connection')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'Test live connectivity & token validity with Delhivery One API' })
+  async testConnection() {
+    return this.delhiveryService.testConnection();
+  }
+
+  // Step 1: Pincode Serviceability & Expected TAT
+  @Get('serviceability/:pincode')
+  @Roles(
+    RoleType.SUPER_ADMIN,
+    RoleType.MANAGEMENT,
+    RoleType.SALESPERSON,
+    RoleType.APPROVAL_OFFICER,
+    RoleType.BILLING_EXECUTIVE,
+    RoleType.FOLLOWUP_EXECUTIVE,
+  )
+  @ApiOperation({ summary: 'Check Delhivery 6-digit pincode serviceability, COD flag & TAT' })
+  async checkServiceability(
+    @Param('pincode') pincode: string,
+    @Query('mode') mode?: 'Surface' | 'Express',
+  ) {
+    return this.delhiveryService.checkPincode(pincode, mode);
+  }
+
+  // Step 2: Create & Update Pickup Warehouse
+  @Post('warehouse')
+  @Roles(RoleType.SUPER_ADMIN)
+  @ApiOperation({ summary: 'Register a new pickup warehouse in Delhivery One' })
+  async createWarehouse(
+    @Body() dto: CreateDelhiveryWarehouseDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.delhiveryService.createWarehouse(dto, user);
+  }
+
+  @Patch('warehouse')
+  @Roles(RoleType.SUPER_ADMIN)
+  @ApiOperation({ summary: 'Update existing Delhivery warehouse address/phone/pincode' })
+  async updateWarehouse(@Body() dto: UpdateDelhiveryWarehouseDto) {
+    return this.delhiveryService.updateWarehouse(dto);
+  }
+
+  // Step 3: Waybill Pool Pre-Fetch
+  @Post('waybills/prefetch')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'Pre-fetch waybills into ERP waybill pool' })
+  async prefetchWaybills(@Body('count') count?: number) {
+    return this.delhiveryService.prefetchWaybills(Number(count) || 25);
+  }
+
+  // Step 4: Shipping Rate Calculator
+  @Get('rate-estimate')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.BILLING_EXECUTIVE)
+  @ApiOperation({ summary: 'Estimate Delhivery Surface vs Express shipping & COD charges' })
+  async estimateRate(
+    @Query('destinationPin') destinationPin: string,
+    @Query('weightGrams') weightGrams?: number,
+    @Query('paymentMode') paymentMode?: string,
+  ) {
+    return this.delhiveryService.estimateShippingCost({
+      destinationPin,
+      weightGrams: weightGrams ? Number(weightGrams) : undefined,
+      paymentMode,
+    });
+  }
+
+  // Step 5: Forward Manifestation (Single & Bulk) + Reverse Pickup + Edit + Cancel
+  @Post('manifest/:orderId')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.BILLING_EXECUTIVE)
+  @ApiOperation({ summary: 'Manifest billed order on Delhivery B2C & assign real 13-digit AWB' })
+  async manifestOrder(
+    @Param('orderId') orderId: string,
+    @Body() dto: ManifestDelhiveryOrderDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.delhiveryService.manifestOrder(orderId, dto, user);
+  }
+
+  @Post('manifest-bulk')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'Bulk manifest multiple billed orders on Delhivery' })
+  async manifestBulk(
+    @Body() dto: BulkManifestDelhiveryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.delhiveryService.manifestBulkOrders(dto, user);
+  }
+
+  @Post('manifest-rvp/:returnId')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'Book Delhivery Reverse Pickup (RVP) or Replacement (REPL) for a return' })
+  async manifestReversePickup(
+    @Param('returnId') returnId: string,
+    @Body() dto: ManifestReversePickupDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.delhiveryService.manifestReversePickup(returnId, dto, user);
+  }
+
+  @Patch('shipment/:shipmentId/edit')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'Edit in-transit Delhivery shipment consignee details or COD->Prepaid' })
+  async editShipment(
+    @Param('shipmentId') shipmentId: string,
+    @Body() dto: EditDelhiveryShipmentDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.delhiveryService.editShipment(shipmentId, dto, user);
+  }
+
+  @Post('shipment/:shipmentId/cancel')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'Cancel Delhivery shipment pre-pickup or trigger in-transit RTO' })
+  async cancelShipment(
+    @Param('shipmentId') shipmentId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.delhiveryService.cancelShipment(shipmentId, user);
+  }
+
+  // Step 6: Live Tracking Sync & Timeline
+  @Post('sync-tracking')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.SALESPERSON)
+  @ApiOperation({ summary: 'Pull latest Delhivery tracking scans (single shipment or batch 50)' })
+  async syncTracking(@Body('shipmentId') shipmentId?: string) {
+    return this.delhiveryService.syncActiveShipments(shipmentId);
+  }
+
+  @Get('shipment/:shipmentId/scans')
+  @Roles(
+    RoleType.SUPER_ADMIN,
+    RoleType.MANAGEMENT,
+    RoleType.SALESPERSON,
+    RoleType.BILLING_EXECUTIVE,
+  )
+  @ApiOperation({ summary: 'Retrieve chronological Delhivery hub scan timeline for a shipment' })
+  async getScanTimeline(@Param('shipmentId') shipmentId: string) {
+    return this.delhiveryService.getShipmentScanTimeline(shipmentId);
+  }
+
+  // Step 7: Thermal 4R / A4 Shipping Label PDF
+  @Get('shipment/:shipmentId/label')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.BILLING_EXECUTIVE)
+  @ApiOperation({ summary: 'Generate Delhivery 4R thermal or A4 PDF shipping label' })
+  async getShippingLabel(
+    @Param('shipmentId') shipmentId: string,
+    @Query('size') size?: '4R' | 'A4',
+  ) {
+    return this.delhiveryService.getShippingLabel(shipmentId, size === 'A4' ? 'A4' : '4R');
+  }
+
+  // Step 8: Warehouse Pickup Request (PUR)
+  @Post('pickup-request')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'Schedule Delhivery warehouse Pickup Request (PUR)' })
+  async raisePickupRequest(
+    @Body() dto: RaiseDelhiveryPickupDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.delhiveryService.raisePickupRequest(dto, user);
+  }
+
+  @Get('pickup-requests')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'List recent Delhivery warehouse Pickup Requests' })
+  async listPickupRequests() {
+    return this.delhiveryService.listPickupRequests();
+  }
+
+  // Step 9: NDR Action (RE-ATTEMPT / PICKUP_RESCHEDULE)
+  @Post('shipment/:shipmentId/ndr-action')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.SALESPERSON)
+  @ApiOperation({ summary: 'Trigger Delhivery NDR RE-ATTEMPT or PICKUP_RESCHEDULE' })
+  async submitNdrAction(
+    @Param('shipmentId') shipmentId: string,
+    @Body() dto: SubmitDelhiveryNdrDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.delhiveryService.submitNdrAction(shipmentId, dto, user);
+  }
+}

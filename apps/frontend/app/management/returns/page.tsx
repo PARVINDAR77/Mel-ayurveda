@@ -81,6 +81,25 @@ export default function ReturnOrdersPage() {
   const [initiateSearchQuery, setInitiateSearchQuery] = useState('');
   const [isSelectingOrder, setIsSelectingOrder] = useState(false);
   const [isInitiating, setIsInitiating] = useState(false);
+  const [bookingRvpId, setBookingRvpId] = useState<string | null>(null);
+
+  const handleBookDelhiveryRvp = async (returnItem: any) => {
+    try {
+      setBookingRvpId(returnItem.id);
+      setError(null);
+      const res = await apiClient.post(`/delhivery/manifest-rvp/${returnItem.id}`, {
+        mode: 'Pickup',
+      });
+      setSuccessMsg(
+        `Delhivery Reverse Pickup (RVP) booked for ${returnItem.returnCode}! AWB: ${res.data.rvpAwb}`,
+      );
+      refreshAll();
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setBookingRvpId(null);
+    }
+  };
 
   const fetchStats = async () => {
     try {
@@ -852,7 +871,19 @@ export default function ReturnOrdersPage() {
                       </div>
                     </div>
 
-                    <div className="shrink-0 flex items-center gap-2">
+                    <div className="shrink-0 flex flex-wrap items-center gap-2">
+                      {item.order?.status === 'DELIVERED' && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => handleBookDelhiveryRvp(item)}
+                          isLoading={bookingRvpId === item.id}
+                          icon={<Truck className="h-3.5 w-3.5 text-red-700" />}
+                          className="border-red-200 text-red-800 hover:bg-red-50"
+                        >
+                          Book Delhivery RVP
+                        </Button>
+                      )}
                       <Button
                         variant="primary"
                         size="sm"

@@ -36,6 +36,9 @@ import {
   ChevronRight,
   ArrowRight,
   CheckCircle,
+  Printer,
+  Zap,
+  Radio,
   X,
 } from 'lucide-react';
 
@@ -58,13 +61,39 @@ export default function CourierDispatchPage() {
 
   // Manifest Consignment Modal state
   const [isManifestModalOpen, setIsManifestModalOpen] = useState(false);
+  const [manifestMode, setManifestMode] = useState<'DELHIVERY_API' | 'MANUAL'>('DELHIVERY_API');
   const [selectedOrderId, setSelectedOrderId] = useState('');
   const [courierPartner, setCourierPartner] = useState('Delhivery');
   const [trackingAwb, setTrackingAwb] = useState('');
   const [trackingUrl, setTrackingUrl] = useState('');
+  const [shippingMode, setShippingMode] = useState<'Surface' | 'Express'>('Surface');
+  const [weightGrams, setWeightGrams] = useState<number>(500);
+  const [lengthCm, setLengthCm] = useState<number>(20);
+  const [widthCm, setWidthCm] = useState<number>(15);
+  const [heightCm, setHeightCm] = useState<number>(10);
+  const [ewbn, setEwbn] = useState<string>('');
+  const [pinCheck, setPinCheck] = useState<any | null>(null);
+  const [rateEstimate, setRateEstimate] = useState<any | null>(null);
+  const [isCheckingLogistics, setIsCheckingLogistics] = useState(false);
   const [manifestSearchQuery, setManifestSearchQuery] = useState('');
   const [isSelectingManifestOrder, setIsSelectingManifestOrder] = useState(false);
   const [isManifesting, setIsManifesting] = useState(false);
+
+  // Bulk Manifest Selection state
+  const [selectedReadyIds, setSelectedReadyIds] = useState<string[]>([]);
+  const [isBulkManifesting, setIsBulkManifesting] = useState(false);
+
+  // Sync Tracking & Label Printing & Cancel state
+  const [isSyncingTracking, setIsSyncingTracking] = useState(false);
+  const [printingShipmentId, setPrintingShipmentId] = useState<string | null>(null);
+  const [cancellingShipmentId, setCancellingShipmentId] = useState<string | null>(null);
+
+  // Delhivery Pickup Request (PUR) Modal state
+  const [isPurModalOpen, setIsPurModalOpen] = useState(false);
+  const [purDate, setPurDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [purTime, setPurTime] = useState('15:00:00');
+  const [purExpectedCount, setPurExpectedCount] = useState<number>(10);
+  const [isSubmittingPur, setIsSubmittingPur] = useState(false);
 
   // Update Status Modal state
   const [selectedShipment, setSelectedShipment] = useState<any | null>(null);
@@ -128,10 +157,12 @@ export default function CourierDispatchPage() {
 
   const openManifestForOrder = (order: any) => {
     setSelectedOrderId(order.id);
-    const randomAwb = `AWB-${Math.floor(100000000 + Math.random() * 900000000)}`;
-    setTrackingAwb(randomAwb);
+    setManifestMode('DELHIVERY_API');
     setCourierPartner('Delhivery');
-    setTrackingUrl(`https://track.delhivery.com/?awb=${randomAwb}`);
+    setTrackingAwb('');
+    setTrackingUrl('');
+    setShippingMode('Surface');
+    setWeightGrams(500);
     setIsManifestModalOpen(true);
   };
 
@@ -140,13 +171,54 @@ export default function CourierDispatchPage() {
       openManifestForOrder(readyOrders[0]);
     } else {
       setSelectedOrderId('');
-      const randomAwb = `AWB-${Math.floor(100000000 + Math.random() * 900000000)}`;
-      setTrackingAwb(randomAwb);
+      setManifestMode('DELHIVERY_API');
       setCourierPartner('Delhivery');
-      setTrackingUrl(`https://track.delhivery.com/?awb=${randomAwb}`);
+      setTrackingAwb('');
+      setTrackingUrl('');
       setIsManifestModalOpen(true);
     }
   };
+
+  // Fetch live Delhivery pincode serviceability & rate estimate when order changes in Manifest Modal
+  useEffect(() => {
+    if (!isManifestModalOpen || !selectedOrderId) {
+      setPinCheck(null);
+      setRateEstimate(null);
+      return;
+    }
+    const ord = readyOrders.find((o) => o.id === selectedOrderId);
+    const pin = String(ord?.customer?.pincode || '').replace(/\D/g, '');
+    if (pin.length !== 6) {
+      setPinCheck({ configured: true, serviceable: false, remarks: 'Customer pincode missing or not 6 digits' });
+      setRateEstimate(null);
+      return;
+    }
+
+    let cancelled = false;
+    setIsCheckingLogistics(true);
+    Promise.all([
+      apiClient.get(`/delhivery/serviceability/${pin}`).catch(() => ({ data: null })),
+      apiClient
+        .get(
+          `/delhivery/rate-estimate?destinationPin=${pin}&weightGrams=${weightGrams}&paymentMode=${
+            ord?.paymentMode || 'CASH_ON_DELIVERY'
+          }`,
+        )
+        .catch(() => ({ data: null })),
+    ])
+      .then(([pinRes, rateRes]) => {
+        if (cancelled) return;
+        setPinCheck(pinRes.data);
+        setRateEstimate(rateRes.data);
+      })
+      .finally(() => {
+        if (!cancelled) setIsCheckingLogistics(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isManifestModalOpen, selectedOrderId, weightGrams, readyOrders]);
 
   const handleManifestSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -155,21 +227,138 @@ export default function CourierDispatchPage() {
     try {
       setIsManifesting(true);
       setError(null);
-      const res = await apiClient.post(`/dispatch/${selectedOrderId}`, {
-        courierPartner,
-        trackingAwb: trackingAwb.trim().toUpperCase(),
-        trackingUrl: trackingUrl.trim() || undefined,
-      });
 
-      setSuccessMsg(
-        `Consignment manifested with ${courierPartner} (AWB: ${res.data?.trackingAwb}). Order moved to SHIPPED.`,
-      );
+      if (manifestMode === 'DELHIVERY_API') {
+        const res = await apiClient.post(`/delhivery/manifest/${selectedOrderId}`, {
+          shippingMode,
+          weightGrams: Number(weightGrams) || 500,
+          lengthCm: Number(lengthCm) || 20,
+          widthCm: Number(widthCm) || 15,
+          heightCm: Number(heightCm) || 10,
+          ewbn: ewbn.trim() || undefined,
+        });
+        setSuccessMsg(
+          `Delhivery B2C Consignment Manifested! Live AWB Assigned: ${res.data?.trackingAwb} (${shippingMode}).`,
+        );
+      } else {
+        const res = await apiClient.post(`/dispatch/${selectedOrderId}`, {
+          courierPartner,
+          trackingAwb: trackingAwb.trim().toUpperCase(),
+          trackingUrl: trackingUrl.trim() || undefined,
+        });
+        setSuccessMsg(
+          `Manual Consignment manifested with ${courierPartner} (AWB: ${res.data?.trackingAwb}). Order moved to SHIPPED.`,
+        );
+      }
+
       setIsManifestModalOpen(false);
       refreshAll();
     } catch (err: any) {
       setError(getErrorMessage(err));
     } finally {
       setIsManifesting(false);
+    }
+  };
+
+  const handleBulkManifestDelhivery = async () => {
+    if (selectedReadyIds.length === 0) return;
+    try {
+      setIsBulkManifesting(true);
+      setError(null);
+      const res = await apiClient.post('/delhivery/manifest-bulk', {
+        orderIds: selectedReadyIds,
+        shippingMode: 'Surface',
+        weightGrams: 500,
+      });
+      const d = res.data;
+      if (d.failedCount > 0) {
+        setError(
+          `Bulk Manifest partial result: ${d.succeededCount} succeeded, ${d.failedCount} failed (${d.failed[0]?.error || ''})`,
+        );
+      } else {
+        setSuccessMsg(
+          `Successfully manifested ${d.succeededCount} order(s) on Delhivery B2C!`,
+        );
+      }
+      setSelectedReadyIds([]);
+      refreshAll();
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsBulkManifesting(false);
+    }
+  };
+
+  const handleSyncLiveTracking = async (shipmentId?: string) => {
+    try {
+      setIsSyncingTracking(true);
+      setError(null);
+      const res = await apiClient.post('/delhivery/sync-tracking', {
+        shipmentId,
+      });
+      setSuccessMsg(
+        `Delhivery Live Tracking Synchronized (${res.data?.updated ?? 0} consignment(s) refreshed).`,
+      );
+      refreshAll();
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsSyncingTracking(false);
+    }
+  };
+
+  const handlePrintShippingLabel = async (shipment: any, size: '4R' | 'A4' = '4R') => {
+    try {
+      setPrintingShipmentId(shipment.id);
+      setError(null);
+      const res = await apiClient.get(`/delhivery/shipment/${shipment.id}/label?size=${size}`);
+      if (res.data?.pdfDownloadUrl) {
+        window.open(res.data.pdfDownloadUrl, '_blank', 'noopener,noreferrer');
+      } else {
+        setError('Delhivery did not return a PDF label URL for this waybill yet.');
+      }
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setPrintingShipmentId(null);
+    }
+  };
+
+  const handleCancelDelhiveryShipment = async (shipment: any) => {
+    try {
+      setCancellingShipmentId(shipment.id);
+      setError(null);
+      const res = await apiClient.post(`/delhivery/shipment/${shipment.id}/cancel`, {});
+      setSuccessMsg(
+        `Delhivery Shipment ${shipment.trackingAwb} cancelled (${res.data.newStatus}).`,
+      );
+      setInspectingShipment(null);
+      refreshAll();
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setCancellingShipmentId(null);
+    }
+  };
+
+  const handleRaisePickupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      setIsSubmittingPur(true);
+      setError(null);
+      const res = await apiClient.post('/delhivery/pickup-request', {
+        pickupDate: purDate,
+        pickupTime: purTime,
+        expectedPackageCount: Number(purExpectedCount) || 1,
+      });
+      setSuccessMsg(
+        `Delhivery Warehouse Pickup Request (PUR ${res.data?.pickupId || ''}) scheduled for ${purDate} at ${purTime}!`,
+      );
+      setIsPurModalOpen(false);
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsSubmittingPur(false);
     }
   };
 
@@ -243,12 +432,23 @@ export default function CourierDispatchPage() {
     switch (status) {
       case 'MANIFESTED':
         return <Badge variant="info">MANIFESTED</Badge>;
+      case 'NOT_PICKED':
+        return <Badge variant="warning">NOT PICKED</Badge>;
       case 'IN_TRANSIT':
+      case 'PICKED_UP':
         return <Badge variant="warning">IN TRANSIT</Badge>;
+      case 'OUT_FOR_DELIVERY':
+        return <Badge variant="info">OUT FOR DELIVERY</Badge>;
+      case 'PENDING_NDR':
+        return <Badge variant="danger">NDR ACTION NEEDED</Badge>;
       case 'DELIVERED':
         return <Badge variant="success">DELIVERED</Badge>;
+      case 'RTO_IN_TRANSIT':
+        return <Badge variant="danger">RTO IN TRANSIT</Badge>;
       case 'RTO':
         return <Badge variant="danger">RTO / RETURNED</Badge>;
+      case 'CANCELLED':
+        return <Badge variant="slate">CANCELLED</Badge>;
       default:
         return <Badge variant="slate">{status}</Badge>;
     }
@@ -454,6 +654,19 @@ export default function CourierDispatchPage() {
       className: 'text-right',
       render: (item) => (
         <div className="flex items-center justify-end gap-1.5">
+          {(item.courierPartner || '').toLowerCase().includes('delhivery') &&
+            item.status !== 'CANCELLED' && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => handlePrintShippingLabel(item, '4R')}
+                isLoading={printingShipmentId === item.id}
+                icon={<Printer className="h-3 w-3 text-emerald-700" />}
+                title="Download / Print Delhivery 4R Thermal Barcode Label"
+              >
+                4R Label
+              </Button>
+            )}
           <Button
             variant="outline"
             size="sm"
@@ -561,6 +774,43 @@ export default function CourierDispatchPage() {
               Returns & RTO Desk
             </Button>
           </Link>
+
+          <Link href="/management/delhivery">
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<Radio className="h-3.5 w-3.5 text-red-600" />}
+            >
+              Delhivery API Config
+            </Button>
+          </Link>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              const manifestedCount = shipments.filter(
+                (s) =>
+                  (s.courierPartner || '').toLowerCase().includes('delhivery') &&
+                  (s.status === 'MANIFESTED' || s.status === 'NOT_PICKED'),
+              ).length;
+              setPurExpectedCount(Math.max(1, manifestedCount));
+              setIsPurModalOpen(true);
+            }}
+            icon={<Calendar className="h-3.5 w-3.5 text-amber-700" />}
+          >
+            Raise Pickup (PUR)
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => handleSyncLiveTracking()}
+            isLoading={isSyncingTracking}
+            icon={<Zap className="h-3.5 w-3.5 text-emerald-700" />}
+          >
+            Sync Live Tracking
+          </Button>
 
           <Button
             variant="outline"
@@ -800,16 +1050,51 @@ export default function CourierDispatchPage() {
               </div>
             </div>
 
-            {/* Ready Orders Search Bar */}
-            <div className="relative w-full sm:w-64">
-              <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
-              <input
-                type="text"
-                placeholder="Search pending orders..."
-                value={readySearchQuery}
-                onChange={(e) => setReadySearchQuery(e.target.value)}
-                className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:border-forest-600"
-              />
+            {/* Ready Orders Search & Bulk Delhivery Action */}
+            <div className="flex flex-wrap items-center gap-2">
+              {filteredReadyOrders.length > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    if (selectedReadyIds.length === filteredReadyOrders.length) {
+                      setSelectedReadyIds([]);
+                    } else {
+                      setSelectedReadyIds(filteredReadyOrders.map((o: any) => o.id));
+                    }
+                  }}
+                >
+                  {selectedReadyIds.length === filteredReadyOrders.length
+                    ? 'Clear Selection'
+                    : `Select All (${filteredReadyOrders.length})`}
+                </Button>
+              )}
+
+              {selectedReadyIds.length > 0 && (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={handleBulkManifestDelhivery}
+                  isLoading={isBulkManifesting}
+                  className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold"
+                  icon={<Zap className="h-3.5 w-3.5" />}
+                >
+                  Bulk Manifest on Delhivery ({selectedReadyIds.length})
+                </Button>
+              )}
+
+              <div className="relative w-full sm:w-64">
+                <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Search pending orders..."
+                  value={readySearchQuery}
+                  onChange={(e) => setReadySearchQuery(e.target.value)}
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:border-forest-600"
+                />
+              </div>
             </div>
           </div>
 
@@ -856,6 +1141,19 @@ export default function CourierDispatchPage() {
                   >
                     <div className="flex-1 min-w-0 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={selectedReadyIds.includes(ord.id)}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedReadyIds([...selectedReadyIds, ord.id]);
+                            } else {
+                              setSelectedReadyIds(selectedReadyIds.filter((id) => id !== ord.id));
+                            }
+                          }}
+                          className="rounded border-slate-300 text-emerald-700 cursor-pointer"
+                          title="Select for Bulk Delhivery Manifest"
+                        />
                         <span className="font-mono text-xs font-black text-slate-900 bg-slate-100 px-2.5 py-0.5 rounded border border-slate-300">
                           {ord.orderNumber}
                         </span>
@@ -1188,14 +1486,25 @@ export default function CourierDispatchPage() {
               )}
             </div>
 
-            {/* Lifecycle Timestamps */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-1.5">
+            {/* Lifecycle Timestamps & Delhivery Hub Scan Timeline */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-2">
               <div className="flex items-center justify-between text-[11px]">
                 <span className="text-slate-500">Manifested & Dispatched:</span>
                 <span className="font-mono font-bold text-slate-800">
                   {new Date(inspectingShipment.dispatchedAt || inspectingShipment.createdAt).toLocaleString()}
                 </span>
               </div>
+              {inspectingShipment.lastScanLocation && (
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-slate-500">Latest Hub Location:</span>
+                  <span className="font-bold text-slate-800">
+                    {inspectingShipment.lastScanLocation}{' '}
+                    {inspectingShipment.delhiveryNslCode
+                      ? `(${inspectingShipment.delhiveryNslCode})`
+                      : ''}
+                  </span>
+                </div>
+              )}
               {inspectingShipment.deliveredAt && (
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="text-emerald-700 font-semibold">Customer Delivered:</span>
@@ -1204,28 +1513,125 @@ export default function CourierDispatchPage() {
                   </span>
                 </div>
               )}
+
+              {Array.isArray(inspectingShipment.scanEvents) &&
+                inspectingShipment.scanEvents.length > 0 && (
+                  <div className="pt-2.5 mt-2 border-t border-slate-200 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-600">
+                        Live Delhivery Scan Ledger
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleSyncLiveTracking(inspectingShipment.id)}
+                        className="text-[10px] font-bold text-emerald-700 hover:underline"
+                      >
+                        Refresh Scans
+                      </button>
+                    </div>
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                      {inspectingShipment.scanEvents.map((ev: any) => (
+                        <div
+                          key={ev.id}
+                          className="bg-white rounded-lg border border-slate-200 p-2 text-[11px] flex items-start justify-between gap-2"
+                        >
+                          <div>
+                            <div className="font-bold text-slate-900">
+                              [{ev.statusType}] {ev.status}{' '}
+                              {ev.nslCode ? (
+                                <span className="font-mono text-[10px] text-amber-700">
+                                  ({ev.nslCode})
+                                </span>
+                              ) : null}
+                            </div>
+                            {ev.scannedLocation && (
+                              <div className="text-[10px] text-slate-600">{ev.scannedLocation}</div>
+                            )}
+                            {ev.instructions && (
+                              <div className="text-[10px] text-slate-500 italic">
+                                {ev.instructions}
+                              </div>
+                            )}
+                          </div>
+                          <span className="font-mono text-[10px] text-slate-400 shrink-0">
+                            {new Date(ev.scanDateTime).toLocaleString('en-IN', {
+                              day: '2-digit',
+                              month: 'short',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
             </div>
 
             {/* Bottom Actions inside Drawer */}
-            <div className="flex items-center justify-between pt-4 border-t border-slate-200">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setInspectingShipment(null)}
-              >
-                Close Drawer
-              </Button>
-
-              {inspectingShipment.status !== 'DELIVERED' && inspectingShipment.status !== 'RTO' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-4 border-t border-slate-200">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button
-                  variant="primary"
+                  variant="outline"
                   size="sm"
-                  onClick={() => openUpdateStatusModal(inspectingShipment)}
-                  icon={<Truck className="h-3.5 w-3.5" />}
+                  onClick={() => setInspectingShipment(null)}
                 >
-                  Update Delivery Status
+                  Close
                 </Button>
-              )}
+
+                {(inspectingShipment.courierPartner || '').toLowerCase().includes('delhivery') &&
+                  inspectingShipment.status !== 'CANCELLED' && (
+                    <>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handlePrintShippingLabel(inspectingShipment, '4R')}
+                        isLoading={printingShipmentId === inspectingShipment.id}
+                        icon={<Printer className="h-3.5 w-3.5 text-emerald-700" />}
+                      >
+                        Print 4R Label
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handlePrintShippingLabel(inspectingShipment, 'A4')}
+                        icon={<FileText className="h-3.5 w-3.5" />}
+                      >
+                        A4 Label
+                      </Button>
+                    </>
+                  )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                {(inspectingShipment.courierPartner || '').toLowerCase().includes('delhivery') &&
+                  (inspectingShipment.status === 'MANIFESTED' ||
+                    inspectingShipment.status === 'NOT_PICKED' ||
+                    inspectingShipment.status === 'IN_TRANSIT') && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleCancelDelhiveryShipment(inspectingShipment)}
+                      isLoading={cancellingShipmentId === inspectingShipment.id}
+                      className="border-red-300 text-red-700 hover:bg-red-50"
+                    >
+                      Cancel on Delhivery
+                    </Button>
+                  )}
+
+                {inspectingShipment.status !== 'DELIVERED' &&
+                  inspectingShipment.status !== 'RTO' &&
+                  inspectingShipment.status !== 'CANCELLED' && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => openUpdateStatusModal(inspectingShipment)}
+                      icon={<Truck className="h-3.5 w-3.5" />}
+                    >
+                      Update Status
+                    </Button>
+                  )}
+              </div>
             </div>
           </div>
         )}
@@ -1373,58 +1779,201 @@ export default function CourierDispatchPage() {
             )}
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Logistics / Courier Partner *</label>
-              <select
-                value={courierPartner}
-                onChange={(e) => {
-                  const p = e.target.value;
-                  setCourierPartner(p);
-                  if (trackingAwb) {
-                    if (p === 'Delhivery') setTrackingUrl(`https://track.delhivery.com/?awb=${trackingAwb}`);
-                    else if (p === 'BlueDart') setTrackingUrl(`https://www.bluedart.com/tracking/?awb=${trackingAwb}`);
-                    else if (p === 'DTDC') setTrackingUrl(`https://www.dtdc.in/tracking/?awb=${trackingAwb}`);
-                    else setTrackingUrl(`https://track.melayurveda.com/?awb=${trackingAwb}`);
-                  }
-                }}
-                className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-forest-600 focus:outline-none"
-              >
-                <option value="Delhivery">Delhivery Express</option>
-                <option value="BlueDart">Blue Dart Apex</option>
-                <option value="DTDC">DTDC Courier</option>
-                <option value="India Post">India Post Speed Post</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">AWB Tracking Code *</label>
-              <input
-                type="text"
-                required
-                value={trackingAwb}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setTrackingAwb(val);
-                  if (courierPartner === 'Delhivery') setTrackingUrl(`https://track.delhivery.com/?awb=${val}`);
-                  else if (courierPartner === 'BlueDart') setTrackingUrl(`https://www.bluedart.com/tracking/?awb=${val}`);
-                  else if (courierPartner === 'DTDC') setTrackingUrl(`https://www.dtdc.in/tracking/?awb=${val}`);
-                  else setTrackingUrl(`https://track.melayurveda.com/?awb=${val}`);
-                }}
-                className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-forest-600 focus:outline-none uppercase font-mono"
-              />
-            </div>
+          {/* Mode Toggle: Live Delhivery B2C API vs Manual Other Courier */}
+          <div className="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-xl border border-slate-200">
+            <button
+              type="button"
+              onClick={() => setManifestMode('DELHIVERY_API')}
+              className={`py-2 px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
+                manifestMode === 'DELHIVERY_API'
+                  ? 'bg-emerald-800 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              ⚡ Auto-Manifest via Delhivery API
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setManifestMode('MANUAL');
+                if (!trackingAwb) {
+                  const fallbackAwb = `AWB-${Math.floor(100000000 + Math.random() * 900000000)}`;
+                  setTrackingAwb(fallbackAwb);
+                  setCourierPartner('BlueDart');
+                  setTrackingUrl(`https://www.bluedart.com/tracking/?awb=${fallbackAwb}`);
+                }
+              }}
+              className={`py-2 px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
+                manifestMode === 'MANUAL'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              ✍️ Manual Courier Entry
+            </button>
           </div>
 
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Tracking URL (Public Customer Link)</label>
-            <input
-              type="url"
-              value={trackingUrl}
-              onChange={(e) => setTrackingUrl(e.target.value)}
-              className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-forest-600 focus:outline-none font-mono text-[11px]"
-            />
-          </div>
+          {manifestMode === 'DELHIVERY_API' ? (
+            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+              {/* Live Pincode Serviceability & Rate Banner */}
+              {isCheckingLogistics ? (
+                <div className="text-[11px] text-slate-500">
+                  Verifying destination pincode & estimating Delhivery freight...
+                </div>
+              ) : pinCheck ? (
+                <div
+                  className={`p-2.5 rounded-lg border text-[11px] space-y-1 ${
+                    pinCheck.serviceable
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : pinCheck.configured === false
+                        ? 'bg-amber-50 border-amber-200 text-amber-900'
+                        : 'bg-rose-50 border-rose-200 text-rose-900'
+                  }`}
+                >
+                  <div className="font-bold">
+                    {pinCheck.configured === false
+                      ? '⚠ Delhivery API Token not configured yet — Go to Delhivery API Config first.'
+                      : pinCheck.serviceable
+                        ? `✓ Destination ${pinCheck.pincode} Serviceable (${pinCheck.city || ''}) • COD: ${
+                            pinCheck.codAvailable ? 'Yes' : 'No'
+                          }`
+                        : `✕ Destination Not Serviceable: ${pinCheck.remarks || 'Check Pincode'}`}
+                  </div>
+                  {rateEstimate?.configured && (rateEstimate.surface || rateEstimate.express) && (
+                    <div className="font-mono text-[10px] text-slate-700">
+                      Est. Freight — Surface: ₹
+                      {Number(rateEstimate.surface?.total_amount || 0).toFixed(2)} | Express: ₹
+                      {Number(rateEstimate.express?.total_amount || 0).toFixed(2)}
+                    </div>
+                  )}
+                </div>
+              ) : null}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Shipping Mode *</label>
+                  <select
+                    value={shippingMode}
+                    onChange={(e) => setShippingMode(e.target.value as 'Surface' | 'Express')}
+                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-900"
+                  >
+                    <option value="Surface">Delhivery Surface</option>
+                    <option value="Express">Delhivery Express Air</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Weight (grams) *</label>
+                  <input
+                    type="number"
+                    min={50}
+                    value={weightGrams}
+                    onChange={(e) => setWeightGrams(Number(e.target.value))}
+                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono text-slate-900"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Length (cm)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={lengthCm}
+                    onChange={(e) => setLengthCm(Number(e.target.value))}
+                    className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Width (cm)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={widthCm}
+                    onChange={(e) => setWidthCm(Number(e.target.value))}
+                    className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Height (cm)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={heightCm}
+                    onChange={(e) => setHeightCm(Number(e.target.value))}
+                    className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                  />
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Logistics / Courier Partner *
+                  </label>
+                  <select
+                    value={courierPartner}
+                    onChange={(e) => {
+                      const p = e.target.value;
+                      setCourierPartner(p);
+                      if (trackingAwb) {
+                        if (p === 'Delhivery')
+                          setTrackingUrl(`https://track.delhivery.com/?awb=${trackingAwb}`);
+                        else if (p === 'BlueDart')
+                          setTrackingUrl(`https://www.bluedart.com/tracking/?awb=${trackingAwb}`);
+                        else if (p === 'DTDC')
+                          setTrackingUrl(`https://www.dtdc.in/tracking/?awb=${trackingAwb}`);
+                        else setTrackingUrl(`https://track.melayurveda.com/?awb=${trackingAwb}`);
+                      }
+                    }}
+                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-forest-600 focus:outline-none"
+                  >
+                    <option value="BlueDart">Blue Dart Apex</option>
+                    <option value="DTDC">DTDC Courier</option>
+                    <option value="India Post">India Post Speed Post</option>
+                    <option value="Delhivery">Delhivery (Manual AWB)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    AWB Tracking Code *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={trackingAwb}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setTrackingAwb(val);
+                      if (courierPartner === 'Delhivery')
+                        setTrackingUrl(`https://track.delhivery.com/?awb=${val}`);
+                      else if (courierPartner === 'BlueDart')
+                        setTrackingUrl(`https://www.bluedart.com/tracking/?awb=${val}`);
+                      else if (courierPartner === 'DTDC')
+                        setTrackingUrl(`https://www.dtdc.in/tracking/?awb=${val}`);
+                      else setTrackingUrl(`https://track.melayurveda.com/?awb=${val}`);
+                    }}
+                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-forest-600 focus:outline-none uppercase font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Tracking URL (Public Customer Link)
+                </label>
+                <input
+                  type="url"
+                  value={trackingUrl}
+                  onChange={(e) => setTrackingUrl(e.target.value)}
+                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-forest-600 focus:outline-none font-mono text-[11px]"
+                />
+              </div>
+            </>
+          )}
 
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
             <Button
@@ -1442,7 +1991,73 @@ export default function CourierDispatchPage() {
               isLoading={isManifesting}
               icon={<Send className="h-3 w-3" />}
             >
-              Manifest & Dispatch
+              {manifestMode === 'DELHIVERY_API'
+                ? 'Generate Live Delhivery AWB & Dispatch'
+                : 'Manifest & Dispatch'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Step 8: Raise Delhivery Warehouse Pickup Request (PUR) Modal */}
+      <Modal
+        isOpen={isPurModalOpen}
+        onClose={() => setIsPurModalOpen(false)}
+        title="Schedule Delhivery Warehouse Pickup (PUR)"
+        description="Raises a warehouse-level Pickup Request (/fm/request/new/) for all manifested parcels."
+        maxWidth="sm"
+      >
+        <form onSubmit={handleRaisePickupSubmit} className="space-y-4 text-xs">
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Pickup Date *</label>
+            <input
+              type="date"
+              required
+              min={new Date().toISOString().split('T')[0]}
+              value={purDate}
+              onChange={(e) => setPurDate(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Pickup Slot Time (HH:mm:ss) *</label>
+            <input
+              type="text"
+              required
+              value={purTime}
+              onChange={(e) => setPurTime(e.target.value)}
+              placeholder="15:00:00"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Expected Ready Parcels *</label>
+            <input
+              type="number"
+              min={1}
+              required
+              value={purExpectedCount}
+              onChange={(e) => setPurExpectedCount(Number(e.target.value))}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setIsPurModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              isLoading={isSubmittingPur}
+              className="bg-emerald-800 text-white font-bold"
+            >
+              Confirm Pickup Request
             </Button>
           </div>
         </form>

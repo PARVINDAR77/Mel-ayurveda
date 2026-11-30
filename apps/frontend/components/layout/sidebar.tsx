@@ -109,6 +109,7 @@ function SidebarContent({ onClose }: SidebarProps) {
               { href: '/billing?tab=history', label: 'Billing History', icon: History },
               { href: '/admin/products', label: 'Products & Formulations', icon: Leaf },
               { href: '/management/dispatch', label: 'Courier Dispatch', icon: Truck },
+              { href: '/management/delhivery', label: 'Delhivery API Automation', icon: Radio },
               { href: '/management/ofd', label: 'OFD & Delivery Calling', icon: PhoneForwarded },
               { href: '/management/returns', label: 'Return & RTO Orders', icon: RotateCcw },
             ],
@@ -205,6 +206,7 @@ function SidebarContent({ onClose }: SidebarProps) {
             items: [
               { href: '/management/inventory', label: 'Warehouse Inventory', icon: Boxes },
               { href: '/management/dispatch', label: 'Courier Dispatch', icon: Truck },
+              { href: '/management/delhivery', label: 'Delhivery API Automation', icon: Radio },
               { href: '/management/ofd', label: 'OFD & Delivery Calling', icon: PhoneForwarded },
               { href: '/management/returns', label: 'Return & RTO Orders', icon: RotateCcw },
             ],

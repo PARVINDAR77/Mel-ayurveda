@@ -244,11 +244,13 @@ export class WafService implements OnModuleInit {
     }
 
     const userAgent = (req.headers['user-agent'] as string) || '';
+    const reqUrl = req.originalUrl || req.url || '';
+    const isAuthenticatedServerWebhook = reqUrl.includes('/webhooks/delhivery/');
 
-    // 2. Automated Bot / CLI Scraper check
+    // 2. Automated Bot / CLI Scraper check (skip for authenticated server-to-server courier webhooks)
     // If it's a known browser, skip bot test
     const isLegitBrowser = BROWSER_WHITELIST_PATTERNS.some((p) => p.test(userAgent));
-    if (!isLegitBrowser && userAgent) {
+    if (!isAuthenticatedServerWebhook && !isLegitBrowser && userAgent) {
       const isBadBot = KNOWN_BAD_BOT_PATTERNS.some((p) => p.test(userAgent));
       if (isBadBot) {
         this.metrics.totalBotsBlocked += 1;
