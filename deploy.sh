@@ -30,8 +30,9 @@ if [ ! -f .env ]; then
     cp .env.production.example .env
 fi
 
-# 4. Make backend entrypoint script executable
+# 4. Make scripts executable
 chmod +x docker/backend-entrypoint.sh 2>/dev/null || true
+chmod +x setup-ssl.sh 2>/dev/null || true
 
 # 5. Build and launch multi-container stack
 echo "🚀 Building and starting Melayurveda CRM containers..."
@@ -44,12 +45,13 @@ sleep 15
 # 6. Verify container status
 docker compose -f docker-compose.prod.yml ps
 
-SERVER_IP=$(curl -s -m 4 https://api.ipify.org || curl -s -m 4 ifconfig.me || hostname -I | awk '{print $1}')
-
 echo ""
 echo "=========================================================="
-echo "🎉 MELAYURVEDA CRM IS NOW LIVE!"
-echo "🌐 URL: http://${SERVER_IP}"
+echo "🎉 MELAYURVEDA CRM IS NOW RUNNING!"
+echo "🌐 URL: http://melayurveda.cloud (or http://189.72.184.154)"
+echo ""
+echo "🔒 TO ACTIVATE HTTPS (GREEN PADLOCK SSL), RUN:"
+echo "   ./setup-ssl.sh"
 echo ""
 echo "🔑 INITIAL SUPER ADMIN CREDENTIALS:"
 echo "   Email:    admin@melayurveda.com"

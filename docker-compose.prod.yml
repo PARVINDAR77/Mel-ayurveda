@@ -1,6 +1,6 @@
 # ==============================================================================
 # MELAYURVEDA CRM - ENTERPRISE PRODUCTION DOCKER COMPOSE TOPOLOGY
-# Multi-Container Stack: Nginx Gateway + Next.js Frontend + NestJS API + PostgreSQL 16
+# Multi-Container Stack: Nginx Gateway (SSL) + Next.js + NestJS + PostgreSQL 16
 # ==============================================================================
 
 version: '3.8'
@@ -50,9 +50,9 @@ services:
       JWT_ACCESS_EXPIRATION: ${JWT_ACCESS_EXPIRATION:-15m}
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-melayurveda_jwt_refresh_secret_production_key_2026_abc}
       JWT_REFRESH_EXPIRATION: ${JWT_REFRESH_EXPIRATION:-7d}
-      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
       COOKIE_SAME_SITE: ${COOKIE_SAME_SITE:-lax}
-      CORS_ORIGIN: ${CORS_ORIGIN:-*}
+      CORS_ORIGIN: ${CORS_ORIGIN:-https://melayurveda.cloud,https://www.melayurveda.cloud}
       INITIAL_ADMIN_EMAIL: ${INITIAL_ADMIN_EMAIL:-admin@melayurveda.com}
       INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-Melayurveda@Admin2026!}
       INITIAL_ADMIN_FIRST_NAME: ${INITIAL_ADMIN_FIRST_NAME:-Super}
@@ -89,7 +89,7 @@ services:
       - melayurveda_network
 
   # ----------------------------------------------------------------------------
-  # 4. Nginx Reverse Proxy & Gateway (Port 80)
+  # 4. Nginx Reverse Proxy & Gateway (Ports 80 & 443 with SSL)
   # ----------------------------------------------------------------------------
   nginx:
     image: nginx:1.27-alpine
@@ -100,14 +100,19 @@ services:
       - frontend
     ports:
       - "80:80"
+      - "443:443"
     volumes:
       - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - certbot_www:/var/www/certbot:ro
     networks:
       - melayurveda_network
 
 volumes:
   postgres_prod_data:
     name: melayurveda_postgres_prod_data
+  certbot_www:
+    name: melayurveda_certbot_www
 
 networks:
   melayurveda_network:
