@@ -43,6 +43,7 @@ RUN apk add --no-cache dumb-init wget
 
 ENV NODE_ENV=production
 ENV PORT=4100
+ENV PATH="/app/node_modules/.bin:${PATH}"
 
 # Copy dependencies, built output, Prisma client, and schema from builder
 COPY --from=builder /app/node_modules ./node_modules
@@ -60,7 +61,7 @@ WORKDIR /app/apps/backend
 EXPOSE 4100
 
 # Health check probe against /api/v1/health
-HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 \
   CMD wget -q --spider http://localhost:4100/api/v1/health || exit 1
 
 ENTRYPOINT ["dumb-init", "--", "/app/apps/backend/entrypoint.sh"]

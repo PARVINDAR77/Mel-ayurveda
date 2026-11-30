@@ -49,7 +49,9 @@ async function bootstrap() {
       }
 
       const isWhitelisted =
+        corsOrigins.includes('*') ||
         corsOrigins.includes(origin) ||
+        origin.includes('melayurveda.cloud') ||
         (!isProduction && (origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')));
 
       if (isWhitelisted) {
