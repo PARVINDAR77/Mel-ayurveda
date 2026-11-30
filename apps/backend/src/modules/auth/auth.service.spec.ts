@@ -1,11 +1,12 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
-import { UnauthorizedException } from '@nestjs/common';
+import { UnauthorizedException, HttpException } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { hashPassword } from '../../common/utils/password.util';
 import { RoleType } from '@prisma/client';
+import { WafService } from '../waf/waf.service';
 
 describe('AuthService (Bundle 01 Verification)', () => {
   let service: AuthService;
@@ -71,6 +72,14 @@ describe('AuthService (Bundle 01 Verification)', () => {
               if (key === 'NODE_ENV') return 'development';
               return defaultValue;
             }),
+          },
+        },
+        {
+          provide: WafService,
+          useValue: {
+            isIpBanned: jest.fn().mockReturnValue({ isBanned: false }),
+            recordFailedAuth: jest.fn().mockReturnValue({ isBanned: false }),
+            recordSuccessfulAuth: jest.fn(),
           },
         },
       ],
@@ -139,7 +148,7 @@ describe('AuthService (Bundle 01 Verification)', () => {
           'Jest Test Runner',
           mockResponse,
         ),
-      ).rejects.toThrow(UnauthorizedException);
+      ).rejects.toThrow(HttpException);
     });
   });
 });

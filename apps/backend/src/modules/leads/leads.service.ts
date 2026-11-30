@@ -415,6 +415,29 @@ export class LeadsService {
       select: { id: true, employeeCode: true, firstName: true, lastName: true },
     });
 
+    // Batch Pre-fetch: Lookup all existing phones in a single indexed query to prevent N round-trips
+    const allPhones = new Set<string>();
+    for (const r of dto.leads) {
+      const raw = String(r.mobile || '').replace(/[^0-9]/g, '');
+      if (raw.length >= 8) {
+        const digits = raw.length > 10 ? raw.slice(-10) : raw;
+        allPhones.add(digits);
+        allPhones.add(`+91${digits}`);
+        allPhones.add(`91${digits}`);
+      }
+    }
+
+    const existingLeads = await this.prisma.lead.findMany({
+      where: { phoneNumber: { in: Array.from(allPhones) } },
+      select: { phoneNumber: true, leadCode: true },
+    });
+
+    const existingPhoneMap = new Map<string, string>();
+    for (const el of existingLeads) {
+      const digits = el.phoneNumber.replace(/[^0-9]/g, '').slice(-10);
+      existingPhoneMap.set(digits, el.leadCode);
+    }
+
     let importedCount = 0;
     let skippedCount = 0;
     const errors: string[] = [];
@@ -432,22 +455,15 @@ export class LeadsService {
         const phoneDigits = rawPhone.length > 10 ? rawPhone.slice(-10) : rawPhone;
         const formattedPhone = phoneDigits;
 
-        // Check if lead with this phone already exists
-        const existing = await this.prisma.lead.findFirst({
-          where: {
-            OR: [
-              { phoneNumber: formattedPhone },
-              { phoneNumber: `+91${formattedPhone}` },
-              { phoneNumber: `91${formattedPhone}` },
-            ],
-          },
-        });
-
-        if (existing) {
+        // Fast in-memory check against pre-fetched indexed database phone set
+        const existingCode = existingPhoneMap.get(phoneDigits);
+        if (existingCode) {
           skippedCount++;
-          errors.push(`Row ${i + 1}: Lead with phone ${formattedPhone} already exists (${existing.leadCode})`);
+          errors.push(`Row ${i + 1}: Lead with phone ${formattedPhone} already exists (${existingCode})`);
           continue;
         }
+        // Track in map to prevent duplicate entries inside the same imported spreadsheet
+        existingPhoneMap.set(phoneDigits, 'CURRENT_BATCH');
 
         // Resolve Assigned To
         let assignedToId: string | null = currentUserId;

@@ -2,6 +2,7 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { ConfigService } from '@nestjs/config';
+import { Request } from 'express';
 import { PrismaService } from '../../../prisma/prisma.service';
 
 export interface JwtPayload {
@@ -17,13 +18,37 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     private readonly configService: ConfigService,
     private readonly prisma: PrismaService,
   ) {
+    const isProduction = configService.get<string>('NODE_ENV') === 'production';
+    const secret = configService.get<string>('JWT_ACCESS_SECRET');
+
+    if (isProduction && (!secret || secret.includes('dev_jwt_access_secret'))) {
+      throw new Error(
+        'FATAL SECURITY MISCONFIGURATION: JWT_ACCESS_SECRET must be configured with a high-entropy secret in production environments.',
+      );
+    }
+
     super({
       jwtFromRequest: ExtractJwt.fromExtractors([
+        // Standard high-security Bearer Token header for all REST APIs
         ExtractJwt.fromAuthHeaderAsBearerToken(),
-        ExtractJwt.fromUrlQueryParameter('token'),
+
+        // Strictly restrict query parameter token extraction to the Server-Sent Events (SSE) stream endpoint
+        // (Native browser EventSource cannot send custom HTTP Authorization headers)
+        (req: Request) => {
+          if (
+            req &&
+            req.url &&
+            req.url.includes('/notifications/stream') &&
+            req.query &&
+            typeof req.query.token === 'string'
+          ) {
+            return req.query.token;
+          }
+          return null;
+        },
       ]),
       ignoreExpiration: false,
-      secretOrKey: configService.get<string>('JWT_ACCESS_SECRET', 'dev_jwt_access_secret_key_melayurveda_2026_super_secure'),
+      secretOrKey: secret || 'dev_jwt_access_secret_key_melayurveda_2026_super_secure',
     });
   }
 

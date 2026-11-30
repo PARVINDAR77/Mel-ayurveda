@@ -25,13 +25,9 @@ export function RoleGuard({ allowedRoles, children }: RoleGuardProps) {
     }
   }, [mounted, isLoading, isAuthenticated, router]);
 
-  // Before client hydration mounts, render children so SSR includes page shell and never flashes raw unstyled text
-  if (!mounted) {
-    return <>{children}</>;
-  }
-
-  // If client has mounted and still verifying without cached user, render sleek dark luxury loader
-  if (isLoading && !user) {
+  // During SSR and before client hydration, render a secure neutral shell
+  // so protected panel contents, forms, and business layouts are NEVER leaked in initial HTML payloads
+  if (!mounted || (isLoading && !user)) {
     return (
       <div className="flex h-screen w-full items-center justify-center bg-[#071912] text-slate-100">
         <div className="flex flex-col items-center gap-3">

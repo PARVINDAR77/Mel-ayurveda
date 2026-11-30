@@ -26,6 +26,9 @@ import { RecycleBinModule } from './modules/recycle-bin/recycle-bin.module';
 import { WafModule } from './modules/waf/waf.module';
 import { WafMiddleware } from './modules/waf/waf.middleware';
 
+import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
+import { RolesGuard } from './common/guards/roles.guard';
+
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -65,6 +68,14 @@ import { WafMiddleware } from './modules/waf/waf.middleware';
     {
       provide: APP_GUARD,
       useClass: ThrottlerGuard,
+    },
+    {
+      provide: APP_GUARD,
+      useClass: JwtAuthGuard,
+    },
+    {
+      provide: APP_GUARD,
+      useClass: RolesGuard,
     },
   ],
 })

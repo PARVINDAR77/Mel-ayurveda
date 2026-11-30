@@ -10,32 +10,52 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
   // Security headers & cookies
+  const isProduction = process.env.NODE_ENV === 'production';
   app.use(
     helmet({
       crossOriginResourcePolicy: { policy: 'cross-origin' },
       hidePoweredBy: true,
       xssFilter: true,
       noSniff: true,
+      hsts: isProduction ? { maxAge: 31536000, includeSubDomains: true, preload: true } : false,
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'"],
+          styleSrc: ["'self'", "'unsafe-inline'"],
+          imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+          connectSrc: ["'self'", 'http://localhost:*', 'http://127.0.0.1:*', 'https:'],
+          fontSrc: ["'self'", 'https:', 'data:'],
+          objectSrc: ["'none'"],
+          mediaSrc: ["'self'"],
+          frameSrc: ["'none'"],
+        },
+      },
     }),
   );
   app.use(cookieParser());
 
-  // CORS configuration
+  // Strict CORS configuration: Prevent unauthorized origin reflection
   const corsOrigins = process.env.CORS_ORIGIN
     ? process.env.CORS_ORIGIN.split(',').map((o) => o.trim())
     : ['http://localhost:3010', 'http://127.0.0.1:3010', 'http://localhost:3000'];
 
   app.enableCors({
     origin: (origin, callback) => {
-      if (
-        !origin ||
+      // Allow requests with no origin (mobile apps, server-to-server calls, curl, postman)
+      if (!origin) {
+        return callback(null, true);
+      }
+
+      const isWhitelisted =
         corsOrigins.includes(origin) ||
-        origin.startsWith('http://localhost:') ||
-        origin.startsWith('http://127.0.0.1:')
-      ) {
+        (!isProduction && (origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')));
+
+      if (isWhitelisted) {
         callback(null, true);
       } else {
-        callback(null, true);
+        logger.warn(`🛑 CORS Blocked Request from unauthorized origin: ${origin}`);
+        callback(new Error(`Blocked by CORS policy: Origin '${origin}' is not allowed`), false);
       }
     },
     credentials: true,

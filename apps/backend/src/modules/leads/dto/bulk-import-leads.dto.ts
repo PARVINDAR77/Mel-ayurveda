@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsArray, IsOptional, IsString } from 'class-validator';
+import { IsArray, IsOptional, IsString, ArrayMaxSize, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
 
 export class ImportLeadRowDto {
   @ApiPropertyOptional({ description: 'Lead channel or marketing source' })
@@ -83,7 +84,10 @@ export class ImportLeadRowDto {
 }
 
 export class BulkImportLeadsDto {
-  @ApiProperty({ description: 'Array of leads to bulk import', type: [ImportLeadRowDto] })
+  @ApiProperty({ description: 'Array of leads to bulk import (max 2000 per request)', type: [ImportLeadRowDto] })
   @IsArray()
+  @ArrayMaxSize(2000, { message: 'Maximum 2,000 leads allowed per import batch to protect server resources' })
+  @ValidateNested({ each: true })
+  @Type(() => ImportLeadRowDto)
   leads: ImportLeadRowDto[];
 }
