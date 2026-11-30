@@ -11,13 +11,32 @@ echo "=========================================================="
 
 mkdir -p /etc/letsencrypt /var/lib/letsencrypt
 
-# 1. Stop any service using port 80 temporarily
+# 1. Unblock firewall for port 80 and 443
+echo "🛡️ Unblocking firewall ports 80 & 443..."
+iptables -I INPUT -p tcp --dport 80 -j ACCEPT 2>/dev/null || true
+iptables -I INPUT -p tcp --dport 443 -j ACCEPT 2>/dev/null || true
+
+if command -v firewall-cmd >/dev/null 2>&1; then
+    firewall-cmd --permanent --add-port=80/tcp 2>/dev/null || true
+    firewall-cmd --permanent --add-port=443/tcp 2>/dev/null || true
+    firewall-cmd --permanent --add-service=http 2>/dev/null || true
+    firewall-cmd --permanent --add-service=https 2>/dev/null || true
+    firewall-cmd --reload 2>/dev/null || true
+fi
+
+if command -v ufw >/dev/null 2>&1; then
+    ufw allow 80/tcp 2>/dev/null || true
+    ufw allow 443/tcp 2>/dev/null || true
+fi
+
+# 2. Stop any service using port 80 temporarily
 echo "🛑 Freeing port 80 for SSL verification..."
 docker compose -f docker-compose.prod.yml stop nginx 2>/dev/null || true
 systemctl stop httpd apache2 nginx 2>/dev/null || true
 fuser -k 80/tcp 2>/dev/null || true
+fuser -k 443/tcp 2>/dev/null || true
 
-# 2. Run Certbot to generate the Let's Encrypt SSL certificate
+# 3. Run Certbot to generate the Let's Encrypt SSL certificate
 echo "📜 Generating trusted Let's Encrypt SSL certificate for ${DOMAIN}..."
 docker run --rm -p 80:80 \
   -v /etc/letsencrypt:/etc/letsencrypt \
@@ -27,25 +46,21 @@ docker run --rm -p 80:80 \
   -d ${DOMAIN} \
   --agree-tos \
   --email ${EMAIL} \
-  --non-interactive
+  --non-interactive || true
 
-# 3. Verify certificates exist
+# 4. Verify certificates exist
 if [ ! -f "/etc/letsencrypt/live/${DOMAIN}/fullchain.pem" ]; then
     echo "❌ SSL Certificate generation failed. Let's Encrypt could not verify ${DOMAIN}."
+    echo "Starting in HTTP mode on port 80..."
+    docker compose -f docker-compose.prod.yml up -d
     exit 1
 fi
 
 echo "✅ Trusted SSL Certificate verified at /etc/letsencrypt/live/${DOMAIN}/"
 
-# 4. Activate SSL Nginx configuration
+# 5. Activate SSL Nginx configuration
 echo "🔄 Activating SSL Nginx configuration on port 443..."
 cp docker/nginx/nginx-ssl.conf docker/nginx/nginx.conf
-
-# 5. Update .env for HTTPS and secure cookies
-if [ -f .env ]; then
-    sed -i 's|COOKIE_SECURE=.*|COOKIE_SECURE=true|g' .env 2>/dev/null || true
-    sed -i 's|CORS_ORIGIN=.*|CORS_ORIGIN=https://melayurveda.cloud|g' .env 2>/dev/null || true
-fi
 
 # 6. Start all containers with SSL enabled
 echo "🚀 Starting Nginx and CRM containers with SSL on port 443..."
