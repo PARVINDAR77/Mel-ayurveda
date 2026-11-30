@@ -16,8 +16,8 @@ import { Type } from 'class-transformer';
 import { PaymentMode } from '@prisma/client';
 
 export class OrderItemDto {
-  @ApiProperty({ description: 'Ayurvedic product formulation UUID' })
-  @IsUUID()
+  @ApiProperty({ description: 'Ayurvedic product formulation UUID or SKU' })
+  @IsString()
   @IsNotEmpty()
   productId: string;
 
