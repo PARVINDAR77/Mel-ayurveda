@@ -43,7 +43,7 @@ export class DelhiveryController {
   }
 
   @Put('config')
-  @Roles(RoleType.SUPER_ADMIN)
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
   @ApiOperation({ summary: 'Update Delhivery Staging/Production tokens, warehouse & automation rules' })
   async updateConfig(
     @Body() dto: UpdateDelhiveryConfigDto,
@@ -79,7 +79,7 @@ export class DelhiveryController {
 
   // Step 2: Create & Update Pickup Warehouse
   @Post('warehouse')
-  @Roles(RoleType.SUPER_ADMIN)
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
   @ApiOperation({ summary: 'Register a new pickup warehouse in Delhivery One' })
   async createWarehouse(
     @Body() dto: CreateDelhiveryWarehouseDto,
@@ -89,7 +89,7 @@ export class DelhiveryController {
   }
 
   @Patch('warehouse')
-  @Roles(RoleType.SUPER_ADMIN)
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
   @ApiOperation({ summary: 'Update existing Delhivery warehouse address/phone/pincode' })
   async updateWarehouse(@Body() dto: UpdateDelhiveryWarehouseDto) {
     return this.delhiveryService.updateWarehouse(dto);

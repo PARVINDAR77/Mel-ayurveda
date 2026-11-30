@@ -79,8 +79,8 @@ export class InvoicesService {
    * Super Admin: Updates global GST Plus / Minus policy and optionally recalculates unbilled Billing Queue orders
    */
   async updateGstConfig(dto: UpdateGstConfigDto, user: AuthenticatedUser) {
-    if (user.role !== RoleType.SUPER_ADMIN) {
-      throw new ForbiddenException('Only Super Admin can modify enterprise GST settings.');
+    if (user.role !== RoleType.SUPER_ADMIN && user.role !== RoleType.MANAGEMENT) {
+      throw new ForbiddenException('Only Super Admin or Operations Management can modify enterprise GST settings.');
     }
 
     const effectiveRate = dto.gstMode === GstCalculationMode.EXEMPT ? 0 : Number(dto.defaultGstRate);
@@ -264,9 +264,9 @@ export class InvoicesService {
         overrideDto.gstRate !== undefined ||
         (overrideDto.manualAdjustment !== undefined && Number(overrideDto.manualAdjustment) !== 0));
 
-    if (hasManualOverride && user.role !== RoleType.SUPER_ADMIN) {
+    if (hasManualOverride && user.role !== RoleType.SUPER_ADMIN && user.role !== RoleType.MANAGEMENT) {
       throw new ForbiddenException(
-        'Only Super Admin can manually override GST Plus/Minus mode or rate on bills.',
+        'Only Super Admin or Operations Management can manually override GST Plus/Minus mode or rate on bills.',
       );
     }
 
@@ -598,8 +598,8 @@ export class InvoicesService {
     dto: GenerateInvoiceWithGstDto,
     user: AuthenticatedUser,
   ) {
-    if (user.role !== RoleType.SUPER_ADMIN) {
-      throw new ForbiddenException('Only Super Admin can manually adjust GST on an issued bill.');
+    if (user.role !== RoleType.SUPER_ADMIN && user.role !== RoleType.MANAGEMENT) {
+      throw new ForbiddenException('Only Super Admin or Operations Management can manually adjust GST on an issued bill.');
     }
 
     const invoice = await this.prisma.invoice.findUnique({

@@ -57,7 +57,7 @@ function BillingWorkspaceContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { user } = useAuth();
-  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'MANAGEMENT';
   const tabParam = searchParams?.get('tab');
 
   const getInitialTab = (): 'QUEUE' | 'STOCK' | 'INVOICES' => {

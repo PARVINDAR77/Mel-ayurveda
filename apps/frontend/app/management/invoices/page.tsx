@@ -54,7 +54,7 @@ function GSTInvoicingContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { user } = useAuth();
-  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'MANAGEMENT';
   const tabParam = searchParams?.get('tab');
 
   const getInitialTab = (): 'HISTORY' | 'QUEUE' | 'GST_SETTINGS' => {
@@ -1692,7 +1692,8 @@ function GSTInvoicingContent() {
                     min="0"
                     value={simAmount}
                     onChange={(e) => setSimAmount(Math.max(0, parseFloat(e.target.value) || 0))}
-                    className="w-full px-3 py-1.5 rounded-lg bg-white/10 border border-white/20 text-white font-mono font-bold text-xs focus:outline-none focus:border-amber-400"
+                    style={{ color: '#ffffff', backgroundColor: 'rgba(255,255,255,0.12)' }}
+                    className="w-full px-3 py-1.5 rounded-lg border border-white/30 text-white font-mono font-bold text-xs focus:outline-none focus:border-amber-400"
                   />
                 </div>
                 <div>
@@ -1711,7 +1712,8 @@ function GSTInvoicingContent() {
                       type="number"
                       value={simManualAdj}
                       onChange={(e) => setSimManualAdj(parseFloat(e.target.value) || 0)}
-                      className="w-full px-2 py-1.5 rounded-lg bg-white/10 border border-white/20 text-center text-white font-mono font-bold text-xs focus:outline-none"
+                      style={{ color: '#ffffff', backgroundColor: 'rgba(255,255,255,0.12)' }}
+                      className="w-full px-2 py-1.5 rounded-lg border border-white/30 text-center text-white font-mono font-bold text-xs focus:outline-none focus:border-amber-400"
                     />
                     <button
                       type="button"

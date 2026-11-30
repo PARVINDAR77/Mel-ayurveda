@@ -26,7 +26,7 @@ import {
 
 export default function DelhiveryControlCenterPage() {
   const { user } = useAuth();
-  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'MANAGEMENT';
 
   const [config, setConfig] = useState<any | null>(null);
   const [isLoading, setIsLoading] = useState(true);

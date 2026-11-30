@@ -31,9 +31,9 @@ export class InvoicesController {
   }
 
   @Put('gst-config')
-  @Roles(RoleType.SUPER_ADMIN)
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
   @ApiOperation({
-    summary: 'Super Admin: Manually set GST Plus (+ Exclusive) / GST Minus (- Inclusive) mode & rate',
+    summary: 'Super Admin / Management: Manually set GST Plus (+ Exclusive) / GST Minus (- Inclusive) mode & rate',
   })
   @ApiResponse({ status: 200, description: 'GST configuration updated' })
   async updateGstConfig(
@@ -113,9 +113,9 @@ export class InvoicesController {
   }
 
   @Patch(':id/recalculate-gst')
-  @Roles(RoleType.SUPER_ADMIN)
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
   @ApiOperation({
-    summary: 'Super Admin: Manually adjust GST Plus/Minus, GST %, or +/- rupee tax on an issued bill',
+    summary: 'Super Admin / Management: Manually adjust GST Plus/Minus, GST %, or +/- rupee tax on an issued bill',
   })
   @ApiResponse({ status: 200, description: 'Invoice GST recalculated and updated' })
   async recalculateInvoiceGst(
