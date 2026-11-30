@@ -1,6 +1,10 @@
-import { calculateGstBreakdown, calculateLineItemsGst } from './gst-calculator.util';
+import {
+  calculateGstBreakdown,
+  calculateLineItemsGst,
+  calculateMultiItemGstBreakdown,
+} from './gst-calculator.util';
 
-describe('GST Calculator Engine (GST Plus / GST Minus / Exempt)', () => {
+describe('GST Calculator Engine (GST Plus / GST Minus / Per-Product Inclusive)', () => {
   it('calculates GST Plus (EXCLUSIVE) at 12% Intra-State (CGST 6% + SGST 6%) accurately', () => {
     const res = calculateGstBreakdown({
       agreedSubtotal: 1000,
@@ -48,7 +52,6 @@ describe('GST Calculator Engine (GST Plus / GST Minus / Exempt)', () => {
       roundOffEnabled: true,
     });
 
-    // 1499 * 18% = 269.82 -> raw total 1768.82 -> rounded 1769 (+0.18)
     expect(res.taxableAmount).toBe(1499);
     expect(res.igstAmount).toBe(269.82);
     expect(res.cgstAmount).toBe(0);
@@ -58,7 +61,6 @@ describe('GST Calculator Engine (GST Plus / GST Minus / Exempt)', () => {
   });
 
   it('prevents odd-paisa split drift between CGST and SGST', () => {
-    // 999 inclusive at 5%: taxable = 951.43, tax = 47.57 (odd paisa!) -> cgst 23.79 + sgst 23.78 = 47.57
     const res = calculateGstBreakdown({
       agreedSubtotal: 999,
       gstMode: 'INCLUSIVE',
@@ -113,5 +115,33 @@ describe('GST Calculator Engine (GST Plus / GST Minus / Exempt)', () => {
 
     const sumLines = Number(lines.reduce((s, l) => s + l.taxableAmount, 0).toFixed(2));
     expect(sumLines).toBe(summary.taxableAmount);
+  });
+
+  it('calculates multi-item GST-Inclusive order with mixed product GST rates (5% + 12%) accurately', () => {
+    const multi = calculateMultiItemGstBreakdown(
+      [
+        { quantity: 1, unitPrice: 650, mrpPrice: 850, gstRate: 12 },
+        { quantity: 1, unitPrice: 500, mrpPrice: 700, gstRate: 5 },
+      ],
+      {
+        gstMode: 'INCLUSIVE',
+        isIntraState: true,
+        roundOffEnabled: true,
+      },
+    );
+
+    // Item 1: 650 @ 12% incl -> taxable 580.36, tax 69.64, discount 200.00
+    // Item 2: 500 @ 5% incl -> taxable 476.19, tax 23.81, discount 200.00
+    expect(multi.items[0].taxableAmount).toBe(580.36);
+    expect(multi.items[0].lineTaxAmount).toBe(69.64);
+    expect(multi.items[0].discountAmount).toBe(200);
+    expect(multi.items[1].taxableAmount).toBe(476.19);
+    expect(multi.items[1].lineTaxAmount).toBe(23.81);
+    expect(multi.items[1].discountAmount).toBe(200);
+    expect(multi.slabs).toHaveLength(2);
+    expect(multi.taxableAmount).toBe(1056.55);
+    expect(multi.totalTax).toBe(93.45);
+    expect(multi.grandTotal).toBe(1150);
+    expect(multi.totalCustomerDiscount).toBe(400);
   });
 });

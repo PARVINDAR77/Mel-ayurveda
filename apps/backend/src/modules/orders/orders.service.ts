@@ -24,7 +24,11 @@ import {
   GstCalculationMode,
 } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
-import { calculateGstBreakdown, GstModeType } from '../operations/utils/gst-calculator.util';
+import {
+  calculateGstBreakdown,
+  calculateMultiItemGstBreakdown,
+  GstModeType,
+} from '../operations/utils/gst-calculator.util';
 
 @Injectable()
 export class OrdersService {
@@ -55,7 +59,7 @@ export class OrdersService {
         data: {
           gstMode: GstCalculationMode.INCLUSIVE,
           defaultGstRate: 12.0,
-          overrideProductGst: true,
+          overrideProductGst: false,
           roundOffEnabled: true,
           companyState: 'Gujarat',
           companyGstin: '24AAUCM4880D1Z6',
@@ -266,13 +270,19 @@ export class OrdersService {
       productMap.set(p.sku, p);
     }
 
-    // Calculate line items, subtotal, and tax using active Super Admin GST Plus/Minus policy
+    // Calculate line items, subtotal, and per-item GST using product-defined GST rates (or global override)
     const gstConfig = await this.getActiveGstConfig();
     let subtotal = 0;
-    let firstProductGstRate = 12.0;
-    const orderItemsData: any[] = [];
+    const rawLineInputs: Array<{
+      productId: string;
+      quantity: number;
+      unitPrice: number;
+      totalPrice: number;
+      mrpPrice: number;
+      gstRate: number;
+    }> = [];
 
-    for (const [idx, item] of dto.items.entries()) {
+    for (const item of dto.items) {
       const product = productMap.get(item.productId)!;
       // Allow custom negotiated unitPrice entered by salesperson to close deals
       const unitPrice =
@@ -280,37 +290,44 @@ export class OrdersService {
           ? Number(item.unitPrice)
           : Number(product.sellingPrice);
       const totalPrice = unitPrice * item.quantity;
-      if (idx === 0 && product.gstRate !== undefined) {
-        firstProductGstRate = Number(product.gstRate) || 12.0;
-      }
+      const productGstRate =
+        product.gstRate !== undefined && product.gstRate !== null ? Number(product.gstRate) : 12.0;
 
       subtotal += totalPrice;
 
-      orderItemsData.push({
+      rawLineInputs.push({
         productId: product.id,
         quantity: item.quantity,
         unitPrice,
         totalPrice,
+        mrpPrice: Number(product.mrpPrice || unitPrice),
+        gstRate: productGstRate,
       });
     }
 
     const discountAmount = dto.discountAmount ? Number(dto.discountAmount) : 0;
-    const effectiveRate = gstConfig.overrideProductGst
-      ? gstConfig.defaultGstRate
-      : firstProductGstRate;
     const isIntraState = (customer.state || 'Gujarat')
       .trim()
       .toLowerCase()
       .includes(gstConfig.companyState.trim().toLowerCase());
 
-    const gstCalc = calculateGstBreakdown({
-      agreedSubtotal: subtotal,
+    const gstCalc = calculateMultiItemGstBreakdown(rawLineInputs, {
       discountAmount,
       gstMode: gstConfig.gstMode as GstModeType,
-      gstRate: effectiveRate,
+      overrideGstRate: gstConfig.overrideProductGst ? gstConfig.defaultGstRate : undefined,
       isIntraState,
       roundOffEnabled: gstConfig.roundOffEnabled,
     });
+
+    const orderItemsData = rawLineInputs.map((line, idx) => ({
+      productId: line.productId,
+      quantity: line.quantity,
+      unitPrice: line.unitPrice,
+      totalPrice: line.totalPrice,
+      gstRate: gstCalc.items[idx]?.gstRate ?? line.gstRate,
+      taxableAmount: gstCalc.items[idx]?.taxableAmount ?? line.totalPrice,
+      gstAmount: gstCalc.items[idx]?.lineTaxAmount ?? 0,
+    }));
 
     const taxAmount = gstCalc.totalTax;
     const totalAmount = gstCalc.grandTotal;
@@ -1124,9 +1141,16 @@ export class OrdersService {
           where: { orderId: order.id },
         });
 
-        // Fetch products and calculate line totals
+        // Fetch products and calculate per-item GST-inclusive totals
         let newSubtotal = 0;
-        const newOrderItemsData = [];
+        const rawUpdateLines: Array<{
+          productId: string;
+          quantity: number;
+          unitPrice: number;
+          totalPrice: number;
+          mrpPrice: number;
+          gstRate: number;
+        }> = [];
 
         for (const itemDto of dto.items) {
           const product = await tx.product.findUnique({
@@ -1140,34 +1164,40 @@ export class OrdersService {
           const lineTotal = Number((unitPrice * itemDto.quantity).toFixed(2));
           newSubtotal += lineTotal;
 
-          newOrderItemsData.push({
-            orderId: order.id,
+          rawUpdateLines.push({
             productId: product.id,
             quantity: itemDto.quantity,
             unitPrice,
             totalPrice: lineTotal,
+            mrpPrice: Number(product.mrpPrice || unitPrice),
+            gstRate: product.gstRate !== undefined && product.gstRate !== null ? Number(product.gstRate) : 12.0,
           });
         }
-
-        await tx.orderItem.createMany({
-          data: newOrderItemsData,
-        });
 
         subtotal = Number(newSubtotal.toFixed(2));
         const gstCfg = await this.getActiveGstConfig();
         const activeMode = ((order as any).gstMode as GstModeType | undefined) || (gstCfg.gstMode as GstModeType);
-        const activeRate =
-          (order as any).appliedGstRate !== undefined
-            ? Number((order as any).appliedGstRate)
-            : gstCfg.defaultGstRate;
-        const calc = calculateGstBreakdown({
-          agreedSubtotal: subtotal,
+        const calc = calculateMultiItemGstBreakdown(rawUpdateLines, {
           discountAmount,
           gstMode: activeMode,
-          gstRate: activeRate,
+          overrideGstRate: gstCfg.overrideProductGst ? gstCfg.defaultGstRate : undefined,
           isIntraState: true,
           roundOffEnabled: gstCfg.roundOffEnabled,
         });
+
+        await tx.orderItem.createMany({
+          data: rawUpdateLines.map((line, idx) => ({
+            orderId: order.id,
+            productId: line.productId,
+            quantity: line.quantity,
+            unitPrice: line.unitPrice,
+            totalPrice: line.totalPrice,
+            gstRate: calc.items[idx]?.gstRate ?? line.gstRate,
+            taxableAmount: calc.items[idx]?.taxableAmount ?? line.totalPrice,
+            gstAmount: calc.items[idx]?.lineTaxAmount ?? 0,
+          })),
+        });
+
         taxAmount = calc.totalTax;
         totalAmount = calc.grandTotal;
       } else if (dto.discountAmount !== undefined) {

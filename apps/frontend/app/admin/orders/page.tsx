@@ -816,27 +816,49 @@ export default function SuperAdminOrdersPage() {
               </div>
             )}
 
-            {/* Tax & GST Summary */}
-            <div className="rounded-xl border border-slate-200 p-4 bg-slate-50/60 space-y-2">
-              <div className="flex items-center justify-between text-slate-600">
-                <span>Subtotal (Formulations Base)</span>
-                <span className="font-mono">₹{(Number(orderDetail.totalAmount) * 0.88).toFixed(2)}</span>
-              </div>
-              <div className="flex items-center justify-between text-slate-600">
-                <span>Gujarat SGST (6%)</span>
-                <span className="font-mono">₹{(Number(orderDetail.totalAmount) * 0.06).toFixed(2)}</span>
-              </div>
-              <div className="flex items-center justify-between text-slate-600">
-                <span>Central CGST (6%)</span>
-                <span className="font-mono">₹{(Number(orderDetail.totalAmount) * 0.06).toFixed(2)}</span>
-              </div>
-              <div className="flex items-center justify-between pt-2 border-t border-slate-200 font-bold text-slate-900 text-sm">
-                <span>Total Commercial Invoice Amount</span>
-                <span className="font-mono font-black text-emerald-800">
-                  ₹{Number(orderDetail.totalAmount).toLocaleString('en-IN')}
-                </span>
-              </div>
-            </div>
+            {/* Tax & GST Summary (True GST-Inclusive / Persisted Breakdown) */}
+            {(() => {
+              const total = Number(orderDetail.totalAmount || 0);
+              const tax = Number(orderDetail.taxAmount || 0);
+              const rate = Number(orderDetail.appliedGstRate ?? 12);
+              const taxable = Math.max(0, total - tax);
+              const isGujarat = (orderDetail.customer?.state || 'Gujarat').toLowerCase().includes('gujarat');
+              const halfRate = (rate / 2).toFixed(2);
+              const cgst = Number((tax / 2).toFixed(2));
+              const sgst = Number((tax - cgst).toFixed(2));
+
+              return (
+                <div className="rounded-xl border border-slate-200 p-4 bg-slate-50/60 space-y-2">
+                  <div className="flex items-center justify-between text-slate-600">
+                    <span>Taxable Value (Excl. GST)</span>
+                    <span className="font-mono">₹{taxable.toFixed(2)}</span>
+                  </div>
+                  {isGujarat ? (
+                    <>
+                      <div className="flex items-center justify-between text-slate-600">
+                        <span>Gujarat SGST ({halfRate}%)</span>
+                        <span className="font-mono">₹{sgst.toFixed(2)}</span>
+                      </div>
+                      <div className="flex items-center justify-between text-slate-600">
+                        <span>Central CGST ({halfRate}%)</span>
+                        <span className="font-mono">₹{cgst.toFixed(2)}</span>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="flex items-center justify-between text-slate-600">
+                      <span>Inter-State IGST ({rate.toFixed(2)}%)</span>
+                      <span className="font-mono">₹{tax.toFixed(2)}</span>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between pt-2 border-t border-slate-200 font-bold text-slate-900 text-sm">
+                    <span>Total Commercial Invoice Amount (Incl. GST)</span>
+                    <span className="font-mono font-black text-emerald-800">
+                      ₹{total.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Drawer Quick Actions */}
             <div className="pt-2 flex items-center justify-end gap-2">

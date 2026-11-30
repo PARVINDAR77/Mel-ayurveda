@@ -176,22 +176,31 @@ export default function ProductCatalogPage() {
     },
     {
       key: 'pricing',
-      header: 'Pricing & GST',
-      render: (item) => (
-        <div className="text-xs">
-          <div className="flex items-center gap-2">
-            <span className="font-bold text-slate-900 font-mono">
-              ₹{Number(item.sellingPrice).toLocaleString('en-IN')}
-            </span>
-            <span className="text-[10px] text-slate-400 line-through font-mono">
-              ₹{Number(item.mrp).toLocaleString('en-IN')}
+      header: 'Pricing & Defined GST',
+      render: (item) => {
+        const selling = Number(item.sellingPrice || 0);
+        const mrp = Number(item.mrpPrice || item.mrp || selling);
+        const rate = Number(item.gstRate ?? 12);
+        const base = rate > 0 ? (selling * 100) / (100 + rate) : selling;
+        const tax = selling - base;
+        return (
+          <div className="text-xs">
+            <div className="flex items-center gap-2">
+              <span className="font-bold text-slate-900 font-mono">
+                ₹{selling.toLocaleString('en-IN')}
+              </span>
+              {mrp > selling && (
+                <span className="text-[10px] text-slate-400 line-through font-mono">
+                  ₹{mrp.toLocaleString('en-IN')}
+                </span>
+              )}
+            </div>
+            <span className="text-[10px] text-emerald-800 font-mono block">
+              Incl. {rate}% GST (Base ₹{base.toFixed(2)} + ₹{tax.toFixed(2)}) • HSN {item.hsnCode || '30049011'}
             </span>
           </div>
-          <span className="text-[10px] text-slate-500 font-mono">
-            GST: {item.gstRate}% (HCS 3004)
-          </span>
-        </div>
-      ),
+        );
+      },
     },
     {
       key: 'inventory',

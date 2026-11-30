@@ -19,7 +19,11 @@ import {
   GstCalculationMode,
 } from '@prisma/client';
 import { GenerateInvoiceWithGstDto, UpdateGstConfigDto } from './dto/gst-config.dto';
-import { calculateGstBreakdown, GstModeType } from './utils/gst-calculator.util';
+import {
+  calculateGstBreakdown,
+  calculateMultiItemGstBreakdown,
+  GstModeType,
+} from './utils/gst-calculator.util';
 
 @Injectable()
 export class InvoicesService {
@@ -57,7 +61,7 @@ export class InvoicesService {
         data: {
           gstMode: GstCalculationMode.INCLUSIVE,
           defaultGstRate: 12.0,
-          overrideProductGst: true,
+          overrideProductGst: false,
           roundOffEnabled: true,
           companyState: 'Gujarat',
           companyGstin: '24AAUCM4880D1Z6',
@@ -130,19 +134,52 @@ export class InvoicesService {
 
         for (const ord of pendingOrders) {
           const isIntraState = (ord.customer?.state || 'Gujarat').trim().toLowerCase().includes(homeState);
-          const itemProductRate =
-            !savedConfig.overrideProductGst && ord.items?.[0]?.product?.gstRate !== undefined
-              ? Number(ord.items[0].product.gstRate)
-              : Number(savedConfig.defaultGstRate);
+          const calc =
+            ord.items && ord.items.length > 0
+              ? calculateMultiItemGstBreakdown(
+                  ord.items.map((it) => ({
+                    quantity: it.quantity,
+                    unitPrice: Number(it.unitPrice),
+                    totalPrice: Number(it.totalPrice),
+                    gstRate:
+                      it.product?.gstRate !== undefined && it.product?.gstRate !== null
+                        ? Number(it.product.gstRate)
+                        : Number(savedConfig.defaultGstRate),
+                  })),
+                  {
+                    discountAmount: Number(ord.discountAmount || 0),
+                    gstMode: savedConfig.gstMode as GstModeType,
+                    overrideGstRate: savedConfig.overrideProductGst
+                      ? Number(savedConfig.defaultGstRate)
+                      : undefined,
+                    isIntraState,
+                    roundOffEnabled: savedConfig.roundOffEnabled,
+                  },
+                )
+              : calculateGstBreakdown({
+                  agreedSubtotal: Number(ord.subtotal),
+                  discountAmount: Number(ord.discountAmount || 0),
+                  gstMode: savedConfig.gstMode as GstModeType,
+                  gstRate: Number(savedConfig.defaultGstRate),
+                  isIntraState,
+                  roundOffEnabled: savedConfig.roundOffEnabled,
+                });
 
-          const calc = calculateGstBreakdown({
-            agreedSubtotal: Number(ord.subtotal),
-            discountAmount: Number(ord.discountAmount || 0),
-            gstMode: savedConfig.gstMode as GstModeType,
-            gstRate: itemProductRate,
-            isIntraState,
-            roundOffEnabled: savedConfig.roundOffEnabled,
-          });
+          if ('items' in calc && Array.isArray(calc.items) && ord.items?.length) {
+            for (let i = 0; i < ord.items.length; i++) {
+              const lineCalc = calc.items[i];
+              if (lineCalc) {
+                await tx.orderItem.update({
+                  where: { id: ord.items[i].id },
+                  data: {
+                    gstRate: lineCalc.gstRate,
+                    taxableAmount: lineCalc.taxableAmount,
+                    gstAmount: lineCalc.lineTaxAmount,
+                  },
+                });
+              }
+            }
+          }
 
           await tx.order.update({
             where: { id: ord.id },
@@ -293,19 +330,65 @@ export class InvoicesService {
         ? overrideDto.roundOffEnabled
         : Boolean(gstConfig.roundOffEnabled);
 
-    const calc = calculateGstBreakdown({
-      agreedSubtotal: Number(order.subtotal),
-      discountAmount: Number((order as any).discountAmount || 0),
-      gstMode: chosenMode as GstModeType,
-      gstRate: chosenRate,
-      isIntraState,
-      manualAdjustment: Number(overrideDto?.manualAdjustment || 0),
-      roundOffEnabled: chosenRoundOff,
-    });
+    const explicitOverrideRate =
+      overrideDto?.gstRate !== undefined
+        ? Number(overrideDto.gstRate)
+        : gstConfig.overrideProductGst
+        ? Number(gstConfig.defaultGstRate)
+        : undefined;
+
+    const calc =
+      order.items && order.items.length > 0
+        ? calculateMultiItemGstBreakdown(
+            order.items.map((it) => ({
+              quantity: it.quantity,
+              unitPrice: Number(it.unitPrice),
+              totalPrice: Number(it.totalPrice),
+              mrpPrice: Number(it.product?.mrpPrice || it.unitPrice),
+              gstRate:
+                it.product?.gstRate !== undefined && it.product?.gstRate !== null
+                  ? Number(it.product.gstRate)
+                  : Number((it as any).gstRate ?? chosenRate),
+            })),
+            {
+              discountAmount: Number((order as any).discountAmount || 0),
+              gstMode: chosenMode as GstModeType,
+              overrideGstRate: explicitOverrideRate,
+              isIntraState,
+              manualAdjustment: Number(overrideDto?.manualAdjustment || 0),
+              roundOffEnabled: chosenRoundOff,
+            },
+          )
+        : calculateGstBreakdown({
+            agreedSubtotal: Number(order.subtotal),
+            discountAmount: Number((order as any).discountAmount || 0),
+            gstMode: chosenMode as GstModeType,
+            gstRate: chosenRate,
+            isIntraState,
+            manualAdjustment: Number(overrideDto?.manualAdjustment || 0),
+            roundOffEnabled: chosenRoundOff,
+          });
 
     const invoiceNumber = await this.generateInvoiceNumber();
 
     const createdInvoice = await this.prisma.$transaction(async (tx) => {
+      // 0. Sync per-line GST metadata on OrderItems if items exist
+      if ('items' in calc && Array.isArray(calc.items) && order.items?.length && tx.orderItem?.update) {
+        for (let i = 0; i < order.items.length; i++) {
+          const lineCalc = calc.items[i];
+          if (lineCalc) {
+            await tx.orderItem.update({
+              where: { id: order.items[i].id },
+              data: {
+                gstRate: lineCalc.gstRate,
+                taxableAmount: lineCalc.taxableAmount,
+                gstAmount: lineCalc.lineTaxAmount,
+              },
+            });
+          }
+        }
+      }
+
       // 1. Create Invoice record with full GST Plus/Minus breakdown
       const invoice = await tx.invoice.create({
         data: {
@@ -494,17 +577,55 @@ export class InvoicesService {
     const targetRoundOff =
       dto.roundOffEnabled !== undefined ? dto.roundOffEnabled : Boolean(gstConfig.roundOffEnabled);
 
-    const calc = calculateGstBreakdown({
-      agreedSubtotal: Number(invoice.order.subtotal),
-      discountAmount: Number(invoice.order.discountAmount || 0),
-      gstMode: targetMode as GstModeType,
-      gstRate: targetRate,
-      isIntraState,
-      manualAdjustment: targetManualAdj,
-      roundOffEnabled: targetRoundOff,
-    });
+    const calc =
+      invoice.order.items && invoice.order.items.length > 0
+        ? calculateMultiItemGstBreakdown(
+            invoice.order.items.map((it) => ({
+              quantity: it.quantity,
+              unitPrice: Number(it.unitPrice),
+              totalPrice: Number(it.totalPrice),
+              mrpPrice: Number(it.product?.mrpPrice || it.unitPrice),
+              gstRate:
+                it.product?.gstRate !== undefined && it.product?.gstRate !== null
+                  ? Number(it.product.gstRate)
+                  : targetRate,
+            })),
+            {
+              discountAmount: Number(invoice.order.discountAmount || 0),
+              gstMode: targetMode as GstModeType,
+              overrideGstRate: dto.gstRate !== undefined ? targetRate : undefined,
+              isIntraState,
+              manualAdjustment: targetManualAdj,
+              roundOffEnabled: targetRoundOff,
+            },
+          )
+        : calculateGstBreakdown({
+            agreedSubtotal: Number(invoice.order.subtotal),
+            discountAmount: Number(invoice.order.discountAmount || 0),
+            gstMode: targetMode as GstModeType,
+            gstRate: targetRate,
+            isIntraState,
+            manualAdjustment: targetManualAdj,
+            roundOffEnabled: targetRoundOff,
+          });
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      if ('items' in calc && Array.isArray(calc.items) && invoice.order.items?.length && tx.orderItem?.update) {
+        for (let i = 0; i < invoice.order.items.length; i++) {
+          const lineCalc = calc.items[i];
+          if (lineCalc) {
+            await tx.orderItem.update({
+              where: { id: invoice.order.items[i].id },
+              data: {
+                gstRate: lineCalc.gstRate,
+                taxableAmount: lineCalc.taxableAmount,
+                gstAmount: lineCalc.lineTaxAmount,
+              },
+            });
+          }
+        }
+      }
+
       const updatedInv = await tx.invoice.update({
         where: { id: invoice.id },
         data: {

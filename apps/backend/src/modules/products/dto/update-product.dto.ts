@@ -49,11 +49,16 @@ export class UpdateProductDto {
   @Min(0)
   sellingPrice?: number;
 
-  @ApiPropertyOptional({ description: 'GST rate' })
+  @ApiPropertyOptional({ description: 'GST rate percentage (0 to 50)' })
   @IsOptional()
   @IsNumber()
   @Min(0)
   gstRate?: number;
+
+  @ApiPropertyOptional({ description: 'HSN / SAC code for statutory GST invoices' })
+  @IsOptional()
+  @IsString()
+  hsnCode?: string;
 
   @ApiPropertyOptional({ description: 'Active listing status' })
   @IsOptional()

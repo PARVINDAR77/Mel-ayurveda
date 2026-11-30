@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { apiClient, getErrorMessage } from '../../lib/api-client';
 import { useAuth } from '../../context/auth-context';
+import { computeMultiItemGstPreview, FrontendGstMode } from '../../lib/gst-calculator';
 import { Button } from '../ui/button';
 import {
   X,
@@ -29,6 +30,7 @@ interface OrderItemLine {
   mrpPrice: number;
   unitPrice: number;
   quantity: number;
+  gstRate: number;
   dosageInstructions?: string;
 }
 
@@ -103,6 +105,7 @@ export function EditOrderModal({
             mrpPrice: Number(it.product?.mrpPrice) || Number(it.unitPrice) * 1.3,
             unitPrice: Number(it.unitPrice),
             quantity: Number(it.quantity) || 1,
+            gstRate: Number(it.gstRate ?? it.product?.gstRate ?? 12),
             dosageInstructions: it.dosageInstructions || 'As directed by physician',
           }))
         );
@@ -175,6 +178,7 @@ export function EditOrderModal({
           mrpPrice: Number(prod.mrpPrice) || 2400,
           unitPrice: Number(prod.sellingPrice) || 1850,
           quantity: 1,
+          gstRate: Number(prod.gstRate ?? 12),
           dosageInstructions: prod.dosageInstructions || 'As directed by physician',
         },
       ]);
@@ -183,13 +187,20 @@ export function EditOrderModal({
     setIsAddingProduct(false);
   };
 
-  // Calculations
+  // Calculations (GST-Inclusive per product by default, never inflating customer total)
   const calculatedSubtotal = orderItems.reduce(
     (acc, it) => acc + (Number(it.unitPrice) || 0) * (Number(it.quantity) || 1),
     0
   );
-  const calculatedTax = Number((calculatedSubtotal * 0.12).toFixed(2));
-  const calculatedTotal = Math.max(0, calculatedSubtotal + calculatedTax - Number(discountAmount || 0));
+  const editGstMode: FrontendGstMode = (order.gstMode as FrontendGstMode) || 'INCLUSIVE';
+  const editGstPreview = computeMultiItemGstPreview(orderItems, {
+    discountAmount: Number(discountAmount || 0),
+    gstMode: editGstMode,
+    isIntraState: state.toLowerCase().includes('gujarat'),
+    roundOffEnabled: true,
+  });
+  const calculatedTax = editGstPreview.totalTax;
+  const calculatedTotal = editGstPreview.grandTotal;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

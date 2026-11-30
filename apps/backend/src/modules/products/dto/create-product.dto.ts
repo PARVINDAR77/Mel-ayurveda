@@ -91,11 +91,16 @@ export class CreateProductDto {
   @Min(0)
   sellingPrice: number;
 
-  @ApiPropertyOptional({ description: 'Applicable GST rate percentage', default: 12.0, example: 12.0 })
+  @ApiPropertyOptional({ description: 'Applicable GST rate percentage (0 to 50)', default: 12.0, example: 12.0 })
   @IsOptional()
   @IsNumber()
   @Min(0)
   gstRate?: number;
+
+  @ApiPropertyOptional({ description: 'HSN / SAC code for statutory GST invoices', default: '30049011', example: '30049011' })
+  @IsOptional()
+  @IsString()
+  hsnCode?: string;
 
   @ApiPropertyOptional({ description: 'Initial warehouse stock to replenish', default: 100, example: 150 })
   @IsOptional()

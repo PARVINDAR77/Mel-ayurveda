@@ -3,7 +3,10 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { apiClient, getErrorMessage } from '../../lib/api-client';
 import { useAuth } from '../../context/auth-context';
-import { computeGstPreview, FrontendGstMode } from '../../lib/gst-calculator';
+import {
+  computeMultiItemGstPreview,
+  FrontendGstMode,
+} from '../../lib/gst-calculator';
 import { Button } from '../ui/button';
 import {
   X,
@@ -24,8 +27,9 @@ interface OrderItemLine {
   name: string;
   disease: string;
   mrpPrice: number;
-  unitPrice: number; // Negotiated selling price
+  unitPrice: number; // Negotiated selling price (Incl. GST)
   quantity: number;
+  gstRate?: number;
 }
 
 interface CreateOrderModalProps {
@@ -397,11 +401,13 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
   const [gstPolicy, setGstPolicy] = useState<{
     gstMode: FrontendGstMode;
     defaultGstRate: number;
+    overrideProductGst: boolean;
     roundOffEnabled: boolean;
     companyState: string;
   }>({
     gstMode: 'INCLUSIVE',
     defaultGstRate: 12,
+    overrideProductGst: false,
     roundOffEnabled: true,
     companyState: 'Gujarat',
   });
@@ -415,6 +421,7 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
           setGstPolicy({
             gstMode: (res.data.gstMode as FrontendGstMode) || 'INCLUSIVE',
             defaultGstRate: Number(res.data.defaultGstRate ?? 12),
+            overrideProductGst: Boolean(res.data.overrideProductGst),
             roundOffEnabled: res.data.roundOffEnabled !== false,
             companyState: res.data.companyState || 'Gujarat',
           });
@@ -535,6 +542,7 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
           mrpPrice: mrp,
           unitPrice: standardSelling,
           quantity: 1,
+          gstRate: prod.gstRate !== undefined && prod.gstRate !== null ? Number(prod.gstRate) : 12,
         },
       ]);
     }
@@ -559,14 +567,13 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
     setOrderItems(orderItems.filter((_, i) => i !== index));
   };
 
-  // Calculations (synced with Super Admin GST Plus / Minus policy)
+  // Calculations (GST-Inclusive per-product defined rates, synced with Super Admin policy)
   const totalCatalogMRP = orderItems.reduce((acc, it) => acc + it.mrpPrice * it.quantity, 0);
   const totalAgreedSelling = orderItems.reduce((acc, it) => acc + it.unitPrice * it.quantity, 0);
   const totalDealDiscount = Math.max(0, totalCatalogMRP - totalAgreedSelling);
-  const orderGstPreview = computeGstPreview({
-    agreedSubtotal: totalAgreedSelling,
+  const orderGstPreview = computeMultiItemGstPreview(orderItems, {
     gstMode: gstPolicy.gstMode,
-    gstRate: gstPolicy.defaultGstRate,
+    overrideGstRate: gstPolicy.overrideProductGst ? gstPolicy.defaultGstRate : undefined,
     isIntraState: state.toLowerCase().includes((gstPolicy.companyState || 'Gujarat').toLowerCase()),
     roundOffEnabled: gstPolicy.roundOffEnabled,
   });

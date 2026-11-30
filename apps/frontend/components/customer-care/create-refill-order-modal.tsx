@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { apiClient, getErrorMessage } from '../../lib/api-client';
 import { useAuth } from '../../context/auth-context';
+import { computeMultiItemGstPreview } from '../../lib/gst-calculator';
 import { Button } from '../ui/button';
 import {
   X,
@@ -30,6 +31,7 @@ interface OrderItemLine {
   mrpPrice: number;
   unitPrice: number;
   quantity: number;
+  gstRate?: number;
 }
 
 interface CreateRefillOrderModalProps {
@@ -265,6 +267,7 @@ export function CreateRefillOrderModal({
         mrpPrice: Number(p.mrpPrice) || Number(it.unitPrice) || 999,
         unitPrice: Number(it.unitPrice) || Number(p.sellingPrice) || 699,
         quantity: Number(it.quantity) || 1,
+        gstRate: Number(it.gstRate ?? p.gstRate ?? 12),
       };
     });
 
@@ -297,6 +300,7 @@ export function CreateRefillOrderModal({
           mrpPrice: mrp,
           unitPrice: sell,
           quantity: 1,
+          gstRate: prod.gstRate !== undefined && prod.gstRate !== null ? Number(prod.gstRate) : 12,
         },
       ]);
     }
@@ -318,11 +322,16 @@ export function CreateRefillOrderModal({
     setOrderItems(orderItems.filter((_, i) => i !== index));
   };
 
-  // Calculations
+  // Calculations (Per-Product GST-Inclusive)
   const totalMRP = orderItems.reduce((acc, it) => acc + it.mrpPrice * it.quantity, 0);
   const totalAgreed = orderItems.reduce((acc, it) => acc + it.unitPrice * it.quantity, 0);
   const totalDiscount = Math.max(0, totalMRP - totalAgreed);
-  const gstAmount = Number(((totalAgreed * 12) / 112).toFixed(2));
+  const refillGstPreview = computeMultiItemGstPreview(orderItems as any, {
+    gstMode: 'INCLUSIVE',
+    isIntraState: state.toLowerCase().includes('gujarat'),
+    roundOffEnabled: true,
+  });
+  const gstAmount = refillGstPreview.totalTax;
 
   // Filter products
   const filteredProducts = useMemo(() => {

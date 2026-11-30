@@ -63,6 +63,7 @@ interface Product {
   mrpPrice: number | string;
   sellingPrice: number | string;
   gstRate: number | string;
+  hsnCode?: string;
   isActive: boolean;
   category?: Category;
   inventory?: {
@@ -109,6 +110,7 @@ export default function SuperAdminProductsPage() {
   const [step2Mrp, setStep2Mrp] = useState('');
   const [step2SellingPrice, setStep2SellingPrice] = useState('');
   const [step2GstRate, setStep2GstRate] = useState('12');
+  const [step2HsnCode, setStep2HsnCode] = useState('30049011');
   const [step2InitialStock, setStep2InitialStock] = useState('100');
   const [step2Description, setStep2Description] = useState('');
 
@@ -154,6 +156,7 @@ export default function SuperAdminProductsPage() {
   const [editMrp, setEditMrp] = useState('');
   const [editSellingPrice, setEditSellingPrice] = useState('');
   const [editGstRate, setEditGstRate] = useState('12');
+  const [editHsnCode, setEditHsnCode] = useState('30049011');
   const [editDescription, setEditDescription] = useState('');
   const [editImageUrl, setEditImageUrl] = useState('');
   const [editIsActive, setEditIsActive] = useState(true);
@@ -388,7 +391,8 @@ export default function SuperAdminProductsPage() {
         mrpPrice: finalMrp,
         mrp: finalMrp,
         sellingPrice: finalSelling,
-        gstRate: parseFloat(step2GstRate) || 12,
+        gstRate: step2GstRate !== '' ? parseFloat(step2GstRate) : 12,
+        hsnCode: step2HsnCode.trim() || '30049011',
         initialStock: parseInt(step2InitialStock, 10) || 0,
         imageUrl: imageMode !== 'SKIP' && step3ImageUrl.trim() ? step3ImageUrl.trim() : undefined,
       };
@@ -500,7 +504,8 @@ export default function SuperAdminProductsPage() {
     setEditDosageInstructions(p.dosageInstructions || '');
     setEditMrp(p.mrpPrice ? String(p.mrpPrice) : '');
     setEditSellingPrice(String(p.sellingPrice));
-    setEditGstRate(String(p.gstRate || 12));
+    setEditGstRate(p.gstRate !== undefined && p.gstRate !== null ? String(p.gstRate) : '12');
+    setEditHsnCode(p.hsnCode || '30049011');
     setEditDescription(p.description || '');
     setEditImageUrl(p.imageUrl || '');
     setEditIsActive(p.isActive);
@@ -525,7 +530,8 @@ export default function SuperAdminProductsPage() {
         description: editDescription.trim() || undefined,
         mrpPrice: editMrp ? parseFloat(editMrp) : undefined,
         sellingPrice: parseFloat(editSellingPrice),
-        gstRate: parseFloat(editGstRate),
+        gstRate: editGstRate !== '' ? parseFloat(editGstRate) : 12,
+        hsnCode: editHsnCode.trim() || '30049011',
         imageUrl: editImageUrl.trim() || undefined,
         isActive: editIsActive,
       });
@@ -1020,7 +1026,16 @@ export default function SuperAdminProductsPage() {
                           </span>
                         )}
                       </div>
-                      <span className="text-[10px] text-slate-400">GST: {p.gstRate}% included</span>
+                      {(() => {
+                        const rate = Number(p.gstRate ?? 12);
+                        const base = rate > 0 ? (selling * 100) / (100 + rate) : selling;
+                        const tax = selling - base;
+                        return (
+                          <span className="text-[10px] text-slate-500 block font-mono mt-0.5">
+                            Incl. {rate}% GST (Base ₹{base.toFixed(2)} + ₹{tax.toFixed(2)}) • HSN {p.hsnCode || '30049011'}
+                          </span>
+                        );
+                      })()}
                     </div>
 
                     {/* Warehouse Stock */}
@@ -1135,6 +1150,9 @@ export default function SuperAdminProductsPage() {
                       <td className="px-4 py-3.5">
                         <div className="font-bold text-slate-900">
                           ₹{Number(p.sellingPrice).toLocaleString()}
+                          <span className="ml-1.5 text-[10px] font-mono font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
+                            Incl. {Number(p.gstRate ?? 12)}% GST
+                          </span>
                         </div>
                         {Number(p.mrpPrice) > Number(p.sellingPrice) && (
                           <div className="text-[10px] text-slate-400 line-through">
@@ -1599,16 +1617,21 @@ export default function SuperAdminProductsPage() {
                   </div>
                 </div>
 
-                {/* Commercial Pricing & Stock */}
+                {/* Commercial Pricing & Stock (GST-Inclusive) */}
                 <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
-                  <span className="text-xs font-bold text-slate-800 uppercase tracking-wide block">
-                    Commercial Pricing & Warehouse Stock
-                  </span>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-800 uppercase tracking-wide block">
+                      Commercial Pricing (GST-Inclusive) & Warehouse Stock
+                    </span>
+                    <span className="text-[10px] font-extrabold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded border border-emerald-300">
+                      Price Includes Defined GST
+                    </span>
+                  </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                     <div>
                       <label className="text-[11px] font-semibold text-slate-600 block mb-1">
-                        MRP Price (₹)
+                        MRP Price (₹ Incl. GST)
                       </label>
                       <input
                         type="number"
@@ -1623,7 +1646,7 @@ export default function SuperAdminProductsPage() {
 
                     <div>
                       <label className="text-[11px] font-semibold text-slate-600 block mb-1">
-                        Selling Price (₹) <span className="text-rose-500">*</span>
+                        Selling Price (₹ Incl. GST) <span className="text-rose-500">*</span>
                       </label>
                       <input
                         type="number"
@@ -1638,17 +1661,47 @@ export default function SuperAdminProductsPage() {
 
                     <div>
                       <label className="text-[11px] font-semibold text-slate-600 block mb-1">
-                        GST Rate (%)
+                        Defined GST (%)
                       </label>
-                      <select
+                      <input
+                        type="number"
+                        min="0"
+                        max="50"
+                        step="0.5"
                         value={step2GstRate}
                         onChange={(e) => setStep2GstRate(e.target.value)}
-                        className="w-full text-xs font-semibold border border-slate-300 rounded-lg p-2 bg-white focus:outline-none"
-                      >
-                        <option value="5">5% GST</option>
-                        <option value="12">12% GST (Ayurvedic)</option>
-                        <option value="18">18% GST</option>
-                      </select>
+                        placeholder="12"
+                        className="w-full text-xs font-mono font-bold border border-slate-300 rounded-lg p-2 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700/20"
+                      />
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        {['0', '5', '12', '18'].map((r) => (
+                          <button
+                            key={r}
+                            type="button"
+                            onClick={() => setStep2GstRate(r)}
+                            className={`text-[10px] font-mono px-1.5 py-0.5 rounded border cursor-pointer ${
+                              step2GstRate === r
+                                ? 'bg-emerald-800 text-white border-emerald-900 font-bold'
+                                : 'bg-white text-slate-600 border-slate-300'
+                            }`}
+                          >
+                            {r}%
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-600 block mb-1">
+                        HSN Code
+                      </label>
+                      <input
+                        type="text"
+                        value={step2HsnCode}
+                        onChange={(e) => setStep2HsnCode(e.target.value)}
+                        placeholder="30049011"
+                        className="w-full text-xs font-mono font-semibold border border-slate-300 rounded-lg p-2 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700/20"
+                      />
                     </div>
 
                     <div>
@@ -1665,6 +1718,24 @@ export default function SuperAdminProductsPage() {
                       />
                     </div>
                   </div>
+
+                  {/* Live GST-Inclusive Split Preview */}
+                  {Number(step2SellingPrice) > 0 && (() => {
+                    const price = Number(step2SellingPrice) || 0;
+                    const rate = Math.max(0, Number(step2GstRate) || 0);
+                    const base = rate > 0 ? (price * 100) / (100 + rate) : price;
+                    const tax = price - base;
+                    return (
+                      <div className="bg-emerald-50/80 border border-emerald-200 rounded-lg px-3 py-2 text-[11px] text-emerald-950 flex flex-wrap items-center justify-between gap-2 font-mono">
+                        <span>
+                          <strong>Bill Split:</strong> Base Taxable <strong>₹{base.toFixed(2)}</strong> + Defined GST ({rate}%) <strong>₹{tax.toFixed(2)}</strong>
+                        </span>
+                        <span className="font-black text-emerald-900">
+                          = ₹{price.toFixed(2)} (Incl. GST)
+                        </span>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Description */}
@@ -2148,7 +2219,7 @@ export default function SuperAdminProductsPage() {
                 </div>
 
                 <div>
-                  <label className="text-xs font-bold text-slate-700 block mb-1">MRP Price (₹)</label>
+                  <label className="text-xs font-bold text-slate-700 block mb-1">MRP Price (₹ Incl. GST)</label>
                   <input
                     type="number"
                     step="0.01"
@@ -2159,7 +2230,7 @@ export default function SuperAdminProductsPage() {
                 </div>
 
                 <div>
-                  <label className="text-xs font-bold text-slate-700 block mb-1">Selling Price (₹)</label>
+                  <label className="text-xs font-bold text-slate-700 block mb-1">Selling Price (₹ Incl. GST)</label>
                   <input
                     type="number"
                     step="0.01"
@@ -2169,6 +2240,63 @@ export default function SuperAdminProductsPage() {
                     className="w-full text-xs font-bold text-emerald-900 border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-emerald-700/20"
                   />
                 </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-700 block mb-1">Defined GST Rate (%)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="50"
+                    step="0.5"
+                    value={editGstRate}
+                    onChange={(e) => setEditGstRate(e.target.value)}
+                    className="w-full text-xs font-mono font-bold border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-emerald-700/20"
+                  />
+                  <div className="flex flex-wrap gap-1 mt-1.5">
+                    {['0', '5', '12', '18', '28'].map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        onClick={() => setEditGstRate(r)}
+                        className={`text-[10px] font-mono px-2 py-0.5 rounded border cursor-pointer ${
+                          String(Number(editGstRate)) === r
+                            ? 'bg-emerald-800 text-white border-emerald-900 font-bold'
+                            : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        {r}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-700 block mb-1">HSN Code</label>
+                  <input
+                    type="text"
+                    value={editHsnCode}
+                    onChange={(e) => setEditHsnCode(e.target.value)}
+                    placeholder="30049011"
+                    className="w-full text-xs font-mono font-semibold border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-emerald-700/20"
+                  />
+                </div>
+
+                {Number(editSellingPrice) > 0 && (() => {
+                  const price = Number(editSellingPrice) || 0;
+                  const rate = Math.max(0, Number(editGstRate) || 0);
+                  const base = rate > 0 ? (price * 100) / (100 + rate) : price;
+                  const tax = price - base;
+                  return (
+                    <div className="sm:col-span-2 bg-emerald-50/80 border border-emerald-200 rounded-lg px-3 py-2 text-[11px] text-emerald-950 flex flex-wrap items-center justify-between gap-2 font-mono">
+                      <span>
+                        <strong>GST-Inclusive Split:</strong> Base Taxable <strong>₹{base.toFixed(2)}</strong> + GST ({rate}%) <strong>₹{tax.toFixed(2)}</strong> (CGST ₹{(tax / 2).toFixed(2)} + SGST ₹{(tax / 2).toFixed(2)})
+                      </span>
+                      <span className="font-black text-emerald-900">
+                        Bill Total: ₹{price.toFixed(2)}
+                      </span>
+                    </div>
+                  );
+                })()}
 
                 <div className="sm:col-span-2">
                   <label className="text-xs font-bold text-slate-700 block mb-1">Product Image URL / Data (Optional)</label>

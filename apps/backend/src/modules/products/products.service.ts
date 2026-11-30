@@ -230,6 +230,7 @@ export class ProductsService {
           mrpPrice: finalMrp,
           sellingPrice: dto.sellingPrice,
           gstRate: dto.gstRate !== undefined ? dto.gstRate : 12.0,
+          hsnCode: dto.hsnCode?.trim() || '30049011',
         },
         include: {
           category: true,
@@ -397,6 +398,8 @@ export class ProductsService {
         sellingPrice:
           dto.sellingPrice !== undefined ? dto.sellingPrice : product.sellingPrice,
         gstRate: dto.gstRate !== undefined ? dto.gstRate : product.gstRate,
+        hsnCode:
+          dto.hsnCode !== undefined ? dto.hsnCode.trim() || '30049011' : product.hsnCode,
         isActive: dto.isActive !== undefined ? dto.isActive : product.isActive,
       },
       include: {

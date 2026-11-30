@@ -4,7 +4,12 @@ import React from 'react';
 import Image from 'next/image';
 import { Printer, X } from 'lucide-react';
 import { Button } from '../ui/button';
-import { formatGstModeLabel, round2 } from '../../lib/gst-calculator';
+import {
+  computeMultiItemGstPreview,
+  formatGstModeLabel,
+  FrontendGstMode,
+  round2,
+} from '../../lib/gst-calculator';
 
 export interface TaxInvoiceDocumentProps {
   invoice: any;
@@ -84,120 +89,120 @@ export function TaxInvoiceDocument({ invoice, onClose, showToolbar = true }: Tax
   const customer = order.customer || {};
   const items = order.items || [];
 
-  // Persisted GST Mode & Financial Figures (with backward-compatible fallback for historical bills)
-  const gstMode: 'EXCLUSIVE' | 'INCLUSIVE' | 'EXEMPT' =
-    invoice.gstMode || order.gstMode || 'EXCLUSIVE';
-  const grandTotal = round2(Number(invoice.grandTotal ?? order.totalAmount ?? 0));
-  const totalTax = round2(Number(invoice.totalTax ?? order.taxAmount ?? 0));
+  // Determine State & GST Type
+  const customerState = customer.state || 'Gujarat';
+  const isGujarat = customerState.toLowerCase().includes('gujarat');
+  const persistedIgst = round2(Number(invoice.igstAmount || 0));
+  const persistedCgst = round2(Number(invoice.cgstAmount || 0));
+  const persistedSgst = round2(Number(invoice.sgstAmount || 0));
+  const persistedTotalTax = round2(Number(invoice.totalTax ?? order.taxAmount ?? 0));
+  const isInterState =
+    persistedIgst > 0 || (!isGujarat && persistedTotalTax > 0 && persistedCgst === 0);
+
+  const gstMode: FrontendGstMode = invoice.gstMode || order.gstMode || 'INCLUSIVE';
+
+  // Compute exact per-line breakdown respecting each product's defined GST %
+  const multiCalc = computeMultiItemGstPreview(
+    items.map((item: any) => ({
+      quantity: Math.max(1, Number(item.quantity || 1)),
+      unitPrice: Math.max(0, Number(item.unitPrice || 0)),
+      totalPrice:
+        item.totalPrice !== undefined && item.totalPrice !== null
+          ? Number(item.totalPrice)
+          : Number(item.unitPrice || 0) * Math.max(1, Number(item.quantity || 1)),
+      mrpPrice: Number(
+        item.product?.mrpPrice || item.product?.mrp || item.product?.sellingPrice || item.unitPrice || 0,
+      ),
+      gstRate:
+        item.gstRate !== undefined && item.gstRate !== null
+          ? Number(item.gstRate)
+          : item.product?.gstRate !== undefined && item.product?.gstRate !== null
+          ? Number(item.product.gstRate)
+          : invoice.gstRate !== undefined && invoice.gstRate !== null
+          ? Number(invoice.gstRate)
+          : 12,
+    })),
+    {
+      discountAmount: Number(order.discountAmount || 0),
+      gstMode,
+      isIntraState: !isInterState,
+      manualAdjustment: Number(invoice.manualAdjustment || 0),
+      roundOffEnabled: false,
+    },
+  );
+
+  // Use persisted invoice header totals when present, otherwise live computed values
+  const grandTotal = round2(Number(invoice.grandTotal ?? order.totalAmount ?? multiCalc.grandTotal));
+  const totalTax = round2(
+    invoice.totalTax !== undefined && invoice.totalTax !== null
+      ? Number(invoice.totalTax)
+      : multiCalc.totalTax,
+  );
   const persistedTaxable = Number(invoice.taxableAmount || 0);
   const taxableAmount =
     persistedTaxable > 0
       ? round2(persistedTaxable)
-      : grandTotal >= totalTax
-      ? round2(grandTotal - totalTax - Number(invoice.roundOffAmount || 0))
-      : round2(Number(order.subtotal || grandTotal));
+      : multiCalc.taxableAmount > 0
+      ? multiCalc.taxableAmount
+      : round2(Math.max(0, grandTotal - totalTax));
 
-  const cgstAmount = round2(Number(invoice.cgstAmount || 0));
-  const sgstAmount = round2(Number(invoice.sgstAmount || 0));
-  const igstAmount = round2(Number(invoice.igstAmount || 0));
-
-  // Determine State & GST Type
-  const customerState = customer.state || 'Gujarat';
-  const isGujarat = customerState.toLowerCase().includes('gujarat');
-  const isInterState = igstAmount > 0 || (!isGujarat && totalTax > 0 && cgstAmount === 0);
-
-  // Exact GST Rate (%) — uses Super Admin configured rate if present, otherwise derived from taxable & tax
   const displayGstRate =
     gstMode === 'EXEMPT'
       ? 0
       : invoice.gstRate !== undefined && invoice.gstRate !== null
       ? round2(Number(invoice.gstRate))
-      : order.appliedGstRate !== undefined && order.appliedGstRate !== null
-      ? round2(Number(order.appliedGstRate))
-      : taxableAmount > 0
-      ? round2((totalTax / taxableAmount) * 100)
-      : 12;
+      : multiCalc.effectiveGstRate;
 
   const halfGstRate = round2(displayGstRate / 2).toFixed(2);
   const otherHalfGstRate = round2(displayGstRate - round2(displayGstRate / 2)).toFixed(2);
 
-  // Reconciled per-line-item calculations so line AMOUNT sum === taxableAmount to the exact paisa
-  const computedLines = items.map((item: any) => {
-    const qty = Math.max(1, Number(item.quantity || 1));
-    const unitPrice = Math.max(0, Number(item.unitPrice || 0));
-    const agreedLineTotal = round2(
-      item.totalPrice !== undefined && item.totalPrice !== null
-        ? Number(item.totalPrice)
-        : unitPrice * qty,
-    );
-    const catalogMrp = round2(
-      Math.max(
-        unitPrice,
-        Number(item.product?.mrpPrice || item.product?.mrp || item.product?.sellingPrice || unitPrice || 1499),
-      ),
-    );
-    const grossLine = round2(catalogMrp * qty);
-
-    const lineTaxable =
-      gstMode === 'INCLUSIVE' && displayGstRate > 0
-        ? round2((agreedLineTotal * 100) / (100 + displayGstRate))
-        : agreedLineTotal;
-
-    const lineDiscount = round2(Math.max(0, grossLine - lineTaxable));
-
-    return {
-      item,
-      qty,
-      rate: catalogMrp,
-      grossLine,
-      lineTaxable,
-      lineDiscount,
-    };
-  });
-
-  // Reconcile any 1-paisa rounding difference on the final line item against invoice.taxableAmount
-  if (computedLines.length > 0 && taxableAmount > 0) {
-    const sumLineTaxable = round2(
-      computedLines.reduce((acc: number, l: any) => acc + l.lineTaxable, 0),
-    );
-    const diff = round2(taxableAmount - sumLineTaxable);
-    if (Math.abs(diff) > 0 && Math.abs(diff) <= 2) {
-      const last = computedLines[computedLines.length - 1];
-      last.lineTaxable = round2(Math.max(0, last.lineTaxable + diff));
-      if (last.grossLine < last.lineTaxable) {
-        last.grossLine = last.lineTaxable;
-        last.rate = round2(last.grossLine / last.qty);
-      }
-      last.lineDiscount = round2(Math.max(0, last.grossLine - last.lineTaxable));
-    }
-  }
-
-  const calculatedGross =
-    computedLines.length > 0
-      ? round2(computedLines.reduce((acc: number, l: any) => acc + l.grossLine, 0))
-      : round2(Math.max(taxableAmount, grandTotal));
-
-  const calculatedDiscount = round2(Math.max(0, calculatedGross - taxableAmount));
-
   // CGST / SGST / IGST display amounts
   const displayCgst = isInterState
     ? 0
-    : cgstAmount > 0 || totalTax === 0
-    ? cgstAmount
+    : persistedCgst > 0 || totalTax === 0
+    ? persistedCgst
     : round2(totalTax / 2);
   const displaySgst = isInterState
     ? 0
-    : sgstAmount > 0 || totalTax === 0
-    ? sgstAmount
+    : persistedSgst > 0 || totalTax === 0
+    ? persistedSgst
     : round2(totalTax - displayCgst);
-  const displayIgst = isInterState ? (igstAmount > 0 ? igstAmount : totalTax) : 0;
+  const displayIgst = isInterState ? (persistedIgst > 0 ? persistedIgst : totalTax) : 0;
+
+  // MRP & Customer Discount (strictly inclusive-to-inclusive so MRP - Discount === Inclusive Total!)
+  const totalMrp =
+    multiCalc.totalMrp > 0 ? multiCalc.totalMrp : round2(Math.max(grandTotal, taxableAmount));
+  const totalCustomerDiscount =
+    items.length > 0
+      ? multiCalc.totalCustomerDiscount
+      : round2(Math.max(0, totalMrp - grandTotal));
 
   // Round off calculation
   const rawSum = round2(taxableAmount + (isInterState ? displayIgst : displayCgst + displaySgst));
   const roundOff =
-    invoice.roundOffAmount !== undefined && invoice.roundOffAmount !== null && Number(invoice.roundOffAmount) !== 0
+    invoice.roundOffAmount !== undefined &&
+    invoice.roundOffAmount !== null &&
+    Number(invoice.roundOffAmount) !== 0
       ? round2(Number(invoice.roundOffAmount))
       : round2(grandTotal - rawSum);
+
+  // Slabs for multi-rate GST breakup table
+  const slabs =
+    multiCalc.slabs.length > 1
+      ? multiCalc.slabs
+      : [
+          {
+            gstRate: displayGstRate,
+            taxableAmount,
+            cgstRate: Number(halfGstRate),
+            sgstRate: Number(otherHalfGstRate),
+            igstRate: displayGstRate,
+            cgstAmount: displayCgst,
+            sgstAmount: displaySgst,
+            igstAmount: displayIgst,
+            totalTax,
+          },
+        ];
 
   // Formatted date
   const invoiceDateStr = invoice.issuedAt
@@ -230,9 +235,8 @@ export function TaxInvoiceDocument({ invoice, onClose, showToolbar = true }: Tax
     window.print();
   };
 
-  // Minimum row count to ensure authentic accounting table layout with blank vertical lines
   const minRows = 8;
-  const emptyRowsCount = Math.max(0, minRows - computedLines.length);
+  const emptyRowsCount = Math.max(0, minRows - items.length);
 
   return (
     <div className="w-full">
@@ -317,7 +321,7 @@ export function TaxInvoiceDocument({ invoice, onClose, showToolbar = true }: Tax
       {/* DOCUMENT WRAPPER */}
       <div
         id="melayurveda-tax-invoice-printable"
-        className="bg-white text-black font-sans mx-auto shadow-md print:shadow-none border border-black p-4 text-[11px] leading-tight max-w-[800px]"
+        className="bg-white text-black font-sans mx-auto shadow-md print:shadow-none border border-black p-4 text-[11px] leading-tight max-w-[820px]"
       >
         {/* Top Centered Header & Recipient Tag */}
         <div className="relative flex items-center justify-center mb-2 pb-1">
@@ -331,7 +335,6 @@ export function TaxInvoiceDocument({ invoice, onClose, showToolbar = true }: Tax
 
         {/* Company Header Box */}
         <div className="border border-black p-2.5 flex items-center gap-4 mb-0">
-          {/* Logo on Left */}
           <div className="w-28 shrink-0 flex flex-col items-center justify-center">
             <Image
               src="/images/melayurveda-logo.png"
@@ -346,7 +349,6 @@ export function TaxInvoiceDocument({ invoice, onClose, showToolbar = true }: Tax
             </span>
           </div>
 
-          {/* Company Details Center/Right */}
           <div className="flex-1 text-center pr-4">
             <h2 className="text-sm font-black tracking-wide uppercase text-black">
               MELAYURVEDA (INDIA) PRIVATE LIMITED
@@ -365,7 +367,6 @@ export function TaxInvoiceDocument({ invoice, onClose, showToolbar = true }: Tax
 
         {/* 3-Column Buyer, Consignee & Invoice Details Grid */}
         <div className="border-x border-b border-black grid grid-cols-3 divide-x divide-black text-[10px]">
-          {/* 1. Buyer Details */}
           <div>
             <div className="bg-[#cfe2f3] border-b border-black py-1 px-2 text-center font-bold text-black text-[11px]">
               Buyer Details
@@ -383,7 +384,6 @@ export function TaxInvoiceDocument({ invoice, onClose, showToolbar = true }: Tax
             </div>
           </div>
 
-          {/* 2. Consignee Details */}
           <div>
             <div className="bg-[#cfe2f3] border-b border-black py-1 px-2 text-center font-bold text-black text-[11px]">
               Consignee Details
@@ -401,7 +401,6 @@ export function TaxInvoiceDocument({ invoice, onClose, showToolbar = true }: Tax
             </div>
           </div>
 
-          {/* 3. Invoice Details */}
           <div>
             <div className="bg-[#cfe2f3] border-b border-black py-1 px-2 text-center font-bold text-black text-[11px]">
               Invoice Details
@@ -420,134 +419,151 @@ export function TaxInvoiceDocument({ invoice, onClose, showToolbar = true }: Tax
                 <span className="font-bold">{order.orderNumber || '—'}</span>
               </div>
               <div>
-                <span className="font-medium">GST Basis : </span>
+                <span className="font-medium">Pricing Basis : </span>
                 <span className="font-bold">
                   {gstMode === 'INCLUSIVE'
-                    ? `GST Included (${displayGstRate.toFixed(2)}%)`
+                    ? 'GST Inclusive'
                     : gstMode === 'EXEMPT'
                     ? 'GST Exempt (0%)'
-                    : `GST Extra (+${displayGstRate.toFixed(2)}%)`}
+                    : 'GST Exclusive'}
                 </span>
               </div>
             </div>
           </div>
         </div>
 
-        {/* Product Line Items Table */}
+        {/* Product Line Items Table (9-Column GST-Inclusive Reconciled Layout) */}
         <div className="border-x border-b border-black">
-          <table className="w-full border-collapse text-[10px]">
+          <table className="w-full border-collapse text-[9.5px]">
             <thead>
-              <tr className="bg-[#cfe2f3] border-b border-black text-black font-black text-center divide-x divide-black text-[10px]">
-                <th className="py-1 px-1.5 w-[6%] font-black">Sr.no</th>
-                <th className="py-1 px-1.5 w-[12%] font-black">HSN</th>
-                <th className="py-1 px-2 w-[34%] font-black text-left">PARTICULARS</th>
-                <th className="py-1 px-1.5 w-[7%] font-black">QTY</th>
-                <th className="py-1 px-1.5 w-[10%] font-black">RATE</th>
-                <th className="py-1 px-1.5 w-[10%] font-black">DISCOUNT</th>
-                <th className="py-1 px-1.5 w-[9%] font-black">GST (%)</th>
-                <th className="py-1 px-2 w-[12%] font-black text-right">AMOUNT</th>
+              <tr className="bg-[#cfe2f3] border-b border-black text-black font-black text-center divide-x divide-black">
+                <th className="py-1 px-1 w-[5%] font-black">Sr.</th>
+                <th className="py-1 px-1 w-[10%] font-black">HSN</th>
+                <th className="py-1 px-1.5 w-[28%] font-black text-left">PARTICULARS</th>
+                <th className="py-1 px-1 w-[6%] font-black">QTY</th>
+                <th className="py-1 px-1 w-[9%] font-black">MRP</th>
+                <th className="py-1 px-1 w-[9%] font-black">DISC.</th>
+                <th className="py-1 px-1 w-[11%] font-black">TAXABLE</th>
+                <th className="py-1 px-1 w-[10%] font-black">GST (%)</th>
+                <th className="py-1 px-1.5 w-[12%] font-black text-right">TOTAL (Incl.)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-transparent">
-              {computedLines.map((line: any, idx: number) => (
-                <tr key={idx} className="divide-x divide-black text-black">
-                  <td className="py-1 px-1.5 text-center font-medium">{idx + 1}</td>
-                  <td className="py-1 px-1.5 text-center font-mono">
-                    {line.item.product?.hsn || '30049011'}
-                  </td>
-                  <td className="py-1 px-2 text-left font-medium">
-                    <div className="font-bold text-black">
-                      {line.item.product?.name || 'Ayurvedic Medicine'}
-                    </div>
-                    {line.item.product?.sku && (
-                      <div className="text-[9px] text-slate-600 font-mono">
-                        {line.item.product.sku}
+              {items.map((item: any, idx: number) => {
+                const line = multiCalc.items[idx];
+                const hsn = item.product?.hsnCode || item.product?.hsn || '30049011';
+                return (
+                  <tr key={idx} className="divide-x divide-black text-black">
+                    <td className="py-1 px-1 text-center font-medium">{idx + 1}</td>
+                    <td className="py-1 px-1 text-center font-mono">{hsn}</td>
+                    <td className="py-1 px-1.5 text-left font-medium">
+                      <div className="font-bold text-black">
+                        {item.product?.name || 'Ayurvedic Medicine'}
                       </div>
-                    )}
-                  </td>
-                  <td className="py-1 px-1.5 text-center font-bold">{line.qty}</td>
-                  <td className="py-1 px-1.5 text-center font-mono">{line.rate.toFixed(2)}</td>
-                  <td className="py-1 px-1.5 text-center font-mono">
-                    {line.lineDiscount > 0 ? line.lineDiscount.toFixed(2) : '0.00'}
-                  </td>
-                  <td className="py-1 px-1.5 text-center font-mono">
-                    {displayGstRate.toFixed(2)}
-                  </td>
-                  <td className="py-1 px-2 text-right font-black font-mono">
-                    {line.lineTaxable.toFixed(2)}
-                  </td>
-                </tr>
-              ))}
+                      {item.product?.sku && (
+                        <div className="text-[8.5px] text-slate-600 font-mono">
+                          {item.product.sku}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-1 px-1 text-center font-bold">{line?.quantity ?? item.quantity}</td>
+                    <td className="py-1 px-1 text-center font-mono">
+                      {(line?.catalogRate ?? Number(item.unitPrice || 0)).toFixed(2)}
+                    </td>
+                    <td className="py-1 px-1 text-center font-mono">
+                      {(line?.discountAmount ?? 0).toFixed(2)}
+                    </td>
+                    <td className="py-1 px-1 text-center font-mono">
+                      {(line?.taxableAmount ?? Number(item.totalPrice || 0)).toFixed(2)}
+                    </td>
+                    <td className="py-1 px-1 text-center font-mono">
+                      <div>{(line?.gstRate ?? displayGstRate).toFixed(2)}%</div>
+                      <div className="text-[8.5px] text-slate-700">
+                        (₹{(line?.lineTaxAmount ?? 0).toFixed(2)})
+                      </div>
+                    </td>
+                    <td className="py-1 px-1.5 text-right font-black font-mono">
+                      {(line?.lineTotalInclGst ?? Number(item.totalPrice || 0)).toFixed(2)}
+                    </td>
+                  </tr>
+                );
+              })}
 
-              {/* Blank rows to give authentic tall invoice height with continuous vertical grid lines */}
               {Array.from({ length: emptyRowsCount }).map((_, idx) => (
                 <tr key={`empty-${idx}`} className="divide-x divide-black h-6">
-                  <td className="py-1 px-1.5 text-center">&nbsp;</td>
-                  <td className="py-1 px-1.5 text-center">&nbsp;</td>
-                  <td className="py-1 px-2 text-left">&nbsp;</td>
-                  <td className="py-1 px-1.5 text-center">&nbsp;</td>
-                  <td className="py-1 px-1.5 text-center">&nbsp;</td>
-                  <td className="py-1 px-1.5 text-center">&nbsp;</td>
-                  <td className="py-1 px-1.5 text-center">&nbsp;</td>
-                  <td className="py-1 px-2 text-right">&nbsp;</td>
+                  <td className="py-1 px-1 text-center">&nbsp;</td>
+                  <td className="py-1 px-1 text-center">&nbsp;</td>
+                  <td className="py-1 px-1.5 text-left">&nbsp;</td>
+                  <td className="py-1 px-1 text-center">&nbsp;</td>
+                  <td className="py-1 px-1 text-center">&nbsp;</td>
+                  <td className="py-1 px-1 text-center">&nbsp;</td>
+                  <td className="py-1 px-1 text-center">&nbsp;</td>
+                  <td className="py-1 px-1 text-center">&nbsp;</td>
+                  <td className="py-1 px-1.5 text-right">&nbsp;</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
 
-        {/* Multi-Compartment Summary & Tax Breakdown Grid */}
+        {/* Multi-Compartment Summary & Slab-Wise GST Breakdown Grid */}
         <div className="border-x border-b border-black grid grid-cols-12 divide-x divide-black text-[10px]">
-          {/* Col 1 (Items count box): 15% */}
+          {/* Col 1 (Items count box) */}
           <div className="col-span-2 bg-[#cfe2f3] p-2 flex flex-col items-center justify-center text-center">
             <span className="font-bold text-[11px] text-black">Items :</span>
-            <span className="font-black text-lg text-black mt-0.5">{computedLines.length}</span>
+            <span className="font-black text-lg text-black mt-0.5">{items.length}</span>
           </div>
 
-          {/* Col 2 (GST Breakup Table): 42% */}
+          {/* Col 2 (Slab-Wise GST Breakup Table) */}
           <div className="col-span-5 p-0 flex flex-col justify-between">
             <table className="w-full text-center border-collapse">
               <thead>
-                <tr className="border-b border-black text-black font-bold divide-x divide-black">
+                <tr className="border-b border-black text-black font-bold divide-x divide-black text-[9.5px]">
+                  <th className="py-1 px-1 font-bold">GST Slab</th>
                   {isInterState ? (
-                    <th className="py-1 px-2 font-bold">IGST</th>
+                    <th className="py-1 px-1 font-bold">IGST</th>
                   ) : (
                     <>
-                      <th className="py-1 px-2 font-bold w-1/3">GST</th>
-                      <th className="py-1 px-2 font-bold w-1/3">CGST</th>
-                      <th className="py-1 px-2 font-bold w-1/3">SGST</th>
+                      <th className="py-1 px-1 font-bold">CGST</th>
+                      <th className="py-1 px-1 font-bold">SGST</th>
                     </>
                   )}
                 </tr>
               </thead>
-              <tbody>
-                <tr className="text-black divide-x divide-black text-[9.5px]">
-                  {isInterState ? (
-                    <td className="py-1.5 px-2">
-                      <div className="font-semibold">{displayGstRate.toFixed(2)}(%)</div>
-                      <div className="font-black mt-0.5">{displayIgst.toFixed(2)}</div>
+              <tbody className="divide-y divide-slate-200">
+                {slabs.map((slab, sIdx) => (
+                  <tr key={sIdx} className="text-black divide-x divide-black text-[9px]">
+                    <td className="py-1 px-1">
+                      <div className="font-bold">{slab.gstRate.toFixed(2)}%</div>
+                      <div className="text-[8.5px] text-slate-600">
+                        Taxable ₹{slab.taxableAmount.toFixed(2)}
+                      </div>
                     </td>
-                  ) : (
-                    <>
-                      <td className="py-1.5 px-1">
-                        <div className="font-semibold">{displayGstRate.toFixed(2)}(%)</div>
-                        <div className="font-black mt-0.5">{totalTax.toFixed(2)}</div>
+                    {isInterState ? (
+                      <td className="py-1 px-1">
+                        <div className="font-semibold">{slab.igstRate.toFixed(2)}%</div>
+                        <div className="font-black">₹{slab.igstAmount.toFixed(2)}</div>
                       </td>
-                      <td className="py-1.5 px-1">
-                        <div className="font-semibold">{halfGstRate}(%)</div>
-                        <div className="font-black mt-0.5">{displayCgst.toFixed(2)}</div>
-                      </td>
-                      <td className="py-1.5 px-1">
-                        <div className="font-semibold">{otherHalfGstRate}(%)</div>
-                        <div className="font-black mt-0.5">{displaySgst.toFixed(2)}</div>
-                      </td>
-                    </>
-                  )}
-                </tr>
+                    ) : (
+                      <>
+                        <td className="py-1 px-1">
+                          <div className="font-semibold">{slab.cgstRate.toFixed(2)}%</div>
+                          <div className="font-black">₹{slab.cgstAmount.toFixed(2)}</div>
+                        </td>
+                        <td className="py-1 px-1">
+                          <div className="font-semibold">{slab.sgstRate.toFixed(2)}%</div>
+                          <div className="font-black">₹{slab.sgstAmount.toFixed(2)}</div>
+                        </td>
+                      </>
+                    )}
+                  </tr>
+                ))}
               </tbody>
             </table>
-            <div className="border-t border-black p-1 text-[9px] text-slate-600 italic text-center">
-              {gstMode === 'EXEMPT'
+            <div className="border-t border-black p-1 text-[8.5px] text-slate-600 italic text-center">
+              {gstMode === 'INCLUSIVE'
+                ? 'Product prices are inclusive of statutory GST shown above'
+                : gstMode === 'EXEMPT'
                 ? 'Zero-rated / GST Exempt Supply'
                 : isInterState
                 ? 'Statutory IGST calculated under IGST Act'
@@ -555,22 +571,22 @@ export function TaxInvoiceDocument({ invoice, onClose, showToolbar = true }: Tax
             </div>
           </div>
 
-          {/* Col 3 (Financial Calculation Box): 30% */}
+          {/* Col 3 (Financial Calculation Box) */}
           <div className="col-span-3 p-1.5 text-black space-y-1 divide-y divide-slate-200">
             <div className="flex justify-between items-center text-[10px]">
-              <span className="font-medium">Amount</span>
+              <span className="font-medium">Total MRP</span>
               <span className="font-mono">
-                ₹{calculatedGross.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                ₹{totalMrp.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </span>
             </div>
             <div className="flex justify-between items-center text-[10px] pt-1">
-              <span className="font-medium">(Discount)</span>
+              <span className="font-medium">Less Discount</span>
               <span className="font-mono">
-                ₹{calculatedDiscount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                -₹{totalCustomerDiscount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </span>
             </div>
             <div className="flex justify-between items-center text-[10px] pt-1">
-              <span className="font-bold">Taxable</span>
+              <span className="font-bold">Taxable Value</span>
               <span className="font-mono font-bold">
                 ₹{taxableAmount.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </span>
@@ -578,17 +594,17 @@ export function TaxInvoiceDocument({ invoice, onClose, showToolbar = true }: Tax
 
             {isInterState ? (
               <div className="flex justify-between items-center text-[10px] pt-1">
-                <span className="font-medium">Add IGST ({displayGstRate.toFixed(2)}%)</span>
+                <span className="font-medium">IGST ({displayGstRate.toFixed(2)}%)</span>
                 <span className="font-mono">₹{displayIgst.toFixed(2)}</span>
               </div>
             ) : (
               <>
                 <div className="flex justify-between items-center text-[10px] pt-1">
-                  <span className="font-medium">Add CGST ({halfGstRate}%)</span>
+                  <span className="font-medium">CGST ({halfGstRate}%)</span>
                   <span className="font-mono">₹{displayCgst.toFixed(2)}</span>
                 </div>
                 <div className="flex justify-between items-center text-[10px] pt-1">
-                  <span className="font-medium">Add SGST ({otherHalfGstRate}%)</span>
+                  <span className="font-medium">SGST ({otherHalfGstRate}%)</span>
                   <span className="font-mono">₹{displaySgst.toFixed(2)}</span>
                 </div>
               </>
@@ -602,14 +618,14 @@ export function TaxInvoiceDocument({ invoice, onClose, showToolbar = true }: Tax
             </div>
 
             <div className="flex justify-between items-center text-[11px] font-black pt-1 border-t border-black">
-              <span className="font-black">Total</span>
+              <span className="font-black">Net Payable</span>
               <span className="font-mono font-black">
                 ₹{grandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </span>
             </div>
           </div>
 
-          {/* Col 4 (Net Amount R/o Box): 13% */}
+          {/* Col 4 (Net Amount R/o Box) */}
           <div className="col-span-2 p-2 flex flex-col justify-end text-right">
             <span className="font-bold text-[10px] text-black block">Net Amount R/o</span>
             <span className="font-black text-sm text-black font-mono block mt-0.5">
@@ -626,13 +642,11 @@ export function TaxInvoiceDocument({ invoice, onClose, showToolbar = true }: Tax
 
         {/* Footer: Legal Notice & Signature */}
         <div className="border-x border-b border-black grid grid-cols-2 divide-x divide-black text-[10px]">
-          {/* Left: Terms */}
           <div className="p-2.5 text-black space-y-1">
             <p>1. This is an electronically generated document.</p>
             <p>2. All disputes are subject to Ahmedabad jurisdiction.</p>
           </div>
 
-          {/* Right: Signature */}
           <div className="p-2.5 flex flex-col items-center justify-between min-h-[85px] text-center">
             <div className="h-10 flex items-center justify-center">
               <svg width="120" height="40" viewBox="0 0 120 40" fill="none" xmlns="http://www.w3.org/2000/svg" className="text-slate-900">
