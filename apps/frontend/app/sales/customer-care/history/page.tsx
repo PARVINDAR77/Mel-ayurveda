@@ -146,6 +146,13 @@ function ClientHistoryContent() {
   };
 
   useEffect(() => {
+    const timer = setTimeout(() => {
+      setAppliedSearch(searchInput);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
+  useEffect(() => {
     fetchDirectory(appliedSearch, filter);
   }, [appliedSearch, filter]);
 
@@ -262,8 +269,8 @@ function ClientHistoryContent() {
 
       {/* Main Split-Pane Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* LEFT PANE: Client Directory & Search (4 cols) */}
-        <div className="lg:col-span-4 rounded-2xl border border-slate-200/90 bg-white shadow-sm overflow-hidden flex flex-col max-h-[calc(100vh-220px)]">
+        {/* LEFT PANE: Sticky/Fixed Client Directory & Search (4 cols) */}
+        <div className="lg:col-span-4 lg:sticky lg:top-0 lg:self-start rounded-2xl border border-slate-200/90 bg-white shadow-sm overflow-hidden flex flex-col max-h-[calc(100vh-7.5rem)]">
           <div className="p-4 border-b border-slate-100 space-y-3 bg-slate-50/60">
             <div className="flex items-center justify-between">
               <span className="text-xs font-black uppercase tracking-wider text-slate-700">
