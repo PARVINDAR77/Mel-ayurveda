@@ -198,6 +198,15 @@ export class CustomerFollowupsService {
               orders: {
                 orderBy: { createdAt: 'desc' },
                 include: {
+                  createdBy: {
+                    select: {
+                      id: true,
+                      employeeCode: true,
+                      firstName: true,
+                      lastName: true,
+                      role: true,
+                    },
+                  },
                   items: {
                     include: {
                       product: {
@@ -221,6 +230,22 @@ export class CustomerFollowupsService {
                       status: true,
                       dispatchedAt: true,
                       deliveredAt: true,
+                    },
+                  },
+                },
+              },
+              followUps: {
+                orderBy: { updatedAt: 'desc' },
+                include: {
+                  assignedTo: {
+                    select: { id: true, employeeCode: true, firstName: true, lastName: true },
+                  },
+                  logs: {
+                    orderBy: { createdAt: 'desc' },
+                    include: {
+                      caller: {
+                        select: { id: true, employeeCode: true, firstName: true, lastName: true },
+                      },
                     },
                   },
                 },
@@ -559,6 +584,693 @@ export class CustomerFollowupsService {
       success: true,
       message: `Follow-up status successfully changed to ${dto.status}.`,
       data: updated,
+    };
+  }
+
+  /**
+   * Panel 06 History Section: Searchable client directory with last order creator & last follow-up executive
+   */
+  async getClientHistoryDirectory(query: {
+    search?: string;
+    filter?: 'ALL' | 'HAS_FOLLOWUP' | 'REPEAT' | 'REFILL_WANTED';
+    page?: number;
+    limit?: number;
+  }) {
+    const where: any = {};
+
+    if (query.search?.trim()) {
+      const s = query.search.trim();
+      where.OR = [
+        { fullName: { contains: s, mode: 'insensitive' } },
+        { phoneNumber: { contains: s } },
+        { alternatePhone: { contains: s } },
+        { customerCode: { contains: s, mode: 'insensitive' } },
+        { city: { contains: s, mode: 'insensitive' } },
+      ];
+    }
+
+    if (query.filter === 'HAS_FOLLOWUP') {
+      where.followUps = { some: {} };
+    } else if (query.filter === 'REFILL_WANTED') {
+      where.followUps = {
+        some: {
+          logs: { some: { refillRequested: true } },
+        },
+      };
+    }
+
+    const page = Math.max(1, Number(query.page || 1));
+    const limit = Math.min(100, Math.max(1, Number(query.limit || 40)));
+    const skip = (page - 1) * limit;
+
+    const [total, customers] = await Promise.all([
+      this.prisma.customer.count({ where }),
+      this.prisma.customer.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: { updatedAt: 'desc' },
+        select: {
+          id: true,
+          customerCode: true,
+          fullName: true,
+          phoneNumber: true,
+          alternatePhone: true,
+          city: true,
+          state: true,
+          pincode: true,
+          createdAt: true,
+          orders: {
+            orderBy: { createdAt: 'desc' },
+            select: {
+              id: true,
+              orderNumber: true,
+              status: true,
+              totalAmount: true,
+              paymentMode: true,
+              createdAt: true,
+              createdBy: {
+                select: {
+                  id: true,
+                  employeeCode: true,
+                  firstName: true,
+                  lastName: true,
+                  role: true,
+                },
+              },
+              shipment: {
+                select: { status: true, trackingAwb: true },
+              },
+            },
+          },
+          followUps: {
+            orderBy: { updatedAt: 'desc' },
+            select: {
+              id: true,
+              status: true,
+              campaignObjective: true,
+              scheduledTime: true,
+              completedAt: true,
+              updatedAt: true,
+              assignedTo: {
+                select: {
+                  id: true,
+                  employeeCode: true,
+                  firstName: true,
+                  lastName: true,
+                  role: true,
+                },
+              },
+              logs: {
+                orderBy: { createdAt: 'desc' },
+                take: 3,
+                select: {
+                  id: true,
+                  disposition: true,
+                  healthRating: true,
+                  refillRequested: true,
+                  consultationNotes: true,
+                  createdAt: true,
+                  caller: {
+                    select: {
+                      id: true,
+                      employeeCode: true,
+                      firstName: true,
+                      lastName: true,
+                      role: true,
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+    ]);
+
+    const mapped = customers
+      .map((c) => {
+        const orders = c.orders || [];
+        const latestOrder = orders[0] || null;
+        const totalSpend = orders
+          .filter((o) => o.status !== 'CANCELLED')
+          .reduce((sum, o) => sum + Number(o.totalAmount || 0), 0);
+
+        const allLogs = (c.followUps || [])
+          .flatMap((fu) =>
+            (fu.logs || []).map((log) => ({
+              ...log,
+              followUpId: fu.id,
+              followUpStatus: fu.status,
+              campaignObjective: fu.campaignObjective,
+            })),
+          )
+          .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+        const latestLog = allLogs[0] || null;
+        const latestFollowUp = (c.followUps || [])[0] || null;
+        const refillWanted = allLogs.some((l) => l.refillRequested);
+
+        return {
+          id: c.id,
+          customerCode: c.customerCode,
+          fullName: c.fullName,
+          phoneNumber: c.phoneNumber,
+          alternatePhone: c.alternatePhone,
+          city: c.city,
+          state: c.state,
+          pincode: c.pincode,
+          createdAt: c.createdAt,
+          totalOrders: orders.length,
+          totalSpend,
+          totalFollowUps: (c.followUps || []).length,
+          totalCareCalls: allLogs.length,
+          refillWanted,
+          lastOrder: latestOrder
+            ? {
+                id: latestOrder.id,
+                orderNumber: latestOrder.orderNumber,
+                status: latestOrder.status,
+                totalAmount: Number(latestOrder.totalAmount || 0),
+                paymentMode: latestOrder.paymentMode,
+                createdAt: latestOrder.createdAt,
+                shipmentStatus: latestOrder.shipment?.status || null,
+                createdBy: latestOrder.createdBy
+                  ? {
+                      id: latestOrder.createdBy.id,
+                      employeeCode: latestOrder.createdBy.employeeCode,
+                      name: `${latestOrder.createdBy.firstName} ${latestOrder.createdBy.lastName}`.trim(),
+                      role: latestOrder.createdBy.role,
+                    }
+                  : null,
+              }
+            : null,
+          lastFollowUp: latestLog
+            ? {
+                followUpId: latestLog.followUpId,
+                status: latestLog.followUpStatus,
+                campaignObjective: latestLog.campaignObjective,
+                disposition: latestLog.disposition,
+                healthRating: latestLog.healthRating,
+                refillRequested: latestLog.refillRequested,
+                notes: latestLog.consultationNotes,
+                timestamp: latestLog.createdAt,
+                by: latestLog.caller
+                  ? {
+                      id: latestLog.caller.id,
+                      employeeCode: latestLog.caller.employeeCode,
+                      name: `${latestLog.caller.firstName} ${latestLog.caller.lastName}`.trim(),
+                      role: latestLog.caller.role,
+                    }
+                  : null,
+              }
+            : latestFollowUp
+            ? {
+                followUpId: latestFollowUp.id,
+                status: latestFollowUp.status,
+                campaignObjective: latestFollowUp.campaignObjective,
+                disposition: null,
+                healthRating: null,
+                refillRequested: false,
+                notes: null,
+                timestamp: latestFollowUp.completedAt || latestFollowUp.updatedAt,
+                by: latestFollowUp.assignedTo
+                  ? {
+                      id: latestFollowUp.assignedTo.id,
+                      employeeCode: latestFollowUp.assignedTo.employeeCode,
+                      name: `${latestFollowUp.assignedTo.firstName} ${latestFollowUp.assignedTo.lastName}`.trim(),
+                      role: latestFollowUp.assignedTo.role,
+                    }
+                  : null,
+              }
+            : null,
+        };
+      })
+      .filter((item) => (query.filter === 'REPEAT' ? item.totalOrders >= 2 : true));
+
+    return {
+      data: mapped,
+      meta: {
+        page,
+        limit,
+        total: query.filter === 'REPEAT' ? mapped.length : total,
+        totalPages: Math.ceil((query.filter === 'REPEAT' ? mapped.length : total) / limit),
+      },
+    };
+  }
+
+  /**
+   * Panel 06 History Section: Complete 360-degree past history dossier for any selected client
+   */
+  async getClientFullHistory(customerId: string) {
+    const customer = await this.prisma.customer.findUnique({
+      where: { id: customerId },
+      select: {
+        id: true,
+        customerCode: true,
+        fullName: true,
+        phoneNumber: true,
+        alternatePhone: true,
+        email: true,
+        address: true,
+        city: true,
+        state: true,
+        pincode: true,
+        createdAt: true,
+        convertedFrom: {
+          // STRICT INVARIANT: ZERO lead source / campaign / ad / costPerLead fields exposed
+          select: {
+            id: true,
+            leadCode: true,
+            productInterest: true,
+            customerRequirements: true,
+            notes: true,
+            convertedAt: true,
+            createdAt: true,
+            assignedTo: {
+              select: {
+                id: true,
+                employeeCode: true,
+                firstName: true,
+                lastName: true,
+                role: true,
+              },
+            },
+            callLogs: {
+              orderBy: { calledAt: 'desc' },
+              select: {
+                id: true,
+                callOutcome: true,
+                durationSeconds: true,
+                notes: true,
+                calledAt: true,
+                caller: {
+                  select: {
+                    id: true,
+                    employeeCode: true,
+                    firstName: true,
+                    lastName: true,
+                    role: true,
+                  },
+                },
+              },
+            },
+            approvalRequests: {
+              orderBy: { createdAt: 'desc' },
+              select: {
+                id: true,
+                decision: true,
+                decisionReason: true,
+                officerNotes: true,
+                cancellationReason: true,
+                cancellationNotes: true,
+                decidedAt: true,
+                createdAt: true,
+                officer: {
+                  select: {
+                    id: true,
+                    employeeCode: true,
+                    firstName: true,
+                    lastName: true,
+                    role: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+        orders: {
+          orderBy: { createdAt: 'desc' },
+          include: {
+            createdBy: {
+              select: {
+                id: true,
+                employeeCode: true,
+                firstName: true,
+                lastName: true,
+                role: true,
+              },
+            },
+            items: {
+              include: {
+                product: {
+                  select: {
+                    id: true,
+                    sku: true,
+                    name: true,
+                    targetDisease: true,
+                    dosageInstructions: true,
+                  },
+                },
+              },
+            },
+            invoice: {
+              select: {
+                id: true,
+                invoiceNumber: true,
+                grandTotal: true,
+                issuedAt: true,
+              },
+            },
+            shipment: {
+              select: {
+                id: true,
+                trackingAwb: true,
+                trackingUrl: true,
+                courierPartner: true,
+                status: true,
+                dispatchedAt: true,
+                deliveredAt: true,
+              },
+            },
+          },
+        },
+        followUps: {
+          orderBy: { updatedAt: 'desc' },
+          include: {
+            assignedTo: {
+              select: {
+                id: true,
+                employeeCode: true,
+                firstName: true,
+                lastName: true,
+                role: true,
+              },
+            },
+            assignedBy: {
+              select: {
+                id: true,
+                employeeCode: true,
+                firstName: true,
+                lastName: true,
+                role: true,
+              },
+            },
+            logs: {
+              orderBy: { createdAt: 'desc' },
+              include: {
+                caller: {
+                  select: {
+                    id: true,
+                    employeeCode: true,
+                    firstName: true,
+                    lastName: true,
+                    role: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!customer) {
+      throw new NotFoundException(`Client with ID ${customerId} not found`);
+    }
+
+    const formatUser = (u: any) =>
+      u
+        ? {
+            id: u.id,
+            employeeCode: u.employeeCode,
+            name: `${u.firstName} ${u.lastName}`.trim(),
+            role: u.role,
+          }
+        : null;
+
+    const orders = (customer.orders || []).map((o) => ({
+      id: o.id,
+      orderNumber: o.orderNumber,
+      status: o.status,
+      subtotal: Number(o.subtotal || 0),
+      discountAmount: Number(o.discountAmount || 0),
+      taxAmount: Number(o.taxAmount || 0),
+      totalAmount: Number(o.totalAmount || 0),
+      paymentMode: o.paymentMode,
+      paymentStatus: o.paymentStatus,
+      notes: o.notes,
+      createdAt: o.createdAt,
+      createdBy: formatUser(o.createdBy),
+      invoice: o.invoice
+        ? {
+            id: o.invoice.id,
+            invoiceNumber: o.invoice.invoiceNumber,
+            grandTotal: Number(o.invoice.grandTotal || 0),
+            issuedAt: o.invoice.issuedAt,
+          }
+        : null,
+      shipment: o.shipment || null,
+      items: (o.items || []).map((it) => ({
+        id: it.id,
+        quantity: it.quantity,
+        unitPrice: Number(it.unitPrice || 0),
+        totalPrice: Number(it.totalPrice || 0),
+        product: it.product,
+      })),
+    }));
+
+    const followUps = (customer.followUps || []).map((fu) => ({
+      id: fu.id,
+      status: fu.status,
+      campaignObjective: fu.campaignObjective,
+      adminDirectives: fu.adminDirectives,
+      scheduledTime: fu.scheduledTime,
+      completedAt: fu.completedAt,
+      createdAt: fu.createdAt,
+      updatedAt: fu.updatedAt,
+      assignedTo: formatUser(fu.assignedTo),
+      assignedBy: formatUser(fu.assignedBy),
+      logs: (fu.logs || []).map((l) => ({
+        id: l.id,
+        disposition: l.disposition,
+        healthRating: l.healthRating,
+        consultationNotes: l.consultationNotes,
+        patientFeedback: l.patientFeedback,
+        refillRequested: l.refillRequested,
+        callDurationSeconds: l.callDurationSeconds,
+        nextFollowUpDate: l.nextFollowUpDate,
+        createdAt: l.createdAt,
+        caller: formatUser(l.caller),
+      })),
+    }));
+
+    const allCareLogs = followUps
+      .flatMap((fu) =>
+        fu.logs.map((l) => ({
+          ...l,
+          followUpId: fu.id,
+          campaignObjective: fu.campaignObjective,
+          followUpStatus: fu.status,
+        })),
+      )
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    const preSaleCallLogs = (customer.convertedFrom?.callLogs || []).map((cl) => ({
+      id: cl.id,
+      callOutcome: cl.callOutcome,
+      durationSeconds: cl.durationSeconds,
+      notes: cl.notes,
+      calledAt: cl.calledAt,
+      caller: formatUser(cl.caller),
+    }));
+
+    const clinicalApprovals = (customer.convertedFrom?.approvalRequests || []).map((ar) => ({
+      id: ar.id,
+      decision: ar.decision,
+      decisionReason: ar.decisionReason,
+      officerNotes: ar.officerNotes,
+      cancellationReason: ar.cancellationReason,
+      cancellationNotes: ar.cancellationNotes,
+      decidedAt: ar.decidedAt || ar.createdAt,
+      officer: formatUser(ar.officer),
+    }));
+
+    // Build unified newest-first 360° timeline
+    const timeline: Array<{
+      id: string;
+      type:
+        | 'ORDER_CREATED'
+        | 'CARE_CALL'
+        | 'FOLLOWUP_ASSIGNED'
+        | 'CLINICAL_APPROVAL'
+        | 'PRESALE_CALL';
+      timestamp: Date;
+      title: string;
+      subtitle: string;
+      notes: string | null;
+      badge: string;
+      actor: { id: string; employeeCode: string; name: string; role: string } | null;
+      meta?: Record<string, any>;
+    }> = [];
+
+    for (const o of orders) {
+      const itemSummary = o.items
+        .map((i) => `${i.product?.name || 'Item'} ×${i.quantity}`)
+        .join(', ');
+      timeline.push({
+        id: `order-${o.id}`,
+        type: 'ORDER_CREATED',
+        timestamp: new Date(o.createdAt),
+        title: `Order ${o.orderNumber} Created (₹${o.totalAmount.toLocaleString('en-IN')})`,
+        subtitle: itemSummary || `${o.paymentMode} • ${o.status}`,
+        notes: o.notes || null,
+        badge: o.status,
+        actor: o.createdBy,
+        meta: {
+          orderNumber: o.orderNumber,
+          totalAmount: o.totalAmount,
+          paymentMode: o.paymentMode,
+          shipmentStatus: o.shipment?.status || null,
+          trackingAwb: o.shipment?.trackingAwb || null,
+        },
+      });
+    }
+
+    for (const l of allCareLogs) {
+      timeline.push({
+        id: `care-call-${l.id}`,
+        type: 'CARE_CALL',
+        timestamp: new Date(l.createdAt),
+        title: `Post-Sales Care Follow-Up: ${String(l.disposition || '').replace(/_/g, ' ')}`,
+        subtitle: `${l.campaignObjective}${l.healthRating ? ` • Relief: ${String(l.healthRating).replace(/_/g, ' ')}` : ''}${l.refillRequested ? ' • Refill Wanted' : ''}`,
+        notes: l.consultationNotes || l.patientFeedback || null,
+        badge: l.refillRequested ? 'REFILL WANTED' : 'CARE CALL',
+        actor: l.caller,
+        meta: {
+          durationSeconds: l.callDurationSeconds,
+          healthRating: l.healthRating,
+          refillRequested: l.refillRequested,
+          nextFollowUpDate: l.nextFollowUpDate,
+        },
+      });
+    }
+
+    for (const fu of followUps) {
+      timeline.push({
+        id: `fu-assign-${fu.id}`,
+        type: 'FOLLOWUP_ASSIGNED',
+        timestamp: new Date(fu.createdAt),
+        title: `Follow-Up Assigned to ${fu.assignedTo?.name || 'Executive'}`,
+        subtitle: fu.campaignObjective,
+        notes: fu.adminDirectives || null,
+        badge: fu.status,
+        actor: fu.assignedBy,
+        meta: {
+          assignedTo: fu.assignedTo,
+          scheduledTime: fu.scheduledTime,
+          completedAt: fu.completedAt,
+        },
+      });
+    }
+
+    for (const ar of clinicalApprovals) {
+      timeline.push({
+        id: `approval-${ar.id}`,
+        type: 'CLINICAL_APPROVAL',
+        timestamp: new Date(ar.decidedAt),
+        title: `Clinical Review: ${ar.decision || 'PENDING'}`,
+        subtitle: ar.decisionReason || ar.cancellationReason || 'Doctor medical verification',
+        notes: ar.officerNotes || ar.cancellationNotes || null,
+        badge: ar.decision || 'PENDING',
+        actor: ar.officer,
+      });
+    }
+
+    for (const cl of preSaleCallLogs) {
+      timeline.push({
+        id: `presale-call-${cl.id}`,
+        type: 'PRESALE_CALL',
+        timestamp: new Date(cl.calledAt),
+        title: `Pre-Sales Consultation Call (${String(cl.callOutcome || '').replace(/_/g, ' ')})`,
+        subtitle: `Duration: ${Math.floor((cl.durationSeconds || 0) / 60)}m ${(cl.durationSeconds || 0) % 60}s`,
+        notes: cl.notes || null,
+        badge: 'PRE-SALE CALL',
+        actor: cl.caller,
+      });
+    }
+
+    timeline.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
+
+    const totalSpend = orders
+      .filter((o) => o.status !== 'CANCELLED')
+      .reduce((sum, o) => sum + o.totalAmount, 0);
+
+    const lastOrder = orders[0] || null;
+    const lastCareLog = allCareLogs[0] || null;
+    const latestFollowUp = followUps[0] || null;
+
+    return {
+      customer: {
+        id: customer.id,
+        customerCode: customer.customerCode,
+        fullName: customer.fullName,
+        phoneNumber: customer.phoneNumber,
+        alternatePhone: customer.alternatePhone,
+        email: customer.email,
+        address: customer.address,
+        city: customer.city,
+        state: customer.state,
+        pincode: customer.pincode,
+        createdAt: customer.createdAt,
+      },
+      summary: {
+        totalOrders: orders.length,
+        totalSpend,
+        totalFollowUps: followUps.length,
+        totalCareCalls: allCareLogs.length,
+        totalPreSaleCalls: preSaleCallLogs.length,
+        originalConsultant: formatUser(customer.convertedFrom?.assignedTo),
+        currentCareOwner: latestFollowUp?.assignedTo || null,
+        lastOrder: lastOrder
+          ? {
+              id: lastOrder.id,
+              orderNumber: lastOrder.orderNumber,
+              status: lastOrder.status,
+              totalAmount: lastOrder.totalAmount,
+              paymentMode: lastOrder.paymentMode,
+              createdAt: lastOrder.createdAt,
+              createdBy: lastOrder.createdBy,
+              shipmentStatus: lastOrder.shipment?.status || null,
+            }
+          : null,
+        lastFollowUp: lastCareLog
+          ? {
+              timestamp: lastCareLog.createdAt,
+              disposition: lastCareLog.disposition,
+              healthRating: lastCareLog.healthRating,
+              refillRequested: lastCareLog.refillRequested,
+              notes: lastCareLog.consultationNotes,
+              by: lastCareLog.caller,
+            }
+          : latestFollowUp
+          ? {
+              timestamp: latestFollowUp.completedAt || latestFollowUp.updatedAt,
+              disposition: latestFollowUp.status,
+              healthRating: null,
+              refillRequested: false,
+              notes: latestFollowUp.campaignObjective,
+              by: latestFollowUp.assignedTo,
+            }
+          : null,
+      },
+      leadProfile: customer.convertedFrom
+        ? {
+            leadCode: customer.convertedFrom.leadCode,
+            productInterest: customer.convertedFrom.productInterest,
+            customerRequirements: customer.convertedFrom.customerRequirements,
+            notes: customer.convertedFrom.notes,
+            convertedAt: customer.convertedFrom.convertedAt,
+            createdAt: customer.convertedFrom.createdAt,
+            assignedTo: formatUser(customer.convertedFrom.assignedTo),
+          }
+        : null,
+      orders,
+      followUps,
+      careCallLogs: allCareLogs,
+      preSaleCallLogs,
+      clinicalApprovals,
+      timeline,
     };
   }
 }

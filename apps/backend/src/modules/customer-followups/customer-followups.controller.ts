@@ -65,6 +65,32 @@ export class CustomerFollowupsController {
     return this.service.getAllFollowUps(query);
   }
 
+  @Get('history/clients')
+  @Roles(RoleType.FOLLOWUP_EXECUTIVE, RoleType.SALESPERSON, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'Searchable directory of all clients with last order creator & last follow-up executive' })
+  @ApiResponse({ status: 200, description: 'Client history directory returned' })
+  async getClientHistoryDirectory(
+    @Query('search') search?: string,
+    @Query('filter') filter?: 'ALL' | 'HAS_FOLLOWUP' | 'REPEAT' | 'REFILL_WANTED',
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.service.getClientHistoryDirectory({
+      search,
+      filter,
+      page: page ? Number(page) : 1,
+      limit: limit ? Number(limit) : 40,
+    });
+  }
+
+  @Get('history/clients/:customerId')
+  @Roles(RoleType.FOLLOWUP_EXECUTIVE, RoleType.SALESPERSON, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'Complete 360-degree past history dossier for any client (orders, creators, follow-ups, calls, clinical notes)' })
+  @ApiResponse({ status: 200, description: 'Client 360 history returned' })
+  async getClientFullHistory(@Param('customerId') customerId: string) {
+    return this.service.getClientFullHistory(customerId);
+  }
+
   @Get(':id')
   @Roles(RoleType.FOLLOWUP_EXECUTIVE, RoleType.SALESPERSON, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
   @ApiOperation({ summary: 'Retrieve detailed client dossier, past orders, and consultation logs' })
