@@ -14,6 +14,7 @@ import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { EmployeeQueryDto } from './dto/employee-query.dto';
 import { ToggleStatusDto } from './dto/toggle-status.dto';
 import { hashPassword } from '../../common/utils/password.util';
+import { sanitizeExtraPermissions } from '../../common/constants/permissions.registry';
 
 const ROLE_CODE_PREFIX_MAP: Record<RoleType, string> = {
   [RoleType.SUPER_ADMIN]: 'MEL-ADM-',
@@ -98,6 +99,7 @@ export class UsersService {
           lastName: dto.lastName.trim(),
           phoneNumber: dto.phoneNumber.trim(),
           role: dto.role,
+          extraPermissions: sanitizeExtraPermissions(dto.extraPermissions),
           isActive: true,
           isAcceptingLeads: dto.isAcceptingLeads ?? true,
         },
@@ -109,6 +111,7 @@ export class UsersService {
           lastName: true,
           phoneNumber: true,
           role: true,
+          extraPermissions: true,
           isActive: true,
           isAcceptingLeads: true,
           createdAt: true,
@@ -190,6 +193,7 @@ export class UsersService {
           lastName: true,
           phoneNumber: true,
           role: true,
+          extraPermissions: true,
           isActive: true,
           isAcceptingLeads: true,
           lastLoginAt: true,
@@ -288,6 +292,9 @@ export class UsersService {
           email: dto.email?.trim().toLowerCase(),
           phoneNumber: dto.phoneNumber?.trim(),
           role: dto.role,
+          ...(dto.extraPermissions !== undefined
+            ? { extraPermissions: sanitizeExtraPermissions(dto.extraPermissions) }
+            : {}),
           isAcceptingLeads: dto.isAcceptingLeads,
         },
         select: {
@@ -298,6 +305,7 @@ export class UsersService {
           lastName: true,
           phoneNumber: true,
           role: true,
+          extraPermissions: true,
           isActive: true,
           isAcceptingLeads: true,
           updatedAt: true,

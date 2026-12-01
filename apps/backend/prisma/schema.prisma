@@ -30,6 +30,7 @@ model User {
   lastName           String           @db.VarChar(100)
   phoneNumber        String           @db.VarChar(20)
   role               RoleType
+  extraPermissions   String[]         @default([])
   isActive           Boolean          @default(true)
   isAcceptingLeads   Boolean          @default(true)
   lastLoginAt        DateTime?        @db.Timestamptz

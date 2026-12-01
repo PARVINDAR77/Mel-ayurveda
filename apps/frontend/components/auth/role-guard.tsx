@@ -1,8 +1,9 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRouter, usePathname } from 'next/navigation';
 import { useAuth, RoleType, getPanelRoute } from '../../context/auth-context';
+import { hasExtraRouteAccess } from '../../lib/permissions';
 import { ShieldAlert } from 'lucide-react';
 
 interface RoleGuardProps {
@@ -13,6 +14,7 @@ interface RoleGuardProps {
 export function RoleGuard({ allowedRoles, children }: RoleGuardProps) {
   const { user, isAuthenticated, isLoading } = useAuth();
   const router = useRouter();
+  const pathname = usePathname();
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
@@ -45,7 +47,9 @@ export function RoleGuard({ allowedRoles, children }: RoleGuardProps) {
     return null;
   }
 
-  const hasAccess = allowedRoles.includes(user.role);
+  const hasAccess =
+    allowedRoles.includes(user.role) ||
+    hasExtraRouteAccess(user.extraPermissions, pathname);
 
   if (!hasAccess) {
     return (

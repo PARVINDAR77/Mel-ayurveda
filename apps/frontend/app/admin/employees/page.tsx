@@ -28,6 +28,13 @@ import {
 import { EmployeeActivityDrawer } from './employee-activity-drawer';
 import { ExportButton } from '../../../components/ui/export-button';
 import { ExcelColumnDef } from '../../../lib/export-excel';
+import {
+  STAFF_PERMISSIONS,
+  PERMISSION_CATEGORIES,
+  ROLE_DEFAULT_PERMISSIONS,
+  StaffPermissionKey,
+} from '../../../lib/permissions';
+import type { RoleType } from '../../../context/auth-context';
 
 export default function EmployeesAdminPage() {
   const [employees, setEmployees] = useState<any[]>([]);
@@ -46,7 +53,13 @@ export default function EmployeesAdminPage() {
     phoneNumber: '',
     role: 'SALESPERSON',
     password: '',
+    extraPermissions: [] as StaffPermissionKey[],
   });
+
+  // Manage Custom Rights Modal (for existing staff)
+  const [rightsEmployee, setRightsEmployee] = useState<any | null>(null);
+  const [editExtraPermissions, setEditExtraPermissions] = useState<StaffPermissionKey[]>([]);
+  const [isSavingRights, setIsSavingRights] = useState(false);
 
   // Reset Password Modal
   const [resetEmployee, setResetEmployee] = useState<any | null>(null);
@@ -109,12 +122,18 @@ export default function EmployeesAdminPage() {
         email: formData.email.trim().toLowerCase(),
         phoneNumber: cleanPhone,
         role: formData.role,
+        extraPermissions: formData.role === 'SUPER_ADMIN' ? [] : formData.extraPermissions,
         initialPassword: formData.password || undefined,
         password: formData.password || undefined,
       };
 
       const res = await apiClient.post('/employees', payload);
-      setSuccessMsg(`Employee ${res.data.firstName} ${res.data.lastName} created with ID: ${res.data.employeeCode}`);
+      const extraCount = payload.extraPermissions.length;
+      setSuccessMsg(
+        `Employee ${res.data.firstName} ${res.data.lastName} created with ID: ${res.data.employeeCode}${
+          extraCount > 0 ? ` (+${extraCount} extra custom right${extraCount > 1 ? 's' : ''})` : ''
+        }`,
+      );
       setIsAddModalOpen(false);
       setFormData({
         firstName: '',
@@ -123,6 +142,7 @@ export default function EmployeesAdminPage() {
         phoneNumber: '',
         role: 'SALESPERSON',
         password: '',
+        extraPermissions: [],
       });
       fetchEmployees();
     } catch (err: any) {
@@ -130,6 +150,48 @@ export default function EmployeesAdminPage() {
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleOpenRightsModal = (employee: any) => {
+    setRightsEmployee(employee);
+    setEditExtraPermissions(
+      Array.isArray(employee.extraPermissions)
+        ? (employee.extraPermissions as StaffPermissionKey[])
+        : [],
+    );
+  };
+
+  const handleSaveRights = async () => {
+    if (!rightsEmployee) return;
+    try {
+      setIsSavingRights(true);
+      setError(null);
+      await apiClient.patch(`/employees/${rightsEmployee.id}`, {
+        extraPermissions: editExtraPermissions,
+      });
+      setEmployees((prev) =>
+        prev.map((emp) =>
+          emp.id === rightsEmployee.id
+            ? { ...emp, extraPermissions: editExtraPermissions }
+            : emp,
+        ),
+      );
+      setSuccessMsg(
+        `Updated custom rights for ${rightsEmployee.firstName} ${rightsEmployee.lastName} (${rightsEmployee.employeeCode}) — ${editExtraPermissions.length} extra right(s) active.`,
+      );
+      setRightsEmployee(null);
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsSavingRights(false);
+    }
+  };
+
+  const togglePermissionKey = (
+    current: StaffPermissionKey[],
+    key: StaffPermissionKey,
+  ): StaffPermissionKey[] => {
+    return current.includes(key) ? current.filter((k) => k !== key) : [...current, key];
   };
 
   const handleToggleStatus = async (employee: any) => {
@@ -256,7 +318,25 @@ export default function EmployeesAdminPage() {
     {
       key: 'role',
       header: 'Assigned Panel & Role',
-      render: (item) => <Badge variant="role">{item.role}</Badge>,
+      render: (item) => {
+        const extraCount = Array.isArray(item.extraPermissions) ? item.extraPermissions.length : 0;
+        return (
+          <div className="space-y-1">
+            <Badge variant="role">{item.role}</Badge>
+            {extraCount > 0 && item.role !== 'SUPER_ADMIN' && (
+              <button
+                type="button"
+                onClick={() => handleOpenRightsModal(item)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold transition cursor-pointer"
+                title="View or edit additional custom rights"
+              >
+                <ShieldCheck className="h-3 w-3 text-amber-700" />
+                +{extraCount} Extra {extraCount === 1 ? 'Right' : 'Rights'}
+              </button>
+            )}
+          </div>
+        );
+      },
     },
     {
       key: 'phoneNumber',
@@ -326,6 +406,16 @@ export default function EmployeesAdminPage() {
               <Activity className="h-3.5 w-3.5 text-emerald-700" />
               <span className="hidden sm:inline">Inspect</span>
             </button>
+            {item.role !== 'SUPER_ADMIN' && (
+              <button
+                onClick={() => handleOpenRightsModal(item)}
+                className="flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50/70 px-2 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition shadow-2xs cursor-pointer"
+                title="Add or Manage Additional Custom Rights"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-amber-700" />
+                <span className="hidden sm:inline">Rights</span>
+              </button>
+            )}
             <button
               onClick={() => setResetEmployee(item)}
               className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition shadow-2xs"
@@ -537,10 +627,11 @@ export default function EmployeesAdminPage() {
         isOpen={isAddModalOpen}
         onClose={() => setIsAddModalOpen(false)}
         title="Provision New Corporate Staff Member"
-        description="Creates an authorized user account with role-based access control and auto-generated sequential ID."
+        description="Creates an authorized user account with primary role rights plus optional custom module rights."
+        maxWidth="2xl"
       >
-        <form onSubmit={handleCreateEmployee} className="space-y-3.5">
-          <div className="grid grid-cols-2 gap-3">
+        <form onSubmit={handleCreateEmployee} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input
               label="First Name"
               value={formData.firstName}
@@ -557,32 +648,43 @@ export default function EmployeesAdminPage() {
             />
           </div>
 
-          <Input
-            label="Corporate Email Address"
-            type="email"
-            value={formData.email}
-            onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-            placeholder="name@melayurveda.com"
-            leftIcon={<Mail className="h-4 w-4" />}
-            required
-          />
-
-          <Input
-            label="Mobile Number (10-Digit Indian Mobile)"
-            value={formData.phoneNumber}
-            onChange={(e) => setFormData({ ...formData, phoneNumber: e.target.value })}
-            placeholder="e.g. 9825123456"
-            leftIcon={<Phone className="h-4 w-4" />}
-            required
-          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              label="Corporate Email Address"
+              type="email"
+              value={formData.email}
+              onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+              placeholder="name@melayurveda.com"
+              leftIcon={<Mail className="h-4 w-4" />}
+              required
+            />
+            <Input
+              label="Mobile Number (10-Digit Indian Mobile)"
+              value={formData.phoneNumber}
+              onChange={(e) => setFormData({ ...formData, phoneNumber: e.target.value })}
+              placeholder="e.g. 9825123456"
+              leftIcon={<Phone className="h-4 w-4" />}
+              required
+            />
+          </div>
 
           <div className="space-y-1">
             <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700">
-              Assigned Organizational Role
+              Assigned Organizational Role (Primary Main Rights)
             </label>
             <select
               value={formData.role}
-              onChange={(e) => setFormData({ ...formData, role: e.target.value })}
+              onChange={(e) => {
+                const nextRole = e.target.value as RoleType;
+                const nextDefaults = ROLE_DEFAULT_PERMISSIONS[nextRole] || [];
+                setFormData({
+                  ...formData,
+                  role: nextRole,
+                  extraPermissions: formData.extraPermissions.filter(
+                    (k) => !nextDefaults.includes(k),
+                  ),
+                });
+              }}
               className="block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
             >
               <option value="SALESPERSON">Panel 02: Salesperson (Ayurvedic Tele-Sales • 0% Source Leak)</option>
@@ -593,6 +695,124 @@ export default function EmployeesAdminPage() {
               <option value="SUPER_ADMIN">Panel 01: Super Admin (Executive Organization Control)</option>
             </select>
           </div>
+
+          {/* Custom Additive Rights Picker */}
+          {formData.role !== 'SUPER_ADMIN' ? (
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                    <ShieldCheck className="h-4 w-4 text-emerald-700" />
+                    Additional Custom Rights (Optional)
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Main role rights are included automatically. Select any extra modules this staff member should access.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {formData.extraPermissions.length > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black">
+                      +{formData.extraPermissions.length} Extra Selected
+                    </span>
+                  )}
+                  {formData.extraPermissions.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setFormData({ ...formData, extraPermissions: [] })}
+                      className="text-[11px] font-bold text-slate-500 hover:text-rose-600 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Included Default Rights Chips */}
+              <div className="flex flex-wrap items-center gap-1.5 pb-2 border-b border-slate-200/80">
+                <span className="text-[10px] font-bold uppercase text-slate-500 mr-1">
+                  Included Main Rights:
+                </span>
+                {(ROLE_DEFAULT_PERMISSIONS[formData.role as RoleType] || []).map((defKey) => {
+                  const meta = STAFF_PERMISSIONS.find((p) => p.key === defKey);
+                  if (!meta) return null;
+                  return (
+                    <span
+                      key={defKey}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100/80 text-emerald-900 border border-emerald-200 text-[10px] font-bold"
+                    >
+                      ✓ {meta.label}
+                    </span>
+                  );
+                })}
+              </div>
+
+              {/* Extra Rights Checkboxes by Category */}
+              <div className="max-h-56 overflow-y-auto pr-1 space-y-3">
+                {PERMISSION_CATEGORIES.map((category) => {
+                  const defaultKeys = ROLE_DEFAULT_PERMISSIONS[formData.role as RoleType] || [];
+                  const extraOptions = STAFF_PERMISSIONS.filter(
+                    (p) => p.category === category && !defaultKeys.includes(p.key),
+                  );
+                  if (extraOptions.length === 0) return null;
+
+                  return (
+                    <div key={category} className="space-y-1.5">
+                      <div className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                        {category}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {extraOptions.map((perm) => {
+                          const checked = formData.extraPermissions.includes(perm.key);
+                          return (
+                            <label
+                              key={perm.key}
+                              className={`flex items-start gap-2 rounded-lg border p-2 cursor-pointer transition ${
+                                checked
+                                  ? 'bg-emerald-50 border-emerald-400 shadow-2xs'
+                                  : 'bg-white border-slate-200 hover:border-slate-300'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setFormData({
+                                    ...formData,
+                                    extraPermissions: togglePermissionKey(
+                                      formData.extraPermissions,
+                                      perm.key,
+                                    ),
+                                  })
+                                }
+                                className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                              />
+                              <div className="min-w-0">
+                                <div className="text-[11px] font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                                  <span>{perm.label}</span>
+                                  {perm.sensitive && (
+                                    <span className="text-[9px] font-black uppercase px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                                      Sensitive
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] text-slate-500 leading-tight mt-0.5">
+                                  {perm.description}
+                                </div>
+                              </div>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-900 font-medium">
+              Super Admin accounts automatically receive full unrestricted access across all ERP modules.
+            </div>
+          )}
 
           <Input
             label="Initial Account Password"
@@ -624,6 +844,139 @@ export default function EmployeesAdminPage() {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Manage Custom Staff Rights Modal */}
+      <Modal
+        isOpen={!!rightsEmployee}
+        onClose={() => setRightsEmployee(null)}
+        title={`Manage Custom Rights — ${rightsEmployee?.firstName || ''} ${rightsEmployee?.lastName || ''} (${rightsEmployee?.employeeCode || ''})`}
+        description="Add or revoke additional module rights on top of this employee's primary organizational role. Changes take effect immediately."
+        maxWidth="2xl"
+      >
+        {rightsEmployee && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-slate-500">Primary Role:</span>
+                <Badge variant="role">{rightsEmployee.role}</Badge>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-black text-[11px]">
+                  +{editExtraPermissions.length} Extra Rights Active
+                </span>
+                {editExtraPermissions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setEditExtraPermissions([])}
+                    className="text-[11px] font-bold text-slate-500 hover:text-rose-600 cursor-pointer"
+                  >
+                    Clear All
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Included Default Rights */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] font-bold uppercase text-slate-500 mr-1">
+                Default Main Rights:
+              </span>
+              {(ROLE_DEFAULT_PERMISSIONS[rightsEmployee.role as RoleType] || []).map((defKey) => {
+                const meta = STAFF_PERMISSIONS.find((p) => p.key === defKey);
+                if (!meta) return null;
+                return (
+                  <span
+                    key={defKey}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100/80 text-emerald-900 border border-emerald-200 text-[10px] font-bold"
+                  >
+                    ✓ {meta.label}
+                  </span>
+                );
+              })}
+            </div>
+
+            {/* Extra Rights Grid */}
+            <div className="max-h-72 overflow-y-auto pr-1 space-y-3 border-t border-slate-100 pt-3">
+              {PERMISSION_CATEGORIES.map((category) => {
+                const defaultKeys = ROLE_DEFAULT_PERMISSIONS[rightsEmployee.role as RoleType] || [];
+                const extraOptions = STAFF_PERMISSIONS.filter(
+                  (p) => p.category === category && !defaultKeys.includes(p.key),
+                );
+                if (extraOptions.length === 0) return null;
+
+                return (
+                  <div key={category} className="space-y-1.5">
+                    <div className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                      {category}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {extraOptions.map((perm) => {
+                        const checked = editExtraPermissions.includes(perm.key);
+                        return (
+                          <label
+                            key={perm.key}
+                            className={`flex items-start gap-2 rounded-lg border p-2.5 cursor-pointer transition ${
+                              checked
+                                ? 'bg-emerald-50 border-emerald-400 shadow-2xs'
+                                : 'bg-white border-slate-200 hover:border-slate-300'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setEditExtraPermissions((prev) =>
+                                  togglePermissionKey(prev, perm.key),
+                                )
+                              }
+                              className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-[11px] font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                                <span>{perm.label}</span>
+                                {perm.sensitive && (
+                                  <span className="text-[9px] font-black uppercase px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                                    Sensitive
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-slate-500 leading-tight mt-0.5">
+                                {perm.description}
+                              </div>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setRightsEmployee(null)}
+                disabled={isSavingRights}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={handleSaveRights}
+                isLoading={isSavingRights}
+                className="bg-emerald-800 hover:bg-emerald-900 text-white font-semibold"
+              >
+                Save Custom Rights
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
 
       {/* Reset Password Modal */}

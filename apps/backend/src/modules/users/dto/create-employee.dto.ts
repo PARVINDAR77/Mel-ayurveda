@@ -8,6 +8,7 @@ import {
   MinLength,
   MaxLength,
   IsBoolean,
+  IsArray,
 } from 'class-validator';
 import { Transform } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
@@ -67,4 +68,14 @@ export class CreateEmployeeDto {
   @IsOptional()
   @IsBoolean()
   isAcceptingLeads?: boolean = true;
+
+  @ApiPropertyOptional({
+    type: [String],
+    example: ['BILLING_INVOICING', 'COURIER_DISPATCH'],
+    description: 'Additional custom module rights granted by Super Admin on top of primary role',
+  })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  extraPermissions?: string[];
 }

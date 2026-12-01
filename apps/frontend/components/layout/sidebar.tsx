@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '../../context/auth-context';
 import { useNotifications } from '../../context/notification-context';
+import { PERMISSION_BY_KEY } from '../../lib/permissions';
 import {
   LayoutDashboard,
   Users,
@@ -245,7 +246,85 @@ function SidebarContent({ onClose }: SidebarProps) {
     }
   };
 
-  const navSections = getNavSections();
+  const baseSections = getNavSections();
+
+  // Append any Additional Custom Rights granted manually by Super Admin (deduplicated)
+  const navSections: NavSection[] = (() => {
+    if (
+      !user ||
+      user.role === 'SUPER_ADMIN' ||
+      !Array.isArray(user.extraPermissions) ||
+      user.extraPermissions.length === 0
+    ) {
+      return baseSections;
+    }
+
+    const existingHrefs = new Set(
+      baseSections.flatMap((s) => s.items.map((i) => i.href.split('?')[0])),
+    );
+
+    const iconForPermission = (key: string) => {
+      switch (key) {
+        case 'SALES_LEADS':
+          return PhoneCall;
+        case 'LEAD_DISTRIBUTION':
+          return UserCheck;
+        case 'LEAD_SOURCES_ADS':
+        case 'DELHIVERY_API':
+          return Radio;
+        case 'FOLLOWUP_CARE':
+        case 'RESELLING_ALLOCATION':
+          return HeartHandshake;
+        case 'CLIENT_HISTORY':
+          return History;
+        case 'CUSTOMER_CRM':
+          return Users;
+        case 'CLINICAL_APPROVAL':
+          return CheckCircle2;
+        case 'ORDERS_MANAGEMENT':
+          return Package;
+        case 'PRODUCTS_CATALOG':
+          return Layers;
+        case 'BILLING_INVOICING':
+          return FileText;
+        case 'GST_SETTINGS':
+          return ShieldCheck;
+        case 'WAREHOUSE_INVENTORY':
+          return Boxes;
+        case 'COURIER_DISPATCH':
+          return Truck;
+        case 'OFD_RETURNS':
+          return PhoneForwarded;
+        case 'STAFF_PERFORMANCE':
+          return Award;
+        default:
+          return ShieldCheck;
+      }
+    };
+
+    const extraItems: NavItem[] = [];
+    for (const key of user.extraPermissions) {
+      const def = PERMISSION_BY_KEY[key];
+      if (!def) continue;
+      const baseHref = def.href.split('?')[0];
+      if (existingHrefs.has(baseHref)) continue;
+      existingHrefs.add(baseHref);
+      extraItems.push({
+        href: def.href,
+        label: def.label,
+        icon: iconForPermission(key),
+      });
+    }
+
+    if (extraItems.length === 0) return baseSections;
+    return [
+      ...baseSections,
+      {
+        title: 'Additional Assigned Rights',
+        items: extraItems,
+      },
+    ];
+  })();
   const initials = user ? `${user.firstName[0]}${user.lastName[0]}` : 'SA';
 
   const getRoleDisplayName = (role: string) => {

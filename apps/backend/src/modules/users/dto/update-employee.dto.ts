@@ -7,6 +7,7 @@ import {
   MinLength,
   MaxLength,
   IsBoolean,
+  IsArray,
 } from 'class-validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { RoleType } from '@prisma/client';
@@ -45,4 +46,14 @@ export class UpdateEmployeeDto {
   @IsOptional()
   @IsBoolean()
   isAcceptingLeads?: boolean;
+
+  @ApiPropertyOptional({
+    type: [String],
+    example: ['BILLING_INVOICING', 'COURIER_DISPATCH'],
+    description: 'Additional custom module rights granted by Super Admin on top of primary role',
+  })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  extraPermissions?: string[];
 }

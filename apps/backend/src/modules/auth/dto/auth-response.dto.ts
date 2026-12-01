@@ -23,6 +23,9 @@ export class UserSummaryDto {
   @ApiProperty({ enum: RoleType, example: RoleType.SUPER_ADMIN })
   role!: RoleType;
 
+  @ApiProperty({ type: [String], example: ['BILLING_INVOICING', 'COURIER_DISPATCH'], required: false })
+  extraPermissions?: string[];
+
   @ApiProperty({ example: true })
   isActive!: boolean;
 

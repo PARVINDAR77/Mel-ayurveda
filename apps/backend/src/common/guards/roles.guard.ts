@@ -2,6 +2,7 @@ import { Injectable, CanActivate, ExecutionContext, ForbiddenException } from '@
 import { Reflector } from '@nestjs/core';
 import { RoleType } from '@prisma/client';
 import { ROLES_KEY } from '../decorators/roles.decorator';
+import { hasApiPermission } from '../constants/permissions.registry';
 
 @Injectable()
 export class RolesGuard implements CanActivate {
@@ -17,18 +18,25 @@ export class RolesGuard implements CanActivate {
       return true;
     }
 
-    const { user } = context.switchToHttp().getRequest();
+    const request = context.switchToHttp().getRequest();
+    const { user } = request;
     if (!user || !user.role) {
       throw new ForbiddenException('Access denied: User authentication role is missing');
     }
 
     const hasRole = requiredRoles.includes(user.role as RoleType);
-    if (!hasRole) {
-      throw new ForbiddenException(
-        `Access denied: Required role (${requiredRoles.join(' or ')}) not granted to role '${user.role}'`,
-      );
+    if (hasRole) {
+      return true;
     }
 
-    return true;
+    // Check additive custom rights granted manually by Super Admin
+    const reqUrl = request.originalUrl || request.url || '';
+    if (hasApiPermission(user.extraPermissions, reqUrl)) {
+      return true;
+    }
+
+    throw new ForbiddenException(
+      `Access denied: Required role (${requiredRoles.join(' or ')}) not granted to role '${user.role}'`,
+    );
   }
 }

@@ -63,6 +63,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         lastName: true,
         phoneNumber: true,
         role: true,
+        extraPermissions: true,
         isActive: true,
         isAcceptingLeads: true,
       },

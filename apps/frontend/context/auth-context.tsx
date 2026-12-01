@@ -24,6 +24,7 @@ export interface UserProfile {
   lastName: string;
   phoneNumber?: string;
   role: RoleType;
+  extraPermissions?: string[];
   isActive: boolean;
   isAcceptingLeads?: boolean;
 }
