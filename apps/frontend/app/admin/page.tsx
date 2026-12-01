@@ -402,21 +402,30 @@ export default function AdminDashboardPage() {
           </CardContent>
         </Card>
 
-        {/* Right Column: Tele-sales Team Performance Table */}
+        {/* Right Column: Tele-sales Team Performance & Today's Monitoring Leaderboard */}
         <Card className="lg:col-span-2 rounded-2xl border-slate-200/90 shadow-sm">
           <CardHeader className="pb-3 border-b border-slate-100">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <CardTitle className="text-base font-bold text-slate-900">
-                  Tele-Sales Leaderboard & Velocity
+                  Today&apos;s Tele-Sales Performance &amp; Leaderboard
                 </CardTitle>
                 <CardDescription className="text-xs">
-                  Active workloads, calling volume, and conversion performance
+                  Live IST calls done today, orders closed, and revenue generated per consultant
                 </CardDescription>
               </div>
-              <Link href="/admin/employees" className="text-xs text-emerald-700 font-semibold hover:underline">
-                Staff Directory
-              </Link>
+              <div className="flex items-center gap-3">
+                <Link
+                  href="/admin/staff-activity"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold hover:bg-emerald-100 transition"
+                >
+                  Open Full Sales Sheet
+                  <ArrowRight className="h-3 w-3" />
+                </Link>
+                <Link href="/admin/employees" className="text-xs text-slate-500 font-semibold hover:text-emerald-700 hover:underline">
+                  Staff Directory
+                </Link>
+              </div>
             </div>
           </CardHeader>
           <CardContent className="pt-2">
@@ -425,10 +434,10 @@ export default function AdminDashboardPage() {
                 <thead className="bg-slate-50/80 border-b border-slate-200 text-slate-600 font-semibold uppercase tracking-wider text-[10px]">
                   <tr>
                     <th className="px-3 py-3">Consultant</th>
-                    <th className="px-3 py-3">Status</th>
-                    <th className="px-3 py-3 text-right">Leads</th>
-                    <th className="px-3 py-3 text-right">Calls Made</th>
-                    <th className="px-3 py-3 text-right">Conversions</th>
+                    <th className="px-3 py-3 text-right">Calls Today</th>
+                    <th className="px-3 py-3 text-right">Orders Today</th>
+                    <th className="px-3 py-3 text-right">Amount Today (₹)</th>
+                    <th className="px-3 py-3 text-right">Total Leads</th>
                     <th className="px-3 py-3 text-right">Close Rate</th>
                   </tr>
                 </thead>
@@ -447,7 +456,10 @@ export default function AdminDashboardPage() {
                     </tr>
                   ) : (
                     data.salesTeamPerformance.map((rep: any, idx: number) => {
-                      const isTopPerformer = idx === 0 && rep.conversions > 0;
+                      const isTopPerformer = idx === 0 && (rep.salesAmountToday > 0 || rep.conversions > 0);
+                      const callsToday = Number(rep.callsToday ?? rep.callsLogged ?? 0);
+                      const ordersToday = Number(rep.ordersToday ?? 0);
+                      const amountToday = Number(rep.salesAmountToday ?? 0);
                       return (
                         <tr key={rep.id} className="hover:bg-slate-50/80 transition">
                           <td className="px-3 py-2.5">
@@ -468,27 +480,28 @@ export default function AdminDashboardPage() {
                               </div>
                             </div>
                           </td>
-                          <td className="px-3 py-2.5">
+                          <td className="px-3 py-2.5 text-right font-mono font-bold text-slate-800">
+                            {callsToday}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono">
                             <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                                rep.isActive
-                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                  : 'bg-slate-100 text-slate-500 border border-slate-200'
+                              className={`inline-flex items-center justify-center px-2 py-0.5 rounded-md font-bold ${
+                                ordersToday > 0
+                                  ? 'bg-amber-50 text-amber-900 border border-amber-200'
+                                  : 'text-slate-400'
                               }`}
                             >
-                              <span className={`h-1.5 w-1.5 rounded-full ${rep.isActive ? 'bg-emerald-500' : 'bg-slate-400'}`} />
-                              {rep.isActive ? 'Active' : 'Inactive'}
+                              {ordersToday}
                             </span>
                           </td>
-                          <td className="px-3 py-2.5 text-right font-medium text-slate-900">{rep.assignedLeads}</td>
-                          <td className="px-3 py-2.5 text-right font-medium text-slate-700">{rep.callsLogged}</td>
-                          <td className="px-3 py-2.5 text-right font-bold text-emerald-700">
-                            {rep.conversions}
+                          <td className="px-3 py-2.5 text-right font-mono font-black text-emerald-800">
+                            ₹{new Intl.NumberFormat('en-IN').format(Math.round(amountToday))}
                           </td>
+                          <td className="px-3 py-2.5 text-right font-medium text-slate-600">{rep.assignedLeads}</td>
                           <td className="px-3 py-2.5 text-right">
                             <div className="flex items-center justify-end gap-1.5">
                               <span className="font-bold text-slate-900 font-mono">{rep.conversionRate}%</span>
-                              <div className="w-12 h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                              <div className="w-10 h-1.5 rounded-full bg-slate-100 overflow-hidden">
                                 <div
                                   className="h-full bg-emerald-600 rounded-full"
                                   style={{ width: `${Math.min(100, rep.conversionRate * 2.5)}%` }}
@@ -501,6 +514,47 @@ export default function AdminDashboardPage() {
                     })
                   )}
                 </tbody>
+                {!isLoading && data?.salesTeamPerformance && data.salesTeamPerformance.length > 0 && (
+                  <tfoot>
+                    <tr className="bg-[#071912] text-white border-t-2 border-amber-400 font-mono text-xs">
+                      <td className="px-3 py-2.5 font-sans font-black uppercase tracking-wide">
+                        Grand Total ({data.salesTeamPerformance.length})
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-black">
+                        {data.salesTeamPerformance.reduce(
+                          (sum: number, r: any) => sum + Number(r.callsToday ?? r.callsLogged ?? 0),
+                          0,
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-black text-amber-300">
+                        {data.salesTeamPerformance.reduce(
+                          (sum: number, r: any) => sum + Number(r.ordersToday ?? 0),
+                          0,
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-black text-amber-300">
+                        ₹
+                        {new Intl.NumberFormat('en-IN').format(
+                          Math.round(
+                            data.salesTeamPerformance.reduce(
+                              (sum: number, r: any) => sum + Number(r.salesAmountToday ?? 0),
+                              0,
+                            ),
+                          ),
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-bold text-emerald-200">
+                        {data.salesTeamPerformance.reduce(
+                          (sum: number, r: any) => sum + Number(r.assignedLeads ?? 0),
+                          0,
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-right text-[10px] font-sans font-bold text-emerald-300 uppercase">
+                        Today IST
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
           </CardContent>

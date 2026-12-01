@@ -34,6 +34,12 @@ describe('AnalyticsService (Bundle 14 Unit Tests)', () => {
     },
     callLog: {
       count: jest.fn(),
+      aggregate: jest.fn(),
+      groupBy: jest.fn(),
+    },
+    customerFollowUpLog: {
+      count: jest.fn(),
+      aggregate: jest.fn(),
     },
     followUp: {
       count: jest.fn(),
@@ -262,6 +268,115 @@ describe('AnalyticsService (Bundle 14 Unit Tests)', () => {
       const spy = jest.spyOn(service, 'getAdminDashboard').mockResolvedValue({} as any);
       await service.getDashboard({ id: 'admin-1', role: RoleType.SUPER_ADMIN });
       expect(spy).toHaveBeenCalled();
+    });
+  });
+
+  describe('getStaffDailyActivity & Sales Monitoring Sheet (IST Bounds)', () => {
+    it('should compute exact IST (+05:30) daily bounds, combine CallLog + FollowUp calls, and calculate Grand Total', async () => {
+      prisma.user.findMany.mockResolvedValue([
+        {
+          id: 'agent-1',
+          employeeCode: 'MEL-SAL-001',
+          firstName: 'Ankita',
+          lastName: 'Jadav',
+          email: 'ankita@melayurveda.com',
+          phoneNumber: '9876543210',
+          role: RoleType.SALESPERSON,
+          isActive: true,
+          lastLoginAt: null,
+          createdAt: new Date(),
+        },
+        {
+          id: 'agent-2',
+          employeeCode: 'MEL-SAL-002',
+          firstName: 'Bhavesh',
+          lastName: 'Rajput',
+          email: 'bhavesh@melayurveda.com',
+          phoneNumber: '9876543211',
+          role: RoleType.SALESPERSON,
+          isActive: true,
+          lastLoginAt: null,
+          createdAt: new Date(),
+        },
+      ]);
+
+      prisma.lead.count.mockResolvedValue(10);
+      // Agent 1: 12 lead calls + 3 follow-up calls = 15 calls; Agent 2: 20 lead calls + 0 follow-up = 20 calls
+      prisma.callLog.count.mockImplementation(({ where }: any) =>
+        Promise.resolve(where.callerId === 'agent-1' ? 12 : 20),
+      );
+      prisma.callLog.aggregate.mockImplementation(({ where }: any) =>
+        Promise.resolve({ _sum: { durationSeconds: where.callerId === 'agent-1' ? 600 : 1200 } }),
+      );
+      prisma.callLog.groupBy.mockResolvedValue([]);
+      prisma.customerFollowUpLog.count.mockImplementation(({ where }: any) =>
+        Promise.resolve(where.callerId === 'agent-1' ? 3 : 0),
+      );
+      prisma.customerFollowUpLog.aggregate.mockImplementation(({ where }: any) =>
+        Promise.resolve({
+          _sum: { callDurationSeconds: where.callerId === 'agent-1' ? 180 : 0 },
+        }),
+      );
+
+      // Agent 1: 1 order (₹1,700 confirmed); Agent 2: 4 orders (₹12,000 confirmed)
+      prisma.order.count.mockImplementation(({ where }: any) => {
+        if (where.status === OrderStatus.DRAFT) return Promise.resolve(0);
+        return Promise.resolve(where.createdById === 'agent-1' ? 1 : 4);
+      });
+      prisma.order.aggregate.mockImplementation(({ where }: any) => {
+        if (where.status === OrderStatus.DRAFT) {
+          return Promise.resolve({ _sum: { totalAmount: 0 } });
+        }
+        return Promise.resolve({
+          _sum: { totalAmount: where.createdById === 'agent-1' ? 1700 : 12000 },
+        });
+      });
+
+      const result = await service.getStaffDailyActivity({
+        mode: 'daily',
+        date: '2026-12-01',
+      });
+
+      // Exact IST bounds check: 2026-12-01T00:00:00.000+05:30 -> 2026-11-30T18:30:00.000Z
+      expect(result.timeframe.startDate.toISOString()).toBe('2026-11-30T18:30:00.000Z');
+      expect(result.timeframe.endDate.toISOString()).toBe('2026-12-01T18:29:59.999Z');
+
+      // Sorted by amountGenerated DESC: Bhavesh (₹12,000) first, Ankita (₹1,700) second
+      expect(result.salesMonitoringSheet.rows).toHaveLength(2);
+      expect(result.salesMonitoringSheet.rows[0].name).toBe('Bhavesh Rajput');
+      expect(result.salesMonitoringSheet.rows[0].amountGenerated).toBe(12000);
+      expect(result.salesMonitoringSheet.rows[1].name).toBe('Ankita Jadav');
+      expect(result.salesMonitoringSheet.rows[1].callsCount).toBe(15); // 12 + 3 follow-ups
+      expect(result.salesMonitoringSheet.rows[1].callDurationSeconds).toBe(780); // 600 + 180
+
+      // Grand Total verification
+      expect(result.salesMonitoringSheet.grandTotal).toEqual({
+        agentCount: 2,
+        callsCount: 35,
+        callDurationSeconds: 1980,
+        ordersCount: 5,
+        confirmedOrdersCount: 5,
+        pendingOrdersCount: 0,
+        amountGenerated: 13700,
+        confirmedRevenue: 13700,
+        pendingRevenue: 0,
+        avgOrderValue: 2740,
+      });
+    });
+
+    it('should support custom date range mode in IST', async () => {
+      prisma.user.findMany.mockResolvedValue([]);
+
+      const result = await service.getStaffDailyActivity({
+        mode: 'range',
+        startDate: '2026-11-25',
+        endDate: '2026-12-01',
+      });
+
+      expect(result.timeframe.mode).toBe('range');
+      expect(result.timeframe.startDate.toISOString()).toBe('2026-11-24T18:30:00.000Z');
+      expect(result.timeframe.endDate.toISOString()).toBe('2026-12-01T18:29:59.999Z');
+      expect(result.salesMonitoringSheet.grandTotal.amountGenerated).toBe(0);
     });
   });
 });

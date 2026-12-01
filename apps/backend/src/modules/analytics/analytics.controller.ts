@@ -87,16 +87,25 @@ export class AnalyticsController {
   @Get('staff-activity')
   @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
   @ApiOperation({
-    summary: 'Team-wide staff daily and monthly activity, performance & incentive metrics',
+    summary: 'Team-wide staff daily, monthly, or custom-range sales monitoring & incentive metrics',
   })
   @ApiResponse({ status: 200, description: 'Staff activity metrics retrieved successfully' })
   async getStaffDailyActivity(
-    @Query('mode') mode?: 'daily' | 'monthly',
+    @Query('mode') mode?: 'daily' | 'monthly' | 'range',
     @Query('date') date?: string,
     @Query('month') month?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
     @Query('role') role?: RoleType,
   ) {
-    return this.analyticsService.getStaffDailyActivity({ mode, date, month, role });
+    return this.analyticsService.getStaffDailyActivity({
+      mode,
+      date,
+      month,
+      startDate,
+      endDate,
+      role,
+    });
   }
 
   @Get('staff-activity/:userId/day-log')

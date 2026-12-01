@@ -30,10 +30,11 @@ export class AnalyticsService {
    * Panel 01: Super Admin Executive Master Dashboard
    */
   async getAdminDashboard() {
-    const now = new Date();
-    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+    const istToday = this.getIstTodayYmd();
+    const todayStart = new Date(`${istToday}T00:00:00.000+05:30`);
+    const todayEnd = new Date(`${istToday}T23:59:59.999+05:30`);
+    const [istYear, istMonth] = istToday.split('-');
+    const startOfMonth = new Date(`${istYear}-${istMonth}-01T00:00:00.000+05:30`);
 
     // Lead, Order, Call, and Approval metrics
     const [
@@ -176,15 +177,38 @@ export class AnalyticsService {
       percentage: totalLeads > 0 ? Number(((source._count.leads / totalLeads) * 100).toFixed(1)) : 0,
     }));
 
-    // Sales team performance overview
+    // Sales team performance overview (with Today's IST Calls, Orders & Amount Generated)
     const salesTeamPerformance = await Promise.all(
       salespeople.map(async (rep) => {
-        const conversions = await this.prisma.lead.count({
-          where: {
-            assignedToId: rep.id,
-            status: LeadStatus.CONVERTED,
-          },
-        });
+        const [conversions, repCallsToday, repOrdersToday, repAmountTodayAgg] = await Promise.all([
+          this.prisma.lead.count({
+            where: {
+              assignedToId: rep.id,
+              status: LeadStatus.CONVERTED,
+            },
+          }),
+          this.prisma.callLog.count({
+            where: {
+              callerId: rep.id,
+              calledAt: { gte: todayStart, lte: todayEnd },
+            },
+          }),
+          this.prisma.order.count({
+            where: {
+              createdById: rep.id,
+              createdAt: { gte: todayStart, lte: todayEnd },
+              status: { notIn: [OrderStatus.CANCELLED] },
+            },
+          }),
+          this.prisma.order.aggregate({
+            where: {
+              createdById: rep.id,
+              createdAt: { gte: todayStart, lte: todayEnd },
+              status: { notIn: [OrderStatus.CANCELLED] },
+            },
+            _sum: { totalAmount: true },
+          }),
+        ]);
         const conversionRate =
           rep._count.assignedLeads > 0
             ? Number(((conversions / rep._count.assignedLeads) * 100).toFixed(1))
@@ -197,10 +221,20 @@ export class AnalyticsService {
           isActive: rep.isActive,
           assignedLeads: rep._count.assignedLeads,
           callsLogged: rep._count.callLogs,
+          callsToday: repCallsToday || 0,
+          ordersToday: repOrdersToday || 0,
+          salesAmountToday: Number(repAmountTodayAgg?._sum?.totalAmount || 0),
           conversions,
           conversionRate,
         };
       }),
+    );
+
+    salesTeamPerformance.sort(
+      (a, b) =>
+        b.salesAmountToday - a.salesAmountToday ||
+        b.ordersToday - a.ordersToday ||
+        b.callsToday - a.callsToday,
     );
 
     const overallConversionRate =
@@ -697,56 +731,123 @@ export class AnalyticsService {
   }
 
   /**
-   * Helper to parse date/month boundaries for staff activity aggregation
+   * Returns current YYYY-MM-DD in IST (Asia/Kolkata, UTC+05:30), immune to UTC VPS timezone
    */
-  private parseDateRange(mode?: 'daily' | 'monthly', dateStr?: string, monthStr?: string) {
-    const now = new Date();
-    if (mode === 'monthly') {
-      let year = now.getFullYear();
-      let month = now.getMonth(); // 0-indexed
+  private getIstTodayYmd(): string {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  }
+
+  /**
+   * Helper to parse IST (+05:30) date/month/range boundaries for staff activity aggregation
+   */
+  private parseDateRange(
+    mode?: 'daily' | 'monthly' | 'range',
+    dateStr?: string,
+    monthStr?: string,
+    startDateStr?: string,
+    endDateStr?: string,
+  ) {
+    const istTodayYmd = this.getIstTodayYmd();
+    const [todayYear, todayMonth] = istTodayYmd.split('-').map(Number);
+
+    if (mode === 'range' && startDateStr && /^\d{4}-\d{2}-\d{2}$/.test(startDateStr)) {
+      const safeEndStr =
+        endDateStr && /^\d{4}-\d{2}-\d{2}$/.test(endDateStr) ? endDateStr : startDateStr;
+      const [fromYmd, toYmd] =
+        startDateStr <= safeEndStr ? [startDateStr, safeEndStr] : [safeEndStr, startDateStr];
+
+      const startDate = new Date(`${fromYmd}T00:00:00.000+05:30`);
+      const endDate = new Date(`${toYmd}T23:59:59.999+05:30`);
+
+      const [endYear, endMonth] = toYmd.split('-').map(Number);
+      const lastDayOfEndMonth = new Date(Date.UTC(endYear, endMonth, 0)).getUTCDate();
+      const monthStart = new Date(
+        `${endYear}-${String(endMonth).padStart(2, '0')}-01T00:00:00.000+05:30`,
+      );
+      const monthEnd = new Date(
+        `${endYear}-${String(endMonth).padStart(2, '0')}-${String(lastDayOfEndMonth).padStart(2, '0')}T23:59:59.999+05:30`,
+      );
+
+      const fmt = (d: Date) =>
+        d.toLocaleDateString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+        });
+
+      const rangeLabel = fromYmd === toYmd ? fmt(startDate) : `${fmt(startDate)} – ${fmt(endDate)}`;
+
+      return {
+        mode: 'range' as const,
+        startDate,
+        endDate,
+        label: rangeLabel,
+        dateStr: fromYmd,
+        endDateStr: toYmd,
+        monthStart,
+        monthEnd,
+      };
+    } else if (mode === 'monthly') {
+      let year = todayYear;
+      let month = todayMonth; // 1-indexed
       if (monthStr && /^\d{4}-\d{2}$/.test(monthStr)) {
         const parts = monthStr.split('-').map(Number);
         year = parts[0];
-        month = parts[1] - 1;
+        month = parts[1];
       }
-      const startDate = new Date(year, month, 1, 0, 0, 0, 0);
-      const endDate = new Date(year, month + 1, 0, 23, 59, 59, 999);
-      const monthLabel = startDate.toLocaleString('en-IN', { month: 'long', year: 'numeric' });
+      const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+      const ym = `${year}-${String(month).padStart(2, '0')}`;
+      const startDate = new Date(`${ym}-01T00:00:00.000+05:30`);
+      const endDate = new Date(`${ym}-${String(lastDay).padStart(2, '0')}T23:59:59.999+05:30`);
+      const monthLabel = startDate.toLocaleString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        month: 'long',
+        year: 'numeric',
+      });
       return {
-        mode: 'monthly',
+        mode: 'monthly' as const,
         startDate,
         endDate,
         label: monthLabel,
-        dateStr: `${year}-${String(month + 1).padStart(2, '0')}`,
+        dateStr: ym,
+        endDateStr: ym,
         monthStart: startDate,
         monthEnd: endDate,
       };
     } else {
-      let targetDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      if (dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
-        const parts = dateStr.split('-').map(Number);
-        targetDate = new Date(parts[0], parts[1] - 1, parts[2]);
-      }
-      const startDate = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate(), 0, 0, 0, 0);
-      const endDate = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate(), 23, 59, 59, 999);
-      const isToday =
-        startDate.getDate() === now.getDate() &&
-        startDate.getMonth() === now.getMonth() &&
-        startDate.getFullYear() === now.getFullYear();
-      const dateLabel = isToday
-        ? `Today, ${startDate.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}`
-        : startDate.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+      const targetYmd =
+        dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : istTodayYmd;
+      const startDate = new Date(`${targetYmd}T00:00:00.000+05:30`);
+      const endDate = new Date(`${targetYmd}T23:59:59.999+05:30`);
+      const isToday = targetYmd === istTodayYmd;
 
-      // Month bounds for MTD calculations
-      const monthStart = new Date(targetDate.getFullYear(), targetDate.getMonth(), 1, 0, 0, 0, 0);
-      const monthEnd = new Date(targetDate.getFullYear(), targetDate.getMonth() + 1, 0, 23, 59, 59, 999);
+      const formattedDate = startDate.toLocaleDateString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      });
+      const dateLabel = isToday ? `Today, ${formattedDate}` : formattedDate;
+
+      const [tYear, tMonth] = targetYmd.split('-').map(Number);
+      const lastDay = new Date(Date.UTC(tYear, tMonth, 0)).getUTCDate();
+      const ym = `${tYear}-${String(tMonth).padStart(2, '0')}`;
+      const monthStart = new Date(`${ym}-01T00:00:00.000+05:30`);
+      const monthEnd = new Date(`${ym}-${String(lastDay).padStart(2, '0')}T23:59:59.999+05:30`);
 
       return {
-        mode: 'daily',
+        mode: 'daily' as const,
         startDate,
         endDate,
         label: dateLabel,
-        dateStr: `${startDate.getFullYear()}-${String(startDate.getMonth() + 1).padStart(2, '0')}-${String(startDate.getDate()).padStart(2, '0')}`,
+        dateStr: targetYmd,
+        endDateStr: targetYmd,
         monthStart,
         monthEnd,
       };
@@ -754,16 +855,24 @@ export class AnalyticsService {
   }
 
   /**
-   * Panel 01: Super Admin Staff Daily & Monthly Activity, Performance & Incentive Ledger
+   * Panel 01: Super Admin Staff Daily & Monthly Activity, Sales Monitoring Sheet & Incentive Ledger
    */
   async getStaffDailyActivity(query: {
-    mode?: 'daily' | 'monthly';
+    mode?: 'daily' | 'monthly' | 'range';
     date?: string;
     month?: string;
+    startDate?: string;
+    endDate?: string;
     role?: RoleType;
   }) {
-    const range = this.parseDateRange(query.mode, query.date, query.month);
-    const { startDate, endDate, monthStart, monthEnd, mode, label, dateStr } = range;
+    const range = this.parseDateRange(
+      query.mode,
+      query.date,
+      query.month,
+      query.startDate,
+      query.endDate,
+    );
+    const { startDate, endDate, monthStart, monthEnd, mode, label, dateStr, endDateStr } = range;
 
     const users = await this.prisma.user.findMany({
       where: {
@@ -815,8 +924,14 @@ export class AnalyticsService {
           },
         });
 
-        // 2. Calls logged in period
-        const [callsCount, callsDurationAgg, callOutcomesRaw] = await Promise.all([
+        // 2. Calls logged in period (Lead CallLogs + Patient Care Follow-Up Calls)
+        const [
+          leadCallsCount,
+          callsDurationAgg,
+          callOutcomesRaw,
+          followUpCallsCount,
+          followUpDurationAgg,
+        ] = await Promise.all([
           this.prisma.callLog.count({
             where: { callerId: u.id, calledAt: { gte: startDate, lte: endDate } },
           }),
@@ -829,16 +944,44 @@ export class AnalyticsService {
             where: { callerId: u.id, calledAt: { gte: startDate, lte: endDate } },
             _count: true,
           }),
+          this.prisma.customerFollowUpLog?.count
+            ? this.prisma.customerFollowUpLog.count({
+                where: { callerId: u.id, createdAt: { gte: startDate, lte: endDate } },
+              })
+            : Promise.resolve(0),
+          this.prisma.customerFollowUpLog?.aggregate
+            ? this.prisma.customerFollowUpLog.aggregate({
+                where: { callerId: u.id, createdAt: { gte: startDate, lte: endDate } },
+                _sum: { callDurationSeconds: true },
+              })
+            : Promise.resolve({ _sum: { callDurationSeconds: 0 } }),
         ]);
 
-        const callDurationSeconds = callsDurationAgg._sum.durationSeconds || 0;
-        const callOutcomes = callOutcomesRaw.reduce((acc, curr) => {
+        const callsCount = leadCallsCount + followUpCallsCount;
+        const callDurationSeconds =
+          (callsDurationAgg?._sum?.durationSeconds || 0) +
+          (followUpDurationAgg?._sum?.callDurationSeconds || 0);
+        const callOutcomes = (callOutcomesRaw || []).reduce((acc, curr) => {
           acc[curr.callOutcome] = curr._count;
           return acc;
         }, {} as Record<string, number>);
 
-        // 3. Orders booked in period
-        const [ordersCount, ordersRevenueAgg] = await Promise.all([
+        // 3. Orders booked in period (Total + Confirmed vs Pending Draft split)
+        const confirmedStatuses = [
+          OrderStatus.CONFIRMED,
+          OrderStatus.PROCESSING,
+          OrderStatus.SHIPPED,
+          OrderStatus.DELIVERED,
+        ];
+
+        const [
+          ordersCount,
+          ordersRevenueAgg,
+          confirmedOrdersCount,
+          confirmedRevenueAgg,
+          pendingOrdersCount,
+          pendingRevenueAgg,
+        ] = await Promise.all([
           this.prisma.order.count({
             where: {
               createdById: u.id,
@@ -854,9 +997,42 @@ export class AnalyticsService {
             },
             _sum: { totalAmount: true },
           }),
+          this.prisma.order.count({
+            where: {
+              createdById: u.id,
+              createdAt: { gte: startDate, lte: endDate },
+              status: { in: confirmedStatuses },
+            },
+          }),
+          this.prisma.order.aggregate({
+            where: {
+              createdById: u.id,
+              createdAt: { gte: startDate, lte: endDate },
+              status: { in: confirmedStatuses },
+            },
+            _sum: { totalAmount: true },
+          }),
+          this.prisma.order.count({
+            where: {
+              createdById: u.id,
+              createdAt: { gte: startDate, lte: endDate },
+              status: OrderStatus.DRAFT,
+            },
+          }),
+          this.prisma.order.aggregate({
+            where: {
+              createdById: u.id,
+              createdAt: { gte: startDate, lte: endDate },
+              status: OrderStatus.DRAFT,
+            },
+            _sum: { totalAmount: true },
+          }),
         ]);
 
-        const revenueRealized = Number(ordersRevenueAgg._sum.totalAmount || 0);
+        const revenueRealized = Number(ordersRevenueAgg?._sum?.totalAmount || 0);
+        const confirmedRevenue = Number(confirmedRevenueAgg?._sum?.totalAmount || 0);
+        const pendingRevenue = Number(pendingRevenueAgg?._sum?.totalAmount || 0);
+        const avgOrderValue = ordersCount > 0 ? Math.round(revenueRealized / ordersCount) : 0;
 
         // 4. MTD numbers for Quota calculation
         const mStart = mode === 'monthly' ? startDate : monthStart;
@@ -883,7 +1059,7 @@ export class AnalyticsService {
           }),
         ]);
 
-        const monthlyAchieved = Number(mtdRevenueAgg._sum.totalAmount || 0);
+        const monthlyAchieved = Number(mtdRevenueAgg?._sum?.totalAmount || 0);
         const monthlyTarget = 100000; // Baseline ₹1,00,000 monthly quota
         const monthlyQuotaPercentage =
           monthlyTarget > 0 ? Number(((monthlyAchieved / monthlyTarget) * 100).toFixed(1)) : 0;
@@ -892,7 +1068,7 @@ export class AnalyticsService {
         let approvalsCount = 0;
         let reviewsCount = 0;
         let invoicesCount = 0;
-        let followupsCount = 0;
+        let followupsCount = followUpCallsCount;
 
         if (u.role === RoleType.APPROVAL_OFFICER) {
           approvalsCount = await this.prisma.approvalRequest.count({
@@ -910,14 +1086,9 @@ export class AnalyticsService {
               createdAt: { gte: startDate, lte: endDate },
             },
           });
-        } else if (u.role === RoleType.FOLLOWUP_EXECUTIVE) {
-          followupsCount = await this.prisma.customerFollowUpLog.count({
-            where: { callerId: u.id, createdAt: { gte: startDate, lte: endDate } },
-          });
         }
 
         // 6. Incentive Calculation Engine
-        // Base commission on period sales (3%)
         let baseIncentive = 0;
         let milestoneBonus = 0;
         let activityBonus = 0;
@@ -925,7 +1096,6 @@ export class AnalyticsService {
         if (u.role === RoleType.SALESPERSON || u.role === RoleType.SUPER_ADMIN) {
           baseIncentive = Math.round(revenueRealized * 0.03);
 
-          // Milestone bonus based on MTD revenue
           if (monthlyAchieved >= 200000) {
             milestoneBonus = 10000;
           } else if (monthlyAchieved >= 100000) {
@@ -934,30 +1104,23 @@ export class AnalyticsService {
             milestoneBonus = 1500;
           }
 
-          // Daily call volume bonus
           if (mode === 'daily' && callsCount >= 35) {
             activityBonus += 150;
           } else if (mode === 'monthly' && mtdCallsCount >= 600) {
             activityBonus += 2500;
           }
         } else if (u.role === RoleType.APPROVAL_OFFICER) {
-          // ₹25 per formulation review sign-off
           baseIncentive = approvalsCount * 25;
         } else if (u.role === RoleType.BILLING_EXECUTIVE) {
-          // ₹15 per invoice released
           baseIncentive = invoicesCount * 15;
         } else if (u.role === RoleType.FOLLOWUP_EXECUTIVE) {
-          // ₹40 per completed care follow-up
           baseIncentive = followupsCount * 40;
         }
 
         const totalIncentive = baseIncentive + milestoneBonus + activityBonus;
-
-        // Conversion rate
         const conversionRate =
           leadsAssigned > 0 ? Number(((ordersCount / leadsAssigned) * 100).toFixed(1)) : 0;
 
-        // Team aggregates
         totalCalls += callsCount;
         totalCallDurationSeconds += callDurationSeconds;
         totalOrdersCreated += ordersCount;
@@ -984,14 +1147,22 @@ export class AnalyticsService {
           email: u.email,
           leadsAssigned,
           callsCount,
+          leadCallsCount,
+          followUpCallsCount,
           callDurationSeconds,
           callOutcomes,
           ordersCount,
+          confirmedOrdersCount,
+          pendingOrdersCount,
           revenueRealized,
+          confirmedRevenue,
+          pendingRevenue,
+          avgOrderValue,
           conversionRate,
           monthlyTarget,
           monthlyAchieved,
           monthlyQuotaPercentage,
+          mtdOrdersCount,
           approvalsCount,
           reviewsCount,
           invoicesCount,
@@ -1004,11 +1175,68 @@ export class AnalyticsService {
       }),
     );
 
+    // Build Sales Monitoring Pivot Sheet (sorted by Amount Generated DESC -> Orders DESC -> Calls DESC)
+    const sheetRows = staff
+      .map((s) => ({
+        id: s.id,
+        employeeCode: s.employeeCode,
+        name: s.name,
+        role: s.role,
+        callsCount: s.callsCount,
+        leadCallsCount: s.leadCallsCount,
+        followUpCallsCount: s.followUpCallsCount,
+        callDurationSeconds: s.callDurationSeconds,
+        ordersCount: s.ordersCount,
+        confirmedOrdersCount: s.confirmedOrdersCount,
+        pendingOrdersCount: s.pendingOrdersCount,
+        amountGenerated: s.revenueRealized,
+        confirmedRevenue: s.confirmedRevenue,
+        pendingRevenue: s.pendingRevenue,
+        avgOrderValue: s.avgOrderValue,
+        leadsAssigned: s.leadsAssigned,
+        conversionRate: s.conversionRate,
+      }))
+      .sort(
+        (a, b) =>
+          b.amountGenerated - a.amountGenerated ||
+          b.ordersCount - a.ordersCount ||
+          b.callsCount - a.callsCount ||
+          a.name.localeCompare(b.name),
+      );
+
+    const salesScopeRows = query.role
+      ? sheetRows
+      : sheetRows.filter(
+          (r) => r.role === RoleType.SALESPERSON || r.role === RoleType.FOLLOWUP_EXECUTIVE,
+        );
+
+    const grandTotalOrders = salesScopeRows.reduce((sum, r) => sum + r.ordersCount, 0);
+    const grandTotalAmount = salesScopeRows.reduce((sum, r) => sum + r.amountGenerated, 0);
+    const grandTotalCalls = salesScopeRows.reduce((sum, r) => sum + r.callsCount, 0);
+    const grandTotalDuration = salesScopeRows.reduce((sum, r) => sum + r.callDurationSeconds, 0);
+    const grandTotalConfirmedOrders = salesScopeRows.reduce(
+      (sum, r) => sum + r.confirmedOrdersCount,
+      0,
+    );
+    const grandTotalPendingOrders = salesScopeRows.reduce(
+      (sum, r) => sum + r.pendingOrdersCount,
+      0,
+    );
+    const grandTotalConfirmedRevenue = salesScopeRows.reduce(
+      (sum, r) => sum + r.confirmedRevenue,
+      0,
+    );
+    const grandTotalPendingRevenue = salesScopeRows.reduce(
+      (sum, r) => sum + r.pendingRevenue,
+      0,
+    );
+
     return {
       timeframe: {
         mode,
         label,
         date: dateStr,
+        endDateStr,
         startDate,
         endDate,
       },
@@ -1021,6 +1249,22 @@ export class AnalyticsService {
         totalInvoicesIssued,
         totalIncentivePool,
         topPerformer: topPerformer.revenue > 0 ? topPerformer : null,
+      },
+      salesMonitoringSheet: {
+        rows: sheetRows,
+        grandTotal: {
+          agentCount: salesScopeRows.length,
+          callsCount: grandTotalCalls,
+          callDurationSeconds: grandTotalDuration,
+          ordersCount: grandTotalOrders,
+          confirmedOrdersCount: grandTotalConfirmedOrders,
+          pendingOrdersCount: grandTotalPendingOrders,
+          amountGenerated: grandTotalAmount,
+          confirmedRevenue: grandTotalConfirmedRevenue,
+          pendingRevenue: grandTotalPendingRevenue,
+          avgOrderValue:
+            grandTotalOrders > 0 ? Math.round(grandTotalAmount / grandTotalOrders) : 0,
+        },
       },
       staff,
     };
