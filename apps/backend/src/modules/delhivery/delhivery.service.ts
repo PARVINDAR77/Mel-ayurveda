@@ -1490,20 +1490,107 @@ export class DelhiveryService {
     return { processed: queued.length, uplId };
   }
 
+  // Official Delhivery Scan Push Webhook IPs (from Delhivery Scan Push Requirement Document v2.0)
+  private static readonly DELHIVERY_OFFICIAL_WEBHOOK_IPS = new Set<string>([
+    // PROD IPs
+    '13.229.195.68',
+    '18.139.238.62',
+    '52.76.70.1',
+    '3.108.106.65',
+    '13.127.20.101',
+    '13.126.12.240',
+    '35.154.161.83',
+    '3.6.106.39',
+    '18.61.175.16',
+    // DEV / Staging IPs
+    '18.136.12.154',
+    '13.250.167.49',
+    '52.220.126.238',
+    '3.109.19.228',
+    '3.7.116.186',
+  ]);
+
+  /**
+   * Extracts the trusted peer IP behind Nginx / Cloudflare without trusting spoofed client-prepended XFF entries.
+   */
+  private extractTrustedSourceIp(headers: Record<string, any>, remoteIp?: string): string {
+    const normalizeIp = (raw?: any): string =>
+      String(raw || '')
+        .trim()
+        .replace(/^::ffff:/i, '');
+
+    // If proxied through Cloudflare, CF-Connecting-IP is overwritten at the edge
+    if (headers?.['cf-ray'] && headers?.['cf-connecting-ip']) {
+      return normalizeIp(headers['cf-connecting-ip']);
+    }
+
+    // Nginx sets X-Real-IP to $remote_addr (true TCP peer)
+    if (headers?.['x-real-ip']) {
+      return normalizeIp(headers['x-real-ip']);
+    }
+
+    // Fallback to the LAST entry of X-Forwarded-For (appended by Nginx)
+    if (typeof headers?.['x-forwarded-for'] === 'string' && headers['x-forwarded-for'].trim()) {
+      const parts = headers['x-forwarded-for']
+        .split(',')
+        .map((p: string) => normalizeIp(p))
+        .filter(Boolean);
+      if (parts.length > 0) {
+        return parts[parts.length - 1];
+      }
+    }
+
+    return normalizeIp(remoteIp);
+  }
+
   // ===========================================================================
   // STEP 6: WEBHOOK SCAN PUSH & BATCH PULL TRACKING RECONCILIATION
   // ===========================================================================
-  async handleIncomingWebhook(headers: Record<string, any>, payload: any) {
+  async handleIncomingWebhook(
+    headers: Record<string, any>,
+    payload: any,
+    remoteIp?: string,
+  ) {
     const startedAt = Date.now();
     const config = await this.getOrCreateConfig();
+    const safeHeaders = headers || {};
 
-    const providedSecret = String(
-      headers['x-delhivery-webhook-secret'] ||
-        headers['x-webhook-secret'] ||
-        (typeof headers['authorization'] === 'string'
-          ? headers['authorization'].replace(/^(Bearer|Token)\s+/i, '').trim()
+    const explicitProvidedSecret = String(
+      safeHeaders['x-delhivery-webhook-secret'] ||
+        safeHeaders['x-webhook-secret'] ||
+        (typeof safeHeaders['authorization'] === 'string'
+          ? safeHeaders['authorization'].replace(/^(Bearer|Token)\s+/i, '').trim()
           : ''),
     ).trim();
+
+    // Accept the secret whether sent under X-DELHIVERY-WEBHOOK-SECRET or another custom header key
+    const hasMatchingSecret =
+      Boolean(config.webhookSecret) &&
+      Object.values(safeHeaders).some((val) => {
+        const str = String(val || '').trim();
+        if (!str) return false;
+        return (
+          str === config.webhookSecret ||
+          str.replace(/^(Bearer|Token)\s+/i, '').trim() === config.webhookSecret ||
+          str.includes(config.webhookSecret)
+        );
+      });
+
+    const sourceIp = this.extractTrustedSourceIp(safeHeaders, remoteIp);
+    const isOfficialDelhiveryIp =
+      Boolean(sourceIp) && DelhiveryService.DELHIVERY_OFFICIAL_WEBHOOK_IPS.has(sourceIp);
+
+    // Reject if a wrong secret was explicitly supplied, OR if neither secret nor Delhivery IP whitelist matched
+    const isAuthorized =
+      !config.webhookSecret ||
+      hasMatchingSecret ||
+      (!explicitProvidedSecret && isOfficialDelhiveryIp);
+
+    const authMethod = hasMatchingSecret
+      ? 'WEBHOOK_SECRET'
+      : isOfficialDelhiveryIp
+      ? 'DELHIVERY_IP_WHITELIST'
+      : 'OPEN';
 
     const shipmentNode = payload?.Shipment || payload?.shipment || payload || {};
     const statusObj = shipmentNode?.Status || shipmentNode?.status || {};
@@ -1514,8 +1601,8 @@ export class DelhiveryService {
     const scannedLocation = statusObj.StatusLocation || null;
     const instructions = statusObj.Instructions || null;
 
-    if (config.webhookSecret && providedSecret !== config.webhookSecret) {
-      // Audit-log failed auth attempt so Super Admin can inspect whether Delhivery omitted or mistyped the header
+    if (!isAuthorized) {
+      // Audit-log failed auth attempt with sourceIp & header names so Super Admin can diagnose immediately
       try {
         await this.prisma.auditLog.create({
           data: {
@@ -1527,16 +1614,18 @@ export class DelhiveryService {
               status: status || null,
               statusType,
               scannedLocation,
-              hasSecretHeader: Boolean(providedSecret),
+              sourceIp: sourceIp || null,
+              hasSecretHeader: Boolean(explicitProvidedSecret),
+              headerKeys: Object.keys(safeHeaders).slice(0, 20),
               latencyMs: Date.now() - startedAt,
-              error: 'Webhook secret header missing or mismatched',
+              error: `Unauthorized webhook source (IP: ${sourceIp || 'unknown'})`,
             },
           },
         });
       } catch {
         // Non-blocking audit log
       }
-      throw new UnauthorizedException('Invalid Delhivery webhook secret');
+      throw new UnauthorizedException('Invalid Delhivery webhook secret or source IP');
     }
 
     // Health ping / empty verification payload from Delhivery -> respond 200 OK cleanly
@@ -1548,7 +1637,7 @@ export class DelhiveryService {
             action: 'DELHIVERY_WEBHOOK_PING',
             entityType: 'DelhiveryWebhook',
             entityId: 'PING',
-            newState: { ping: true, latencyMs, status: '200 OK' },
+            newState: { ping: true, latencyMs, sourceIp: sourceIp || null, authMethod, status: '200 OK' },
           },
         });
       } catch {
@@ -1557,6 +1646,7 @@ export class DelhiveryService {
       return {
         received: true,
         ping: true,
+        authMethod,
         latencyMs,
         message: 'Delhivery Scan Push webhook endpoint is active and healthy',
       };
@@ -1591,6 +1681,8 @@ export class DelhiveryService {
             instructions,
             matched: Boolean(result?.matched),
             shipmentId: result?.shipmentId || null,
+            sourceIp: sourceIp || null,
+            authMethod,
             latencyMs,
           },
         },
@@ -1603,6 +1695,7 @@ export class DelhiveryService {
       received: true,
       matched: Boolean(result?.matched),
       awb,
+      authMethod,
       latencyMs,
     };
   }
@@ -1636,6 +1729,8 @@ export class DelhiveryService {
         scannedLocation: state.scannedLocation || null,
         instructions: state.instructions || null,
         matched: Boolean(state.matched),
+        sourceIp: state.sourceIp || null,
+        authMethod: state.authMethod || null,
         latencyMs: state.latencyMs ?? null,
         error: state.error || null,
         receivedAt: l.createdAt,

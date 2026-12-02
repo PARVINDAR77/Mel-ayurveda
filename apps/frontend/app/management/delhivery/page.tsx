@@ -839,9 +839,16 @@ export default function DelhiveryControlCenterPage() {
                       >
                         <div className="flex items-center justify-between gap-1 font-mono font-bold">
                           <span className="truncate text-slate-900">{log.awb}</span>
-                          <span className="shrink-0 text-emerald-700">
-                            {log.latencyMs !== null ? `${log.latencyMs}ms` : ''}
-                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {log.authMethod && !log.error && (
+                              <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800">
+                                {log.authMethod === 'DELHIVERY_IP_WHITELIST' ? 'IP OK' : 'SECRET OK'}
+                              </span>
+                            )}
+                            <span className="text-emerald-700">
+                              {log.latencyMs !== null ? `${log.latencyMs}ms` : ''}
+                            </span>
+                          </div>
                         </div>
                         <div className="flex items-center justify-between gap-1 mt-0.5">
                           <span className="truncate font-semibold">

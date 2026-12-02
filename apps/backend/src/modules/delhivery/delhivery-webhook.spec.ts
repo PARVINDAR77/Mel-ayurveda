@@ -89,6 +89,38 @@ describe('DelhiveryService — Live Scan Push Webhook & Diagnostics', () => {
     );
   });
 
+  it('accepts live Delhivery push from official whitelisted PROD IP without custom secret header', async () => {
+    const res = await service.handleIncomingWebhook(
+      { 'x-real-ip': '13.229.195.68' },
+      {
+        Shipment: {
+          AWB: '36636310281573',
+          Status: {
+            Status: 'In Transit',
+            StatusType: 'UD',
+            StatusLocation: 'Ahmedabad_Hub (Gujarat)',
+          },
+        },
+      },
+    );
+
+    expect(res.received).toBe(true);
+    expect(res.awb).toBe('36636310281573');
+    expect((res as any).authMethod).toBe('DELHIVERY_IP_WHITELIST');
+  });
+
+  it('rejects spoofed X-Forwarded-For when Nginx-appended real peer IP is not whitelisted', async () => {
+    await expect(
+      service.handleIncomingWebhook(
+        {
+          'x-forwarded-for': '13.229.195.68, 203.0.113.99',
+          'x-real-ip': '203.0.113.99',
+        },
+        { Shipment: { AWB: '36636310281573' } },
+      ),
+    ).rejects.toThrow(UnauthorizedException);
+  });
+
   it('simulateTestWebhook exercises the full webhook pipeline and returns 200 OK latency', async () => {
     const res = await service.simulateTestWebhook();
     expect(res.ok).toBe(true);
