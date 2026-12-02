@@ -188,6 +188,16 @@ export class DelhiveryController {
     return this.delhiveryService.simulateTestWebhook();
   }
 
+  @Post('webhooks/link-order')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'Link an unmatched live Delhivery Webhook AWB to an ERP Order and replay its scan status' })
+  async linkWebhookAwbToOrder(
+    @Body() body: { awb: string; orderId: string },
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.delhiveryService.linkWebhookAwbToOrder(body.awb, body.orderId, user);
+  }
+
   @Post('sync-tracking')
   @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.SALESPERSON)
   @ApiOperation({ summary: 'Pull latest Delhivery tracking scans (single shipment or batch 50)' })

@@ -85,6 +85,54 @@ export default function DelhiveryControlCenterPage() {
   const [isTestingWebhook, setIsTestingWebhook] = useState(false);
   const [webhookTestResult, setWebhookTestResult] = useState<any | null>(null);
 
+  // 1-Click Unmatched AWB -> ERP Order Linker Modal
+  const [linkingAwbRow, setLinkingAwbRow] = useState<any | null>(null);
+  const [unshippedOrders, setUnshippedOrders] = useState<any[]>([]);
+  const [isLoadingOrders, setIsLoadingOrders] = useState(false);
+  const [selectedOrderIdToLink, setSelectedOrderIdToLink] = useState<string>('');
+  const [isLinkingOrder, setIsLinkingOrder] = useState(false);
+
+  const openLinkOrderModal = async (row: any) => {
+    setLinkingAwbRow(row);
+    setSelectedOrderIdToLink('');
+    try {
+      setIsLoadingOrders(true);
+      const res = await apiClient.get('/orders?limit=60');
+      const rawOrders = res.data?.data || res.data || [];
+      const candidates = rawOrders.filter(
+        (o: any) => !o.shipment && o.status !== 'CANCELLED' && o.status !== 'RETURNED',
+      );
+      setUnshippedOrders(candidates);
+      if (candidates.length > 0) setSelectedOrderIdToLink(candidates[0].id);
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsLoadingOrders(false);
+    }
+  };
+
+  const handleConfirmLinkOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!linkingAwbRow || !selectedOrderIdToLink) return;
+    try {
+      setIsLinkingOrder(true);
+      setError(null);
+      const res = await apiClient.post('/delhivery/webhooks/link-order', {
+        awb: linkingAwbRow.awb,
+        orderId: selectedOrderIdToLink,
+      });
+      setSuccessMsg(
+        `Linked Delhivery AWB ${res.data.awb} → Order ${res.data.orderNumber} (${res.data.replayedStatus})! Live tracking, OFD & RTO auto-sync is now active.`,
+      );
+      setLinkingAwbRow(null);
+      await Promise.all([fetchWebhookLogs(), fetchConfig()]);
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsLinkingOrder(false);
+    }
+  };
+
   const fetchWebhookLogs = async () => {
     try {
       const res = await apiClient.get('/delhivery/webhooks/logs');
@@ -927,6 +975,217 @@ export default function DelhiveryControlCenterPage() {
           </div>
         </div>
       </div>
+
+      {/* Full-Width Live Delhivery Webhook Auto-Sync Feed & 1-Click AWB Linker */}
+      <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 bg-gradient-to-r from-[#071912] to-[#0f3822] text-white flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <Radio className="h-4 w-4 text-emerald-400 animate-pulse" />
+              <h3 className="text-sm font-black tracking-tight">
+                Live Delhivery Webhook Auto-Sync Feed &amp; AWB Linker
+              </h3>
+              <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">
+                Read-Only Auto-Sync LIVE
+              </span>
+            </div>
+            <p className="text-[11px] text-emerald-100/80 mt-1">
+              Tip: Enter your ERP Order # (e.g. <span className="font-mono font-bold text-amber-300">ORD-2026-0042</span>) as the Reference/Order ID on Delhivery One to auto-link shipments, OFD calls, Delivered COD &amp; RTOs — or click <strong>Link to Order</strong> on any live AWB below. Outbound Pickup Scheduling (PUR) &amp; auto-AWBs activate once your Live API Token is saved above.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={fetchWebhookLogs}
+            className="bg-white/10 border-white/20 text-white hover:bg-white/20"
+            icon={<RefreshCw className="h-3.5 w-3.5" />}
+          >
+            Refresh Feed
+          </Button>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-black uppercase tracking-wider text-slate-600">
+                <th className="py-3 px-4">Live AWB #</th>
+                <th className="py-3 px-4">ReferenceNo</th>
+                <th className="py-3 px-4">Latest Delhivery Scan</th>
+                <th className="py-3 px-4">Hub Location</th>
+                <th className="py-3 px-4">Verification</th>
+                <th className="py-3 px-4">ERP Order Link</th>
+                <th className="py-3 px-4 text-right">Received (IST)</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {(() => {
+                // Deduplicate to latest event per AWB for clean shipment monitoring
+                const seen = new Set<string>();
+                const uniqueRows = webhookLogs.filter((l: any) => {
+                  if (!l.awb || l.awb === 'PING' || l.awb === 'AUTH_CHECK') return false;
+                  if (seen.has(l.awb)) return false;
+                  seen.add(l.awb);
+                  return true;
+                });
+
+                if (uniqueRows.length === 0) {
+                  return (
+                    <tr>
+                      <td colSpan={7} className="py-10 text-center text-slate-400 text-xs">
+                        No live Delhivery AWB scans received yet. Live scans for{' '}
+                        <span className="font-mono font-bold text-slate-600">
+                          5e7e60-AMRITKALASHAYURVEDA-do
+                        </span>{' '}
+                        will stream here automatically.
+                      </td>
+                    </tr>
+                  );
+                }
+
+                return uniqueRows.map((row: any) => (
+                  <tr key={row.id} className="hover:bg-slate-50/70 transition">
+                    <td className="py-3 px-4 font-mono font-black text-slate-900 whitespace-nowrap">
+                      {row.awb}
+                    </td>
+                    <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">
+                      {row.referenceNo || '—'}
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      {row.error ? (
+                        <span className="text-[11px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded border border-rose-200">
+                          {row.error}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-900 border border-emerald-200">
+                          <span>{row.statusType ? `${row.statusType}:` : ''}</span>
+                          <span>{row.status}</span>
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-slate-600 max-w-[220px] truncate">
+                      {row.scannedLocation || '—'}
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap font-mono text-[10px]">
+                      {row.error ? (
+                        <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-bold">
+                          AUTH FAIL
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
+                          {row.authMethod === 'DELHIVERY_IP_WHITELIST' ? 'IP OK' : 'SECRET OK'}
+                          {row.latencyMs !== null ? ` • ${row.latencyMs}ms` : ''}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      {row.matched && row.orderNumber ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-900 border border-emerald-200 font-mono text-[11px] font-bold">
+                          <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                          {row.orderNumber}
+                          {row.customerName ? ` (${row.customerName})` : ''}
+                        </span>
+                      ) : row.awb.startsWith('TEST-SCAN-') ? (
+                        <span className="text-[10px] font-mono text-slate-400">Diagnostic Test</span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => openLinkOrderModal(row)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold transition cursor-pointer"
+                        >
+                          <PlusCircle className="h-3 w-3 text-amber-700" />
+                          Link to Order
+                        </button>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                      {new Date(row.receivedAt).toLocaleString('en-IN', {
+                        timeZone: 'Asia/Kolkata',
+                        day: '2-digit',
+                        month: 'short',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </td>
+                  </tr>
+                ));
+              })()}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* 1-Click Link Unmatched Webhook AWB to ERP Order Modal */}
+      <Modal
+        isOpen={Boolean(linkingAwbRow)}
+        onClose={() => setLinkingAwbRow(null)}
+        title={`Link Live Delhivery AWB ${linkingAwbRow?.awb || ''} to ERP Order`}
+        description="Attaches this live Delhivery AWB to an existing ERP order and immediately syncs its latest Delhivery scan status (OFD / Delivered / RTO)."
+        maxWidth="md"
+      >
+        <form onSubmit={handleConfirmLinkOrder} className="space-y-4 text-xs">
+          <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-1">
+            <div className="font-mono font-bold text-slate-900">
+              AWB: {linkingAwbRow?.awb}
+            </div>
+            <div className="text-slate-600">
+              Latest Scan:{' '}
+              <span className="font-bold text-emerald-800">
+                {linkingAwbRow?.statusType}: {linkingAwbRow?.status}
+              </span>{' '}
+              {linkingAwbRow?.scannedLocation ? `(${linkingAwbRow.scannedLocation})` : ''}
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">
+              Select Unshipped ERP Order *
+            </label>
+            {isLoadingOrders ? (
+              <div className="py-4 text-center text-slate-400">Loading ERP orders...</div>
+            ) : unshippedOrders.length === 0 ? (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900">
+                No unshipped orders found awaiting an AWB.
+              </div>
+            ) : (
+              <select
+                required
+                value={selectedOrderIdToLink}
+                onChange={(e) => setSelectedOrderIdToLink(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-medium bg-white"
+              >
+                {unshippedOrders.map((ord: any) => (
+                  <option key={ord.id} value={ord.id}>
+                    {ord.orderNumber} — {ord.customer?.fullName || 'Client'} (₹
+                    {Number(ord.totalAmount || 0).toLocaleString('en-IN')}) [{ord.status}]
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setLinkingAwbRow(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={!selectedOrderIdToLink || unshippedOrders.length === 0}
+              isLoading={isLinkingOrder}
+              className="bg-emerald-800 text-white font-bold"
+            >
+              Link AWB &amp; Sync Status
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
       {/* Step 2: Create / Update Warehouse Modal */}
       <Modal

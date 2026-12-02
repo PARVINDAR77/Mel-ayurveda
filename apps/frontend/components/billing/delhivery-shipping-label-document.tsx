@@ -189,24 +189,30 @@ function SingleDelhiveryLabelCard({
           </div>
         </div>
 
-        {/* 2. Primary AWB Barcode Block */}
+        {/* 2. Primary AWB Barcode Block (Locked until a real Dispatch/Delhivery AWB exists) */}
         <div className="px-2.5 pt-1.5 pb-1 border-b border-black">
-          <div className="text-[9.5px] font-semibold text-black mb-1">
-            AWB# {awb}
-            {!isLiveAwb && (
-              <span className="ml-1.5 text-[8px] font-bold text-amber-700 uppercase">
-                (Connect Delhivery Token for Live AWB)
-              </span>
-            )}
-          </div>
-          <div className="px-4 py-0.5">
-            <Code128Barcode value={awb} height={46} className="w-full h-[46px]" />
-          </div>
-          <div className="flex items-center justify-between text-[9px] mt-0.5">
-            <span className="font-mono font-semibold">{pincode}</span>
-            <span className="font-mono font-black">AWB# {awb}</span>
-            <span className="font-mono font-bold">{sortCode}</span>
-          </div>
+          {isLiveAwb ? (
+            <>
+              <div className="text-[9.5px] font-semibold text-black mb-1">AWB# {awb}</div>
+              <div className="px-4 py-0.5">
+                <Code128Barcode value={awb} height={46} className="w-full h-[46px]" />
+              </div>
+              <div className="flex items-center justify-between text-[9px] mt-0.5">
+                <span className="font-mono font-semibold">{pincode}</span>
+                <span className="font-mono font-black">AWB# {awb}</span>
+                <span className="font-mono font-bold">{sortCode}</span>
+              </div>
+            </>
+          ) : (
+            <div className="my-1.5 rounded-lg border-2 border-dashed border-amber-500 bg-amber-50 px-3 py-3 text-center">
+              <div className="text-[10px] font-black uppercase tracking-wider text-amber-900">
+                Awaiting Dispatch AWB — Barcode Locked
+              </div>
+              <p className="text-[8.5px] text-amber-800 mt-0.5">
+                Assign AWB in Courier Dispatch or link via Delhivery Webhook so the printed barcode matches 100%.
+              </p>
+            </div>
+          )}
         </div>
 
         {/* 3. Consignee (Left) + COD/Prepaid & Date (Right) */}
@@ -325,79 +331,93 @@ export function DelhiveryShippingLabelDocument({
   const singleOfficialPdf =
     officialPdfUrl || (labels.length === 1 ? labels[0].shipment?.labelPdfUrl : null);
 
+  const missingAwbCount = labels.filter((l) => !l.shipment?.trackingAwb).length;
+  const hasAnyLiveAwb = labels.length > missingAwbCount;
+
   return (
     <div className="w-full">
       {/* Non-Printing Action Toolbar */}
       {showToolbar && (
-        <div className="no-print flex flex-wrap items-center justify-between gap-2 bg-slate-100 p-3 rounded-2xl border border-slate-200 mb-4 shadow-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-mono text-xs font-black text-slate-900 bg-white border border-slate-300 px-2.5 py-1 rounded-lg">
-              {labels.length} Delhivery Label{labels.length > 1 ? 's' : ''}
-            </span>
-            <div className="flex items-center bg-white rounded-lg border border-slate-300 p-0.5">
-              <button
-                type="button"
-                onClick={() => setLayout('A4_4UP')}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-bold flex items-center gap-1 cursor-pointer transition ${
-                  layout === 'A4_4UP'
-                    ? 'bg-emerald-800 text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Grid2X2 className="h-3.5 w-3.5" />
-                <span>A4 (4-Up / Page)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setLayout('THERMAL_4R')}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-bold flex items-center gap-1 cursor-pointer transition ${
-                  layout === 'THERMAL_4R'
-                    ? 'bg-emerald-800 text-white'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Square className="h-3.5 w-3.5" />
-                <span>4R Thermal (4×6)</span>
-              </button>
+        <div className="no-print space-y-2 mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-100 p-3 rounded-2xl border border-slate-200 shadow-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono text-xs font-black text-slate-900 bg-white border border-slate-300 px-2.5 py-1 rounded-lg">
+                {labels.length} Delhivery Label{labels.length > 1 ? 's' : ''}
+              </span>
+              <div className="flex items-center bg-white rounded-lg border border-slate-300 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setLayout('A4_4UP')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold flex items-center gap-1 cursor-pointer transition ${
+                    layout === 'A4_4UP'
+                      ? 'bg-emerald-800 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Grid2X2 className="h-3.5 w-3.5" />
+                  <span>A4 (4-Up / Page)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLayout('THERMAL_4R')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold flex items-center gap-1 cursor-pointer transition ${
+                    layout === 'THERMAL_4R'
+                      ? 'bg-emerald-800 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Square className="h-3.5 w-3.5" />
+                  <span>4R Thermal (4×6)</span>
+                </button>
+              </div>
             </div>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {singleOfficialPdf && (
+            <div className="flex flex-wrap items-center gap-2">
+              {singleOfficialPdf && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => window.open(singleOfficialPdf, '_blank', 'noopener,noreferrer')}
+                  className="bg-white hover:bg-slate-50 text-slate-800 font-bold border-slate-300 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Delhivery Official PDF</span>
+                </Button>
+              )}
+
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => window.open(singleOfficialPdf, '_blank', 'noopener,noreferrer')}
-                className="bg-white hover:bg-slate-50 text-slate-800 font-bold border-slate-300 flex items-center gap-1.5 cursor-pointer"
+                disabled={!hasAnyLiveAwb}
+                onClick={() => window.print()}
+                className="bg-emerald-800 hover:bg-emerald-900 disabled:bg-slate-300 disabled:text-slate-500 text-white font-extrabold flex items-center gap-1.5 shadow-sm cursor-pointer disabled:cursor-not-allowed"
               >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Delhivery Official PDF</span>
+                <Printer className="w-4 h-4" />
+                <span>
+                  {hasAnyLiveAwb
+                    ? `Print ${layout === 'A4_4UP' ? `A4 Sheet (${pages4Up.length} pg)` : '4R Thermal'}`
+                    : 'Awaiting Live AWB to Print'}
+                </span>
               </Button>
-            )}
 
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => window.print()}
-              className="bg-emerald-800 hover:bg-emerald-900 text-white font-extrabold flex items-center gap-1.5 shadow-sm cursor-pointer"
-            >
-              <Printer className="w-4 h-4" />
-              <span>
-                Print {layout === 'A4_4UP' ? `A4 Sheet (${pages4Up.length} pg)` : '4R Thermal'}
-              </span>
-            </Button>
-
-            {onClose && (
-              <button
-                type="button"
-                onClick={onClose}
-                className="p-1.5 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-200 transition cursor-pointer"
-                title="Close"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            )}
+              {onClose && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="p-1.5 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-200 transition cursor-pointer"
+                  title="Close"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              )}
+            </div>
           </div>
+
+          {missingAwbCount > 0 && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs text-amber-900 font-medium">
+              ⚠️ <strong>{missingAwbCount}</strong> order{missingAwbCount > 1 ? 's are' : ' is'} awaiting a real Dispatch / Delhivery AWB. Placeholder barcodes are locked so printed labels always match <strong>Courier Dispatch (/management/dispatch)</strong> 100%.
+            </div>
+          )}
         </div>
       )}
 

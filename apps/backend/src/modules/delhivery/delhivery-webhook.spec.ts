@@ -121,6 +121,79 @@ describe('DelhiveryService — Live Scan Push Webhook & Diagnostics', () => {
     ).rejects.toThrow(UnauthorizedException);
   });
 
+  it('auto-links an incoming Delhivery webhook AWB when ReferenceNo matches an ERP Order number', async () => {
+    mockPrisma.order = {
+      findFirst: jest.fn().mockResolvedValue({
+        id: 'ord-42',
+        orderNumber: 'ORD-2026-0042',
+        status: 'CONFIRMED',
+        paymentMode: 'CASH_ON_DELIVERY',
+        paymentStatus: 'PENDING',
+        items: [],
+        customer: { fullName: 'Rohan Patel', convertedFrom: null },
+      }),
+      update: jest.fn().mockResolvedValue({}),
+    };
+    mockPrisma.shipment.create = jest.fn().mockResolvedValue({
+      id: 'shp-auto-1',
+      orderId: 'ord-42',
+      trackingAwb: '36636310281573',
+      status: 'MANIFESTED',
+      shipmentDirection: 'FORWARD',
+      deliveryAttemptCount: 0,
+      ofdCallStatus: 'NOT_APPLICABLE',
+      order: {
+        id: 'ord-42',
+        orderNumber: 'ORD-2026-0042',
+        status: 'CONFIRMED',
+        paymentMode: 'CASH_ON_DELIVERY',
+        paymentStatus: 'PENDING',
+        items: [],
+        customer: { fullName: 'Rohan Patel', convertedFrom: null },
+      },
+    });
+    mockPrisma.$transaction = jest.fn().mockImplementation(async (cb: any) =>
+      cb({
+        shipmentScanEvent: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockResolvedValue({}),
+        },
+        shipment: { update: jest.fn().mockResolvedValue({}) },
+        order: { update: mockPrisma.order.update },
+      }),
+    );
+
+    const res = await service.handleIncomingWebhook(
+      { 'x-real-ip': '13.229.195.68' },
+      {
+        Shipment: {
+          AWB: '36636310281573',
+          ReferenceNo: 'ORD-2026-0042',
+          Sortcode: 'AMD/NAR',
+          Status: {
+            Status: 'In Transit',
+            StatusType: 'UD',
+            StatusLocation: 'Ahmedabad_Hub (Gujarat)',
+          },
+        },
+      },
+    );
+
+    expect(res.received).toBe(true);
+    expect(res.matched).toBe(true);
+    expect((res as any).autoLinked).toBe(true);
+    expect((res as any).orderNumber).toBe('ORD-2026-0042');
+    expect(mockPrisma.shipment.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          orderId: 'ord-42',
+          trackingAwb: '36636310281573',
+          delhiverySortCode: 'AMD/NAR',
+        }),
+      }),
+    );
+  });
+
   it('simulateTestWebhook exercises the full webhook pipeline and returns 200 OK latency', async () => {
     const res = await service.simulateTestWebhook();
     expect(res.ok).toBe(true);

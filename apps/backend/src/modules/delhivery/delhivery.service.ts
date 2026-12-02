@@ -1595,6 +1595,10 @@ export class DelhiveryService {
     const shipmentNode = payload?.Shipment || payload?.shipment || payload || {};
     const statusObj = shipmentNode?.Status || shipmentNode?.status || {};
     const awb = String(shipmentNode?.AWB || shipmentNode?.awb || '').trim();
+    const referenceNo = String(
+      shipmentNode?.ReferenceNo || shipmentNode?.referenceNo || shipmentNode?.order || '',
+    ).trim();
+    const sortCode = String(shipmentNode?.Sortcode || shipmentNode?.sortcode || '').trim() || null;
     const statusType = String(statusObj.StatusType || 'UD').trim();
     const status = String(statusObj.Status || '').trim();
     const nslCode = shipmentNode?.NSLCode || statusObj.NSLCode || null;
@@ -1654,6 +1658,8 @@ export class DelhiveryService {
 
     const result = await this.applyShipmentScanUpdate({
       awb,
+      referenceNo: referenceNo || null,
+      sortCode,
       statusType,
       status,
       statusCode: statusObj.StatusCode || null,
@@ -1674,13 +1680,17 @@ export class DelhiveryService {
           entityId: awb,
           newState: {
             awb,
+            referenceNo: referenceNo || null,
+            sortCode,
             status,
             statusType,
             nslCode,
             scannedLocation,
             instructions,
             matched: Boolean(result?.matched),
+            autoLinked: Boolean(result?.autoLinked),
             shipmentId: result?.shipmentId || null,
+            orderNumber: result?.orderNumber || null,
             sourceIp: sourceIp || null,
             authMethod,
             latencyMs,
@@ -1694,6 +1704,8 @@ export class DelhiveryService {
     return {
       received: true,
       matched: Boolean(result?.matched),
+      autoLinked: Boolean(result?.autoLinked),
+      orderNumber: result?.orderNumber || null,
       awb,
       authMethod,
       latencyMs,
@@ -1701,13 +1713,13 @@ export class DelhiveryService {
   }
 
   /**
-   * Lists the 25 most recent Delhivery Scan Push webhook receipts & diagnostics
+   * Lists the 50 most recent Delhivery Scan Push webhook receipts & live link status
    */
   async getRecentWebhookLogs() {
     const logs = await this.prisma.auditLog.findMany({
       where: { entityType: 'DelhiveryWebhook' },
       orderBy: { createdAt: 'desc' },
-      take: 25,
+      take: 50,
       select: {
         id: true,
         action: true,
@@ -1717,18 +1729,58 @@ export class DelhiveryService {
       },
     });
 
+    // Cross-check current live Shipment links so recently linked AWBs reflect immediately
+    const uniqueAwbs = Array.from(
+      new Set(
+        logs
+          .map((l) => String(((l.newState || {}) as any).awb || l.entityId || '').trim())
+          .filter((a) => a && a !== 'PING' && a !== 'AUTH_CHECK'),
+      ),
+    );
+
+    const linkedMap = new Map<string, { shipmentId: string; orderNumber: string; customerName: string }>();
+    if (uniqueAwbs.length > 0 && this.prisma.shipment?.findMany) {
+      const linkedShipments = await this.prisma.shipment.findMany({
+        where: { trackingAwb: { in: uniqueAwbs } },
+        select: {
+          id: true,
+          trackingAwb: true,
+          order: {
+            select: {
+              orderNumber: true,
+              customer: { select: { fullName: true } },
+            },
+          },
+        },
+      });
+      for (const s of linkedShipments) {
+        linkedMap.set(s.trackingAwb, {
+          shipmentId: s.id,
+          orderNumber: s.order?.orderNumber || '',
+          customerName: s.order?.customer?.fullName || '',
+        });
+      }
+    }
+
     return logs.map((l) => {
       const state = (l.newState || {}) as Record<string, any>;
+      const awb = String(state.awb || l.entityId || '').trim();
+      const liveLink = linkedMap.get(awb);
       return {
         id: l.id,
         action: l.action,
-        awb: state.awb || l.entityId,
+        awb,
+        referenceNo: state.referenceNo || null,
+        sortCode: state.sortCode || null,
         status: state.status || (state.ping ? 'HEALTH_PING' : 'UNKNOWN'),
         statusType: state.statusType || null,
         nslCode: state.nslCode || null,
         scannedLocation: state.scannedLocation || null,
         instructions: state.instructions || null,
-        matched: Boolean(state.matched),
+        matched: Boolean(liveLink || state.matched),
+        autoLinked: Boolean(state.autoLinked),
+        orderNumber: liveLink?.orderNumber || state.orderNumber || null,
+        customerName: liveLink?.customerName || null,
         sourceIp: state.sourceIp || null,
         authMethod: state.authMethod || null,
         latencyMs: state.latencyMs ?? null,
@@ -1736,6 +1788,113 @@ export class DelhiveryService {
         receivedAt: l.createdAt,
       };
     });
+  }
+
+  /**
+   * Manually links an incoming unmatched Delhivery Webhook AWB to an existing ERP Order
+   * and immediately replays its latest logged Delhivery scan status.
+   */
+  async linkWebhookAwbToOrder(awb: string, orderId: string, user: AuthenticatedUser) {
+    const cleanAwb = String(awb || '').trim();
+    if (!cleanAwb) {
+      throw new BadRequestException('AWB number is required');
+    }
+
+    const existingShipmentByAwb = await this.prisma.shipment.findUnique({
+      where: { trackingAwb: cleanAwb },
+      include: { order: { select: { orderNumber: true } } },
+    });
+    if (existingShipmentByAwb) {
+      throw new BadRequestException(
+        `AWB ${cleanAwb} is already linked to Order ${existingShipmentByAwb.order?.orderNumber || existingShipmentByAwb.orderId}`,
+      );
+    }
+
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      include: { shipment: true, customer: { select: { fullName: true } } },
+    });
+    if (!order) {
+      throw new NotFoundException(`Order with ID ${orderId} not found`);
+    }
+    if (order.shipment) {
+      throw new BadRequestException(
+        `Order ${order.orderNumber} already has AWB ${order.shipment.trackingAwb} linked.`,
+      );
+    }
+
+    // Check most recent webhook log for this AWB to replay its scan status
+    const latestLog = await this.prisma.auditLog.findFirst({
+      where: {
+        entityType: 'DelhiveryWebhook',
+        entityId: cleanAwb,
+        action: 'DELHIVERY_SCAN_PUSH_RECEIVED',
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    const logState = (latestLog?.newState || {}) as Record<string, any>;
+
+    const createdShipment = await this.prisma.$transaction(async (tx) => {
+      const shp = await tx.shipment.create({
+        data: {
+          orderId: order.id,
+          courierPartner: 'Delhivery',
+          trackingAwb: cleanAwb,
+          trackingUrl: `https://www.delhivery.com/track/package/${cleanAwb}`,
+          delhiverySortCode: logState.sortCode || null,
+          status: ShipmentStatus.MANIFESTED,
+          dispatchedAt: latestLog?.createdAt || new Date(),
+        },
+      });
+
+      if (order.status === OrderStatus.CONFIRMED || order.status === OrderStatus.PROCESSING) {
+        await tx.order.update({
+          where: { id: order.id },
+          data: { status: OrderStatus.SHIPPED },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          userId: user.id,
+          action: 'DELHIVERY_WEBHOOK_AWB_LINKED',
+          entityType: 'Shipment',
+          entityId: shp.id,
+          newState: {
+            awb: cleanAwb,
+            orderId: order.id,
+            orderNumber: order.orderNumber,
+            linkedBy: user.employeeCode,
+          },
+        },
+      });
+
+      return shp;
+    });
+
+    // Replay latest webhook scan so OFD / Delivered / RTO transitions trigger immediately
+    if (latestLog && logState.status) {
+      await this.applyShipmentScanUpdate({
+        awb: cleanAwb,
+        statusType: logState.statusType || 'UD',
+        status: logState.status,
+        nslCode: logState.nslCode || null,
+        scannedLocation: logState.scannedLocation || null,
+        instructions: logState.instructions || null,
+        scanDateTime: latestLog.createdAt,
+        rawPayload: logState,
+      });
+    }
+
+    return {
+      success: true,
+      shipmentId: createdShipment.id,
+      awb: cleanAwb,
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      customerName: order.customer?.fullName || '',
+      replayedStatus: logState.status || 'MANIFESTED',
+    };
   }
 
   /**
@@ -1846,6 +2005,8 @@ export class DelhiveryService {
    */
   private async applyShipmentScanUpdate(input: {
     awb: string;
+    referenceNo?: string | null;
+    sortCode?: string | null;
     statusType: string;
     status: string;
     statusCode?: string | null;
@@ -1858,7 +2019,7 @@ export class DelhiveryService {
     scansList?: any[];
     rawPayload?: any;
   }) {
-    const shipment = await this.prisma.shipment.findUnique({
+    let shipment = await this.prisma.shipment.findUnique({
       where: { trackingAwb: input.awb },
       include: {
         order: {
@@ -1870,9 +2031,63 @@ export class DelhiveryService {
       },
     });
 
+    let autoLinked = false;
+
+    // Auto-link Delhivery One portal shipments to ERP Orders when ReferenceNo matches Order.orderNumber!
+    if (
+      !shipment &&
+      input.referenceNo &&
+      input.referenceNo !== 'WEBHOOK-SELF-TEST' &&
+      this.prisma.order?.findFirst
+    ) {
+      const cleanRef = input.referenceNo.trim();
+      const matchedOrder = await this.prisma.order.findFirst({
+        where: {
+          shipment: null,
+          status: { notIn: [OrderStatus.CANCELLED] },
+          OR: [
+            { orderNumber: { equals: cleanRef, mode: 'insensitive' } },
+            ...(cleanRef.length >= 4
+              ? [{ orderNumber: { endsWith: `-${cleanRef}`, mode: 'insensitive' as const } }]
+              : []),
+          ],
+        },
+        include: {
+          items: true,
+          customer: { include: { convertedFrom: true } },
+        },
+      });
+
+      if (matchedOrder && this.prisma.shipment?.create) {
+        shipment = await this.prisma.shipment.create({
+          data: {
+            orderId: matchedOrder.id,
+            courierPartner: 'Delhivery',
+            trackingAwb: input.awb,
+            trackingUrl: `https://www.delhivery.com/track/package/${input.awb}`,
+            delhiverySortCode: input.sortCode || null,
+            status: ShipmentStatus.MANIFESTED,
+            dispatchedAt: input.scanDateTime || new Date(),
+          },
+          include: {
+            order: {
+              include: {
+                items: true,
+                customer: { include: { convertedFrom: true } },
+              },
+            },
+          },
+        });
+        autoLinked = true;
+        this.logger.log(
+          `Auto-linked Delhivery Webhook AWB ${input.awb} to ERP Order ${matchedOrder.orderNumber} via ReferenceNo "${cleanRef}".`,
+        );
+      }
+    }
+
     if (!shipment) {
       this.logger.debug(`Received Delhivery scan for unknown AWB ${input.awb}; logged cleanly.`);
-      return { matched: false };
+      return { matched: false, autoLinked: false, orderNumber: null };
     }
 
     const mapped = mapDelhiveryCompositeStatus({
@@ -1946,6 +2161,20 @@ export class DelhiveryService {
             : {}),
         },
       });
+
+      // 2b. If newly auto-linked via webhook and order not yet SHIPPED/DELIVERED/RETURNED, promote Order to SHIPPED
+      if (
+        autoLinked &&
+        mapped.targetOrderStatus !== OrderStatus.DELIVERED &&
+        !mapped.openRtoReturnCase &&
+        (shipment.order.status === OrderStatus.CONFIRMED ||
+          shipment.order.status === OrderStatus.PROCESSING)
+      ) {
+        await tx.order.update({
+          where: { id: shipment.orderId },
+          data: { status: OrderStatus.SHIPPED },
+        });
+      }
 
       // 3. Forward Delivery Fulfillment (DL:Delivered) — Idempotent inventory guard!
       if (mapped.targetOrderStatus === OrderStatus.DELIVERED) {
@@ -2058,7 +2287,12 @@ export class DelhiveryService {
       }
     });
 
-    return { matched: true, shipmentId: shipment.id };
+    return {
+      matched: true,
+      autoLinked,
+      shipmentId: shipment.id,
+      orderNumber: shipment.order?.orderNumber || null,
+    };
   }
 
   /**
