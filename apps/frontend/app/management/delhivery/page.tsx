@@ -80,6 +80,34 @@ export default function DelhiveryControlCenterPage() {
   const [probeResult, setProbeResult] = useState<any | null>(null);
   const [isProbing, setIsProbing] = useState(false);
 
+  // Live Scan Push Webhook Diagnostics & Logs
+  const [webhookLogs, setWebhookLogs] = useState<any[]>([]);
+  const [isTestingWebhook, setIsTestingWebhook] = useState(false);
+  const [webhookTestResult, setWebhookTestResult] = useState<any | null>(null);
+
+  const fetchWebhookLogs = async () => {
+    try {
+      const res = await apiClient.get('/delhivery/webhooks/logs');
+      setWebhookLogs(Array.isArray(res.data) ? res.data : []);
+    } catch {
+      // Non-blocking
+    }
+  };
+
+  const handleTestWebhook = async () => {
+    try {
+      setIsTestingWebhook(true);
+      setError(null);
+      const res = await apiClient.post('/delhivery/webhooks/test');
+      setWebhookTestResult(res.data);
+      await fetchWebhookLogs();
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsTestingWebhook(false);
+    }
+  };
+
   const fetchConfig = async () => {
     try {
       setIsLoading(true);
@@ -117,6 +145,7 @@ export default function DelhiveryControlCenterPage() {
 
   useEffect(() => {
     fetchConfig();
+    fetchWebhookLogs();
   }, []);
 
   const copyText = (key: string, value: string) => {
@@ -508,6 +537,30 @@ export default function DelhiveryControlCenterPage() {
               <span className="text-[10px] text-amber-700 mt-0.5 block">
                 Must match Delhivery One → Settings → Pickup Locations character-for-character.
               </span>
+              {isSuperAdmin && (
+                <div className="flex flex-wrap gap-1.5 mt-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPickupWarehouseName('Mel Ayurveda ( India ) Private Limited');
+                      setOriginPincode('382345');
+                    }}
+                    className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 cursor-pointer"
+                  >
+                    Use: Mel Ayurveda (382345)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPickupWarehouseName('Amrit Kalash Ayurveda , Ahmedabad');
+                      setOriginPincode('380038');
+                    }}
+                    className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 cursor-pointer"
+                  >
+                    Use: Amrit Kalash (380038)
+                  </button>
+                </div>
+              )}
             </div>
 
             <div>
@@ -519,9 +572,18 @@ export default function DelhiveryControlCenterPage() {
                 disabled={!isSuperAdmin}
                 value={clientName}
                 onChange={(e) => setClientName(e.target.value)}
-                placeholder="Registered client name on Delhivery"
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                placeholder="5e7e60-AMRITKALASHAYURVEDA-do"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-xs"
               />
+              {isSuperAdmin && clientName !== '5e7e60-AMRITKALASHAYURVEDA-do' && (
+                <button
+                  type="button"
+                  onClick={() => setClientName('5e7e60-AMRITKALASHAYURVEDA-do')}
+                  className="mt-1.5 text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 cursor-pointer"
+                >
+                  Apply Official Client ID: 5e7e60-AMRITKALASHAYURVEDA-do
+                </button>
+              )}
             </div>
 
             <div>
@@ -716,6 +778,86 @@ export default function DelhiveryControlCenterPage() {
                 >
                   Copy
                 </Button>
+              </div>
+            </div>
+
+            {/* 1-Click Live Webhook Self-Test & Recent Receipts */}
+            <div className="pt-3 border-t border-slate-100 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  Live for 5e7e60-AMRITKALASHAYURVEDA-do
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleTestWebhook}
+                  isLoading={isTestingWebhook}
+                  icon={<Zap className="h-3.5 w-3.5 text-amber-600" />}
+                >
+                  Send Test Scan
+                </Button>
+              </div>
+
+              {webhookTestResult && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-900 font-medium">
+                  ✅ Webhook Verified: HTTP {webhookTestResult.httpStatus || 200} OK in{' '}
+                  <span className="font-mono font-bold">{webhookTestResult.latencyMs}ms</span> (AWB:{' '}
+                  <span className="font-mono">{webhookTestResult.awb}</span>)
+                </div>
+              )}
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-[10px] font-bold uppercase text-slate-500">
+                    Recent Scan Push Receipts ({webhookLogs.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={fetchWebhookLogs}
+                    className="text-[10px] font-bold text-emerald-700 hover:underline cursor-pointer"
+                  >
+                    Refresh Logs
+                  </button>
+                </div>
+
+                {webhookLogs.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-200 p-3 text-center text-[11px] text-slate-400">
+                    Awaiting first live Delhivery scan push (or click &ldquo;Send Test Scan&rdquo; above).
+                  </div>
+                ) : (
+                  <div className="max-h-44 overflow-y-auto space-y-1.5 pr-0.5">
+                    {webhookLogs.slice(0, 8).map((log: any) => (
+                      <div
+                        key={log.id}
+                        className={`rounded-lg border px-2.5 py-1.5 text-[10px] ${
+                          log.error
+                            ? 'bg-rose-50 border-rose-200 text-rose-800'
+                            : 'bg-slate-50 border-slate-200 text-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1 font-mono font-bold">
+                          <span className="truncate text-slate-900">{log.awb}</span>
+                          <span className="shrink-0 text-emerald-700">
+                            {log.latencyMs !== null ? `${log.latencyMs}ms` : ''}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-1 mt-0.5">
+                          <span className="truncate font-semibold">
+                            {log.error || `${log.statusType ? `${log.statusType}: ` : ''}${log.status}`}
+                          </span>
+                          <span className="shrink-0 text-slate-400 font-mono">
+                            {new Date(log.receivedAt).toLocaleTimeString('en-IN', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           </div>

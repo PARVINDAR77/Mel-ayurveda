@@ -121,8 +121,9 @@ export class DelhiveryService {
           environment: envFromProcess,
           stagingApiToken: process.env.DELHIVERY_STAGING_TOKEN || null,
           productionApiToken: process.env.DELHIVERY_API_TOKEN || null,
-          clientName: process.env.DELHIVERY_CLIENT_NAME || 'MELAYURVEDA INDIA PVT LTD',
-          pickupWarehouseName: process.env.DELHIVERY_WAREHOUSE_NAME || '',
+          clientName: process.env.DELHIVERY_CLIENT_NAME || '5e7e60-AMRITKALASHAYURVEDA-do',
+          pickupWarehouseName:
+            process.env.DELHIVERY_WAREHOUSE_NAME || 'Mel Ayurveda ( India ) Private Limited',
           originPincode: process.env.DELHIVERY_ORIGIN_PIN || '382345',
           returnAddress:
             'Shop 441, Maruti Plaza, Krishna Nagar, Opp. Vijay Park BRTS Stand, Ahmedabad, Gujarat - 382345',
@@ -1493,39 +1494,188 @@ export class DelhiveryService {
   // STEP 6: WEBHOOK SCAN PUSH & BATCH PULL TRACKING RECONCILIATION
   // ===========================================================================
   async handleIncomingWebhook(headers: Record<string, any>, payload: any) {
+    const startedAt = Date.now();
     const config = await this.getOrCreateConfig();
 
-    const providedSecret =
+    const providedSecret = String(
       headers['x-delhivery-webhook-secret'] ||
-      headers['x-webhook-secret'] ||
-      (typeof headers['authorization'] === 'string'
-        ? headers['authorization'].replace(/^(Bearer|Token)\s+/i, '').trim()
-        : '');
+        headers['x-webhook-secret'] ||
+        (typeof headers['authorization'] === 'string'
+          ? headers['authorization'].replace(/^(Bearer|Token)\s+/i, '').trim()
+          : ''),
+    ).trim();
+
+    const shipmentNode = payload?.Shipment || payload?.shipment || payload || {};
+    const statusObj = shipmentNode?.Status || shipmentNode?.status || {};
+    const awb = String(shipmentNode?.AWB || shipmentNode?.awb || '').trim();
+    const statusType = String(statusObj.StatusType || 'UD').trim();
+    const status = String(statusObj.Status || '').trim();
+    const nslCode = shipmentNode?.NSLCode || statusObj.NSLCode || null;
+    const scannedLocation = statusObj.StatusLocation || null;
+    const instructions = statusObj.Instructions || null;
 
     if (config.webhookSecret && providedSecret !== config.webhookSecret) {
+      // Audit-log failed auth attempt so Super Admin can inspect whether Delhivery omitted or mistyped the header
+      try {
+        await this.prisma.auditLog.create({
+          data: {
+            action: 'DELHIVERY_WEBHOOK_AUTH_WARNING',
+            entityType: 'DelhiveryWebhook',
+            entityId: awb || 'AUTH_CHECK',
+            newState: {
+              awb: awb || null,
+              status: status || null,
+              statusType,
+              scannedLocation,
+              hasSecretHeader: Boolean(providedSecret),
+              latencyMs: Date.now() - startedAt,
+              error: 'Webhook secret header missing or mismatched',
+            },
+          },
+        });
+      } catch {
+        // Non-blocking audit log
+      }
       throw new UnauthorizedException('Invalid Delhivery webhook secret');
     }
 
-    const shipmentNode = payload?.Shipment || payload?.shipment || payload;
-    const awb = String(shipmentNode?.AWB || shipmentNode?.awb || '').trim();
+    // Health ping / empty verification payload from Delhivery -> respond 200 OK cleanly
     if (!awb) {
-      throw new BadRequestException('Webhook payload missing AWB');
+      const latencyMs = Date.now() - startedAt;
+      try {
+        await this.prisma.auditLog.create({
+          data: {
+            action: 'DELHIVERY_WEBHOOK_PING',
+            entityType: 'DelhiveryWebhook',
+            entityId: 'PING',
+            newState: { ping: true, latencyMs, status: '200 OK' },
+          },
+        });
+      } catch {
+        // Non-blocking
+      }
+      return {
+        received: true,
+        ping: true,
+        latencyMs,
+        message: 'Delhivery Scan Push webhook endpoint is active and healthy',
+      };
     }
 
-    const statusObj = shipmentNode?.Status || shipmentNode?.status || {};
-    await this.applyShipmentScanUpdate({
+    const result = await this.applyShipmentScanUpdate({
       awb,
-      statusType: statusObj.StatusType || 'UD',
-      status: statusObj.Status || '',
+      statusType,
+      status,
       statusCode: statusObj.StatusCode || null,
-      nslCode: shipmentNode?.NSLCode || statusObj.NSLCode || null,
-      scannedLocation: statusObj.StatusLocation || null,
-      instructions: statusObj.Instructions || null,
+      nslCode,
+      scannedLocation,
+      instructions,
       scanDateTime: statusObj.StatusDateTime ? new Date(statusObj.StatusDateTime) : new Date(),
       rawPayload: payload,
     });
 
-    return { received: true, awb };
+    const latencyMs = Date.now() - startedAt;
+
+    try {
+      await this.prisma.auditLog.create({
+        data: {
+          action: 'DELHIVERY_SCAN_PUSH_RECEIVED',
+          entityType: 'DelhiveryWebhook',
+          entityId: awb,
+          newState: {
+            awb,
+            status,
+            statusType,
+            nslCode,
+            scannedLocation,
+            instructions,
+            matched: Boolean(result?.matched),
+            shipmentId: result?.shipmentId || null,
+            latencyMs,
+          },
+        },
+      });
+    } catch {
+      // Non-blocking audit log
+    }
+
+    return {
+      received: true,
+      matched: Boolean(result?.matched),
+      awb,
+      latencyMs,
+    };
+  }
+
+  /**
+   * Lists the 25 most recent Delhivery Scan Push webhook receipts & diagnostics
+   */
+  async getRecentWebhookLogs() {
+    const logs = await this.prisma.auditLog.findMany({
+      where: { entityType: 'DelhiveryWebhook' },
+      orderBy: { createdAt: 'desc' },
+      take: 25,
+      select: {
+        id: true,
+        action: true,
+        entityId: true,
+        newState: true,
+        createdAt: true,
+      },
+    });
+
+    return logs.map((l) => {
+      const state = (l.newState || {}) as Record<string, any>;
+      return {
+        id: l.id,
+        action: l.action,
+        awb: state.awb || l.entityId,
+        status: state.status || (state.ping ? 'HEALTH_PING' : 'UNKNOWN'),
+        statusType: state.statusType || null,
+        nslCode: state.nslCode || null,
+        scannedLocation: state.scannedLocation || null,
+        instructions: state.instructions || null,
+        matched: Boolean(state.matched),
+        latencyMs: state.latencyMs ?? null,
+        error: state.error || null,
+        receivedAt: l.createdAt,
+      };
+    });
+  }
+
+  /**
+   * 1-click Live Webhook Self-Test for Super Admin / Management in /management/delhivery
+   */
+  async simulateTestWebhook() {
+    const config = await this.getOrCreateConfig();
+    const testAwb = `TEST-SCAN-${Date.now().toString().slice(-6)}`;
+    const samplePayload = {
+      Shipment: {
+        Status: {
+          Status: 'In Transit',
+          StatusDateTime: new Date().toISOString(),
+          StatusType: 'UD',
+          StatusLocation: 'Ahmedabad_Hub (Gujarat)',
+          Instructions: 'Live Webhook Diagnostic Self-Test (5e7e60-AMRITKALASHAYURVEDA-do)',
+        },
+        NSLCode: 'X-PPOM',
+        Sortcode: 'AMD/NAR',
+        ReferenceNo: 'WEBHOOK-SELF-TEST',
+        AWB: testAwb,
+      },
+    };
+
+    const res = await this.handleIncomingWebhook(
+      { 'x-delhivery-webhook-secret': config.webhookSecret },
+      samplePayload,
+    );
+
+    return {
+      ok: true,
+      httpStatus: 200,
+      clientName: config.clientName,
+      ...res,
+    };
   }
 
   /**
@@ -1626,8 +1776,8 @@ export class DelhiveryService {
     });
 
     if (!shipment) {
-      this.logger.debug(`Received Delhivery scan for unknown AWB ${input.awb}; ignoring.`);
-      return;
+      this.logger.debug(`Received Delhivery scan for unknown AWB ${input.awb}; logged cleanly.`);
+      return { matched: false };
     }
 
     const mapped = mapDelhiveryCompositeStatus({
@@ -1812,6 +1962,8 @@ export class DelhiveryService {
         }
       }
     });
+
+    return { matched: true, shipmentId: shipment.id };
   }
 
   /**

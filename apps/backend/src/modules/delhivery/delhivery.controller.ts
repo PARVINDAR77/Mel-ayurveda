@@ -173,7 +173,21 @@ export class DelhiveryController {
     return this.delhiveryService.cancelShipment(shipmentId, user);
   }
 
-  // Step 6: Live Tracking Sync & Timeline
+  // Step 6: Live Tracking Sync, Webhook Diagnostics & Timeline
+  @Get('webhooks/logs')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'List 25 most recent Delhivery Scan Push webhook receipts and diagnostics' })
+  async getWebhookLogs() {
+    return this.delhiveryService.getRecentWebhookLogs();
+  }
+
+  @Post('webhooks/test')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'Run a 1-click live Scan Push webhook self-test and return latency' })
+  async testWebhook() {
+    return this.delhiveryService.simulateTestWebhook();
+  }
+
   @Post('sync-tracking')
   @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.SALESPERSON)
   @ApiOperation({ summary: 'Pull latest Delhivery tracking scans (single shipment or batch 50)' })
