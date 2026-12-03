@@ -102,6 +102,31 @@ export default function CourierDispatchPage() {
 
   // Inspect Consignment Drawer state
   const [inspectingShipment, setInspectingShipment] = useState<any | null>(null);
+  const [drawerFeedback, setDrawerFeedback] = useState<{
+    type: 'error' | 'success';
+    message: string;
+  } | null>(null);
+
+  // Active Delhivery Config & Unfiltered KPI Totals (so filters never mutate KPI cards)
+  const [delhiveryConfig, setDelhiveryConfig] = useState<{
+    pickupWarehouseName?: string;
+    originPincode?: string;
+    environment?: string;
+  } | null>(null);
+  const [kpiTotals, setKpiTotals] = useState<{
+    total: number;
+    inTransit: number;
+    delivered: number;
+  } | null>(null);
+
+  const fetchDelhiveryConfig = async () => {
+    try {
+      const res = await apiClient.get('/delhivery/config');
+      setDelhiveryConfig(res.data || null);
+    } catch {
+      // Non-blocking
+    }
+  };
 
   const fetchReadyOrders = async () => {
     try {
@@ -126,7 +151,19 @@ export default function CourierDispatchPage() {
       params.append('limit', '100');
 
       const res = await apiClient.get(`/dispatch?${params.toString()}`);
-      setShipments(res.data?.data || res.data || []);
+      const list = res.data?.data || res.data || [];
+      setShipments(list);
+
+      // Update unfiltered KPI totals whenever viewing ALL consignments
+      if (!statusFilter || statusFilter === 'ALL') {
+        setKpiTotals({
+          total: list.length,
+          inTransit: list.filter(
+            (s: any) => s.status === 'IN_TRANSIT' || s.status === 'MANIFESTED',
+          ).length,
+          delivered: list.filter((s: any) => s.status === 'DELIVERED').length,
+        });
+      }
     } catch (err: any) {
       setError(getErrorMessage(err));
     } finally {
@@ -137,10 +174,12 @@ export default function CourierDispatchPage() {
   const refreshAll = () => {
     fetchReadyOrders();
     fetchShipments();
+    fetchDelhiveryConfig();
   };
 
   useEffect(() => {
     fetchReadyOrders();
+    fetchDelhiveryConfig();
   }, []);
 
   useEffect(() => {
@@ -311,14 +350,23 @@ export default function CourierDispatchPage() {
     try {
       setPrintingShipmentId(shipment.id);
       setError(null);
+      setDrawerFeedback(null);
       const res = await apiClient.get(`/delhivery/shipment/${shipment.id}/label?size=${size}`);
       if (res.data?.pdfDownloadUrl) {
         window.open(res.data.pdfDownloadUrl, '_blank', 'noopener,noreferrer');
+        setDrawerFeedback({
+          type: 'success',
+          message: `Opened Delhivery ${size} shipping label PDF for AWB ${shipment.trackingAwb}.`,
+        });
       } else {
-        setError('Delhivery did not return a PDF label URL for this waybill yet.');
+        const msg = 'Delhivery did not return a PDF label URL for this waybill yet (live-manifested Delhivery AWBs generate official PDFs automatically).';
+        setError(msg);
+        setDrawerFeedback({ type: 'error', message: msg });
       }
     } catch (err: any) {
-      setError(getErrorMessage(err));
+      const msg = getErrorMessage(err);
+      setError(msg);
+      setDrawerFeedback({ type: 'error', message: msg });
     } finally {
       setPrintingShipmentId(null);
     }
@@ -328,6 +376,7 @@ export default function CourierDispatchPage() {
     try {
       setCancellingShipmentId(shipment.id);
       setError(null);
+      setDrawerFeedback(null);
       const res = await apiClient.post(`/delhivery/shipment/${shipment.id}/cancel`, {});
       setSuccessMsg(
         `Delhivery Shipment ${shipment.trackingAwb} cancelled (${res.data.newStatus}).`,
@@ -335,7 +384,9 @@ export default function CourierDispatchPage() {
       setInspectingShipment(null);
       refreshAll();
     } catch (err: any) {
-      setError(getErrorMessage(err));
+      const msg = getErrorMessage(err);
+      setError(msg);
+      setDrawerFeedback({ type: 'error', message: msg });
     } finally {
       setCancellingShipmentId(null);
     }
@@ -904,7 +955,10 @@ export default function CourierDispatchPage() {
             <Truck className="h-4 w-4 text-blue-600" />
           </div>
           <div className="mt-2 text-2xl font-black text-blue-950 font-mono">
-            {shipments.filter((s) => s.status === 'IN_TRANSIT' || s.status === 'MANIFESTED').length}
+            {kpiTotals
+              ? kpiTotals.inTransit
+              : shipments.filter((s) => s.status === 'IN_TRANSIT' || s.status === 'MANIFESTED')
+                  .length}
           </div>
           <p className="mt-0.5 text-[11px] text-blue-700 flex items-center justify-between">
             <span>On the road with courier</span>
@@ -932,7 +986,9 @@ export default function CourierDispatchPage() {
             <CheckCircle2 className="h-4 w-4 text-emerald-600" />
           </div>
           <div className="mt-2 text-2xl font-black text-emerald-950 font-mono">
-            {shipments.filter((s) => s.status === 'DELIVERED').length}
+            {kpiTotals
+              ? kpiTotals.delivered
+              : shipments.filter((s) => s.status === 'DELIVERED').length}
           </div>
           <p className="mt-0.5 text-[11px] text-emerald-700 flex items-center justify-between">
             <span>Fulfilled & customer delivered</span>
@@ -960,7 +1016,7 @@ export default function CourierDispatchPage() {
             <Package className="h-4 w-4 text-slate-500" />
           </div>
           <div className="mt-2 text-2xl font-black text-slate-900 font-mono">
-            {shipments.length}
+            {kpiTotals ? kpiTotals.total : shipments.length}
           </div>
           <p className="mt-0.5 text-[11px] text-slate-500 flex items-center justify-between">
             <span>All historical shipments</span>
@@ -1012,7 +1068,7 @@ export default function CourierDispatchPage() {
                   : 'bg-slate-200 text-slate-700'
               }`}
             >
-              {shipments.length}
+              {kpiTotals ? kpiTotals.total : shipments.length}
             </span>
           </button>
         </div>
@@ -1327,13 +1383,34 @@ export default function CourierDispatchPage() {
       {/* CONSIGNMENT INSPECTION DRAWER */}
       <Drawer
         isOpen={!!inspectingShipment}
-        onClose={() => setInspectingShipment(null)}
+        onClose={() => {
+          setInspectingShipment(null);
+          setDrawerFeedback(null);
+        }}
         title="Consignment Dispatch Details"
         subtitle={`AWB: ${inspectingShipment?.trackingAwb} • ${inspectingShipment?.courierPartner}`}
         width="xl"
       >
         {inspectingShipment && (
           <div className="p-6 space-y-6 text-xs">
+            {drawerFeedback && (
+              <div
+                className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold flex items-center justify-between gap-2 ${
+                  drawerFeedback.type === 'error'
+                    ? 'bg-amber-50 border-amber-300 text-amber-900'
+                    : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                }`}
+              >
+                <span>{drawerFeedback.message}</span>
+                <button
+                  type="button"
+                  onClick={() => setDrawerFeedback(null)}
+                  className="text-[11px] font-black opacity-70 hover:opacity-100 cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
             {/* Courier & Transit Status Banner */}
             <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-3">
               <div className="flex items-center justify-between">
@@ -1815,6 +1892,22 @@ export default function CourierDispatchPage() {
 
           {manifestMode === 'DELHIVERY_API' ? (
             <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+              {/* Active Pickup Warehouse Confirmation Badge */}
+              {delhiveryConfig?.pickupWarehouseName && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white border border-emerald-200 px-2.5 py-1.5 text-[11px]">
+                  <span className="text-slate-600 font-semibold">
+                    Pickup Warehouse:{' '}
+                    <strong className="font-mono text-emerald-900">
+                      {delhiveryConfig.pickupWarehouseName}
+                    </strong>
+                  </span>
+                  <span className="font-mono text-[10px] font-bold text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
+                    Pin {delhiveryConfig.originPincode || '382345'} •{' '}
+                    {(delhiveryConfig.environment || 'production').toUpperCase()}
+                  </span>
+                </div>
+              )}
+
               {/* Live Pincode Serviceability & Rate Banner */}
               {isCheckingLogistics ? (
                 <div className="text-[11px] text-slate-500">
@@ -2008,6 +2101,19 @@ export default function CourierDispatchPage() {
         maxWidth="sm"
       >
         <form onSubmit={handleRaisePickupSubmit} className="space-y-4 text-xs">
+          {delhiveryConfig?.pickupWarehouseName && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 space-y-0.5">
+              <div className="text-[10px] font-black uppercase tracking-wider text-emerald-800">
+                Active Pickup Warehouse ({(delhiveryConfig.environment || 'production').toUpperCase()})
+              </div>
+              <div className="font-mono font-bold text-slate-900 text-xs">
+                {delhiveryConfig.pickupWarehouseName}
+              </div>
+              <div className="font-mono text-[10px] text-emerald-800">
+                Origin Pincode: {delhiveryConfig.originPincode || '382345'}
+              </div>
+            </div>
+          )}
           <div>
             <label className="block font-bold text-slate-700 mb-1">Pickup Date *</label>
             <input

@@ -986,11 +986,24 @@ export default function DelhiveryControlCenterPage() {
                 Live Delhivery Webhook Auto-Sync Feed &amp; AWB Linker
               </h3>
               <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">
-                Read-Only Auto-Sync LIVE
+                {config?.isTokenConfigured
+                  ? 'Production API + Webhook LIVE'
+                  : 'Read-Only Auto-Sync LIVE'}
               </span>
             </div>
             <p className="text-[11px] text-emerald-100/80 mt-1">
-              Tip: Enter your ERP Order # (e.g. <span className="font-mono font-bold text-amber-300">ORD-2026-0042</span>) as the Reference/Order ID on Delhivery One to auto-link shipments, OFD calls, Delivered COD &amp; RTOs — or click <strong>Link to Order</strong> on any live AWB below. Outbound Pickup Scheduling (PUR) &amp; auto-AWBs activate once your Live API Token is saved above.
+              {config?.isTokenConfigured ? (
+                <>
+                  Live two-way Delhivery integration active: auto-AWBs, 4-Up labels, and Pickup Scheduling (PUR) are live in{' '}
+                  <strong>Courier Dispatch</strong>, while real-time scans stream below with automatic{' '}
+                  <span className="font-mono font-bold text-amber-300">ReferenceNo</span> order linking &amp; 1-click manual link.
+                </>
+              ) : (
+                <>
+                  Tip: Enter your ERP Order # (e.g.{' '}
+                  <span className="font-mono font-bold text-amber-300">ORD-2026-0042</span>) as the Reference/Order ID on Delhivery One to auto-link shipments, OFD calls, Delivered COD &amp; RTOs — or click <strong>Link to Order</strong> on any live AWB below. Outbound Pickup Scheduling (PUR) &amp; auto-AWBs activate once your Live API Token is saved above.
+                </>
+              )}
             </p>
           </div>
           <Button
