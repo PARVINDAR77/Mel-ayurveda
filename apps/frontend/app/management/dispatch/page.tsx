@@ -481,7 +481,7 @@ export default function CourierDispatchPage() {
       case 'RTO':
         return <Badge variant="danger">RTO / RETURNED</Badge>;
       case 'CANCELLED':
-        return <Badge variant="slate">CANCELLED</Badge>;
+        return <Badge variant="danger">CANCELLED ON DELHIVERY</Badge>;
       default:
         return <Badge variant="slate">{status}</Badge>;
     }
@@ -524,9 +524,12 @@ export default function CourierDispatchPage() {
     return readyOrders.find((o) => o.id === selectedOrderId) || null;
   }, [readyOrders, selectedOrderId]);
 
-  // Filtered Dispatch History Shipments
+  // Filtered Dispatch History Shipments (Hide CANCELLED from Active Dispatches unless Cancelled tab selected)
   const filteredShipments = useMemo(() => {
     return shipments.filter((item) => {
+      if (statusFilter === 'ALL' && (item.status === 'CANCELLED' || item.order?.status === 'CANCELLED')) {
+        return false;
+      }
       // Courier filter
       if (historyCourierFilter !== 'ALL' && item.courierPartner !== historyCourierFilter) {
         return false;
@@ -1274,11 +1277,12 @@ export default function CourierDispatchPage() {
               {/* Status Filter Tabs (no-scrollbar applied) */}
               <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs overflow-x-auto no-scrollbar w-fit">
                 {[
-                  { id: 'ALL', label: 'All Records' },
+                  { id: 'ALL', label: 'Active Dispatches' },
                   { id: 'IN_TRANSIT', label: 'In Transit' },
                   { id: 'DELIVERED', label: 'Delivered' },
                   { id: 'MANIFESTED', label: 'Manifested' },
                   { id: 'RTO', label: 'RTO' },
+                  { id: 'CANCELLED', label: 'Cancelled' },
                 ].map((st) => (
                   <button
                     key={st.id}

@@ -1005,7 +1005,14 @@ export class DelhiveryService {
   async cancelShipment(shipmentId: string, user: AuthenticatedUser) {
     const shipment = await this.prisma.shipment.findUnique({
       where: { id: shipmentId },
-      include: { order: { include: { items: true } } },
+      include: {
+        order: {
+          include: {
+            items: true,
+            customer: { include: { convertedFrom: true } },
+          },
+        },
+      },
     });
     if (!shipment) throw new NotFoundException(`Shipment ${shipmentId} not found`);
 
@@ -1031,6 +1038,7 @@ export class DelhiveryService {
         where: { id: shipment.id },
         data: {
           status: isPrePickup ? ShipmentStatus.CANCELLED : ShipmentStatus.RTO_IN_TRANSIT,
+          delhiveryRawStatus: isPrePickup ? 'Cancelled' : 'RTO Initiated',
           delhiveryInstructions: isPrePickup
             ? 'Cancelled pre-pickup via Delhivery API'
             : 'Cancelled in-transit (converting to RTO)',
@@ -1038,25 +1046,48 @@ export class DelhiveryService {
       });
 
       if (isPrePickup) {
-        // Restore reserved stock back to available warehouse pool since box never left warehouse
+        const cancelNote = `[DELHIVERY CANCELLED] AWB ${shipment.trackingAwb} cancelled pre-pickup via Delhivery API by ${user.employeeCode}. Removed from dispatch & stock restored.`;
+        const existingNotes = shipment.order.notes || '';
+        const nextNotes = existingNotes.includes(cancelNote)
+          ? existingNotes
+          : [existingNotes, cancelNote].filter(Boolean).join('\n');
+
+        await tx.order.update({
+          where: { id: shipment.orderId },
+          data: {
+            status: OrderStatus.CANCELLED,
+            notes: nextNotes,
+          },
+        });
+
+        // Restore reserved stock back to available warehouse pool since box never left warehouse (idempotent)
         for (const item of shipment.order.items) {
           const inv = await tx.inventory.findUnique({ where: { productId: item.productId } });
           if (inv) {
-            const newAvailable = inv.availableQuantity + item.quantity;
-            const newReserved = Math.max(0, inv.reservedQuantity - item.quantity);
-            await tx.inventory.update({
-              where: { id: inv.id },
-              data: { availableQuantity: newAvailable, reservedQuantity: newReserved },
-            });
-            await tx.inventoryTransaction.create({
-              data: {
+            const alreadyRestocked = await tx.inventoryTransaction.findFirst({
+              where: {
                 inventoryId: inv.id,
                 type: InventoryTxType.ORDER_CANCELLED,
-                quantity: item.quantity,
-                balanceAfter: newAvailable,
-                notes: `Pre-pickup Delhivery shipment ${shipment.trackingAwb} cancelled`,
+                notes: { contains: shipment.order.orderNumber },
               },
             });
+            if (!alreadyRestocked) {
+              const newAvailable = inv.availableQuantity + item.quantity;
+              const newReserved = Math.max(0, inv.reservedQuantity - item.quantity);
+              await tx.inventory.update({
+                where: { id: inv.id },
+                data: { availableQuantity: newAvailable, reservedQuantity: newReserved },
+              });
+              await tx.inventoryTransaction.create({
+                data: {
+                  inventoryId: inv.id,
+                  type: InventoryTxType.ORDER_CANCELLED,
+                  quantity: item.quantity,
+                  balanceAfter: newAvailable,
+                  notes: `Pre-pickup Delhivery shipment ${shipment.trackingAwb} cancelled for Order ${shipment.order.orderNumber}`,
+                },
+              });
+            }
           }
         }
       }
@@ -1071,6 +1102,14 @@ export class DelhiveryService {
         },
       });
     });
+
+    if (isPrePickup) {
+      await this.notifyOrderCancelledOnDelhivery(
+        shipment.order,
+        shipment.trackingAwb,
+        'Cancelled pre-pickup via Delhivery API',
+      );
+    }
 
     return {
       cancelled: true,
@@ -2088,10 +2127,15 @@ export class DelhiveryService {
       return { matched: false, autoLinked: false, orderNumber: null };
     }
 
+    const previousShipmentStatus = shipment.status;
+    const previousOrderStatus = shipment.order?.status;
+
     const mapped = mapDelhiveryCompositeStatus({
       statusType: input.statusType,
       status: input.status,
+      statusCode: input.statusCode,
       nslCode: input.nslCode,
+      instructions: input.instructions,
       attemptCount: input.attemptCount ?? (shipment.deliveryAttemptCount || 1),
       shipmentDirection: shipment.shipmentDirection,
     });
@@ -2144,7 +2188,7 @@ export class DelhiveryService {
           deliveredAt,
           delhiveryStatusType: input.statusType,
           delhiveryRawStatus: input.status,
-          delhiveryNslCode: input.nslCode || shipment.delhiveryNslCode,
+          delhiveryNslCode: input.nslCode || input.statusCode || shipment.delhiveryNslCode,
           delhiveryInstructions: input.instructions || shipment.delhiveryInstructions,
           lastScanLocation: input.scannedLocation || shipment.lastScanLocation,
           lastScanAt: scanTime,
@@ -2160,10 +2204,11 @@ export class DelhiveryService {
         },
       });
 
-      // 2b. If newly auto-linked via webhook and order not yet SHIPPED/DELIVERED/RETURNED, promote Order to SHIPPED
+      // 2b. If newly auto-linked via webhook and order not yet SHIPPED/DELIVERED/RETURNED/CANCELLED, promote Order to SHIPPED
       if (
         autoLinked &&
         mapped.targetOrderStatus !== OrderStatus.DELIVERED &&
+        mapped.targetOrderStatus !== OrderStatus.CANCELLED &&
         !mapped.openRtoReturnCase &&
         (shipment.order.status === OrderStatus.CONFIRMED ||
           shipment.order.status === OrderStatus.PROCESSING)
@@ -2283,7 +2328,79 @@ export class DelhiveryService {
           });
         }
       }
+
+      // 5. Delhivery Website / Seller Cancellation (DTUP-210 "Seller cancelled the order" or CN:Cancelled)
+      if (
+        mapped.targetOrderStatus === OrderStatus.CANCELLED &&
+        shipment.order.status !== OrderStatus.DELIVERED
+      ) {
+        const cancelCode = input.statusCode || input.nslCode || input.statusType || 'CN';
+        const cancelReasonText = input.instructions || input.status || 'Seller cancelled the order';
+        const cancelNote = `[DELHIVERY CANCELLED] AWB ${input.awb} cancelled on Delhivery (${cancelCode} — ${cancelReasonText}). Removed from dispatch & stock restored.`;
+        const existingNotes = shipment.order.notes || '';
+        const nextNotes = existingNotes.includes('[DELHIVERY CANCELLED]')
+          ? existingNotes
+          : [existingNotes, cancelNote].filter(Boolean).join('\n');
+
+        await tx.order.update({
+          where: { id: shipment.orderId },
+          data: {
+            status: OrderStatus.CANCELLED,
+            notes: nextNotes,
+          },
+        });
+
+        // Idempotent warehouse stock restoration (never double-restocks on repeat scans/webhooks)
+        if (mapped.restockReturnedInventory && Array.isArray(shipment.order.items)) {
+          for (const item of shipment.order.items) {
+            const inv = await tx.inventory.findUnique({ where: { productId: item.productId } });
+            if (!inv) continue;
+
+            const alreadyRestocked = await tx.inventoryTransaction.findFirst({
+              where: {
+                inventoryId: inv.id,
+                type: InventoryTxType.ORDER_CANCELLED,
+                notes: { contains: shipment.order.orderNumber },
+              },
+            });
+
+            if (!alreadyRestocked) {
+              const newAvailable = inv.availableQuantity + item.quantity;
+              const newReserved = Math.max(0, inv.reservedQuantity - item.quantity);
+
+              await tx.inventory.update({
+                where: { id: inv.id },
+                data: {
+                  availableQuantity: newAvailable,
+                  reservedQuantity: newReserved,
+                },
+              });
+
+              await tx.inventoryTransaction.create({
+                data: {
+                  inventoryId: inv.id,
+                  type: InventoryTxType.ORDER_CANCELLED,
+                  quantity: item.quantity,
+                  balanceAfter: newAvailable,
+                  notes: `Delhivery Cancelled (${input.awb}, ${cancelCode}) for Order ${shipment.order.orderNumber}`,
+                },
+              });
+            }
+          }
+        }
+      }
     });
+
+    // Notify the assigned Salesperson, Billing Desk, Admin Control & Courier Tracking once on new cancellation
+    const wasNewlyCancelled =
+      mapped.targetOrderStatus === OrderStatus.CANCELLED &&
+      (previousShipmentStatus !== ShipmentStatus.CANCELLED ||
+        previousOrderStatus !== OrderStatus.CANCELLED);
+
+    if (wasNewlyCancelled && shipment.order) {
+      const reasonSummary = input.instructions || input.status || 'Cancelled on Delhivery portal';
+      await this.notifyOrderCancelledOnDelhivery(shipment.order, input.awb, reasonSummary);
+    }
 
     return {
       matched: true,
@@ -2324,5 +2441,58 @@ export class DelhiveryService {
         link: `/management/dispatch`,
       },
     );
+  }
+
+  /**
+   * Notifies the exact Salesperson who booked the order, plus Billing Desk, Admin Control, and Courier Tracking
+   * whenever an order is cancelled on Delhivery's portal (one.delhivery.com) or via API.
+   */
+  private async notifyOrderCancelledOnDelhivery(
+    order: any,
+    trackingAwb: string,
+    reason: string,
+  ) {
+    try {
+      const clientName = order?.customer?.fullName || 'Customer';
+      const orderNum = order?.orderNumber || trackingAwb;
+
+      // 1. Notify that particular Salesperson (creator + lead owner)
+      const salesUserIds = new Set<string>();
+      if (order?.createdById) salesUserIds.add(order.createdById);
+      if (order?.customer?.convertedFrom?.assignedToId) {
+        salesUserIds.add(order.customer.convertedFrom.assignedToId);
+      }
+
+      for (const salesUserId of salesUserIds) {
+        await this.notificationsService.createNotification({
+          userId: salesUserId,
+          title: `❌ Order ${orderNum} Cancelled on Delhivery`,
+          message: `Parcel for ${clientName} (AWB: ${trackingAwb}) was cancelled on Delhivery (${reason}). Removed from dispatch & stock restored.`,
+          type: NotificationType.WARNING,
+          link: `/sales/orders?status=CANCELLED`,
+        });
+      }
+
+      // 2. Notify Billing Desk so clerk does not print/pack voided shipping label
+      await this.notificationsService.dispatchToRole([RoleType.BILLING_EXECUTIVE], {
+        title: `❌ Delhivery Label Cancelled: ${orderNum}`,
+        message: `AWB ${trackingAwb} (${clientName}) was cancelled on Delhivery (${reason}). Label voided & stock restored.`,
+        type: NotificationType.WARNING,
+        link: `/billing?tab=history`,
+      });
+
+      // 3. Notify Admin Control & Courier Tracking
+      await this.notificationsService.dispatchToRole(
+        [RoleType.SUPER_ADMIN, RoleType.MANAGEMENT],
+        {
+          title: `❌ Shipment Cancelled on Delhivery: ${orderNum}`,
+          message: `AWB ${trackingAwb} (${clientName}) cancelled on Delhivery (${reason}). Removed from Dispatch & OFD queues.`,
+          type: NotificationType.WARNING,
+          link: `/management/dispatch`,
+        },
+      );
+    } catch (err) {
+      this.logger.warn(`Failed dispatching Delhivery cancellation alerts: ${err}`);
+    }
   }
 }

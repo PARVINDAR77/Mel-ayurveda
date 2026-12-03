@@ -1,6 +1,8 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, Suspense } from 'react';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { apiClient, getErrorMessage } from '../../../lib/api-client';
 import { DataTable, Column } from '../../../components/ui/data-table';
 import { Badge } from '../../../components/ui/badge';
@@ -30,15 +32,28 @@ import {
   AlertTriangle,
   ArrowRight,
   PlusCircle,
+  Truck,
+  PhoneCall,
 } from 'lucide-react';
 
-export default function SalesOrdersPage() {
+function SalesOrdersContent() {
+  const searchParams = useSearchParams();
+  const initialStatus = (searchParams.get('status') || 'ALL').toUpperCase();
+
   const [orders, setOrders] = useState<any[]>([]);
-  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [statusFilter, setStatusFilter] = useState<string>(initialStatus);
   const [search, setSearch] = useState('');
   const [isLoading, setIsLoading] = useState(true);
+  const [isSyncingDelhivery, setIsSyncingDelhivery] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    const param = searchParams.get('status');
+    if (param) {
+      setStatusFilter(param.toUpperCase());
+    }
+  }, [searchParams]);
 
   // Drawer
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
@@ -54,9 +69,6 @@ export default function SalesOrdersPage() {
       setError(null);
       const params = new URLSearchParams();
       params.append('limit', '100');
-      if (statusFilter && statusFilter !== 'ALL') {
-        params.append('status', statusFilter);
-      }
       if (search.trim()) {
         params.append('search', search.trim());
       }
@@ -70,9 +82,23 @@ export default function SalesOrdersPage() {
     }
   };
 
+  const handleSyncDelhivery = async () => {
+    try {
+      setIsSyncingDelhivery(true);
+      setError(null);
+      await apiClient.post('/delhivery/sync-tracking', {});
+      setSuccessMsg('Live Delhivery tracking & cancellation statuses refreshed!');
+      fetchOrders();
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsSyncingDelhivery(false);
+    }
+  };
+
   useEffect(() => {
     fetchOrders();
-  }, [statusFilter]);
+  }, []);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -93,16 +119,40 @@ export default function SalesOrdersPage() {
     }
   };
 
-  // Metrics calculation
+  // Accurate metrics computed across ALL salesperson orders
   const totalCount = orders.length;
   const draftCount = orders.filter((o) => o.status === 'DRAFT').length;
   const needsFixCount = orders.filter(
     (o) =>
       o.status === 'DRAFT' &&
       o.notes &&
-      (o.notes.includes('RECTIFICATION') || o.notes.includes('AMENDMENT'))
+      (o.notes.includes('RECTIFICATION') || o.notes.includes('AMENDMENT')),
   ).length;
-  const confirmedCount = orders.filter((o) => o.status === 'CONFIRMED').length;
+  const confirmedCount = orders.filter((o) =>
+    ['CONFIRMED', 'PROCESSING', 'SHIPPED', 'DELIVERED'].includes(o.status) &&
+    o.shipment?.status !== 'CANCELLED',
+  ).length;
+  const cancelledCount = orders.filter(
+    (o) => o.status === 'CANCELLED' || o.shipment?.status === 'CANCELLED',
+  ).length;
+
+  const filteredOrders = useMemo(() => {
+    if (statusFilter === 'ALL') return orders;
+    if (statusFilter === 'DRAFT') return orders.filter((o) => o.status === 'DRAFT');
+    if (statusFilter === 'CONFIRMED') {
+      return orders.filter(
+        (o) =>
+          ['CONFIRMED', 'PROCESSING', 'SHIPPED', 'DELIVERED'].includes(o.status) &&
+          o.shipment?.status !== 'CANCELLED',
+      );
+    }
+    if (statusFilter === 'CANCELLED') {
+      return orders.filter(
+        (o) => o.status === 'CANCELLED' || o.shipment?.status === 'CANCELLED',
+      );
+    }
+    return orders.filter((o) => o.status === statusFilter);
+  }, [orders, statusFilter]);
 
   const columns: Column<any>[] = [
     {
@@ -173,33 +223,74 @@ export default function SalesOrdersPage() {
     },
     {
       key: 'status',
-      header: 'Approval Status & Directives',
+      header: 'Order & Delhivery Status',
       render: (o) => {
         const hasRectification =
           o.notes &&
           (o.notes.includes('RECTIFICATION') || o.notes.includes('AMENDMENT'));
+        const isDelhiveryCancelled =
+          o.shipment?.status === 'CANCELLED' ||
+          Boolean(o.notes?.includes('[DELHIVERY CANCELLED]'));
+        const isCancelled = o.status === 'CANCELLED' || isDelhiveryCancelled;
+        const cancelReason =
+          o.shipment?.delhiveryInstructions ||
+          (o.notes?.includes('[DELHIVERY CANCELLED]')
+            ? o.notes
+                .split('\n')
+                .find((l: string) => l.includes('[DELHIVERY CANCELLED]'))
+                ?.replace('[DELHIVERY CANCELLED]', '')
+                .trim()
+            : null) ||
+          'Cancelled on Delhivery portal';
+
         return (
           <div className="space-y-1.5">
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <Badge
                 variant={
-                  o.status === 'CONFIRMED'
-                    ? 'success'
-                    : o.status === 'CANCELLED'
+                  isCancelled
                     ? 'danger'
+                    : o.status === 'CONFIRMED' || o.status === 'DELIVERED'
+                    ? 'success'
                     : hasRectification
                     ? 'gold'
                     : 'info'
                 }
               >
-                {o.status === 'DRAFT' && hasRectification
+                {isDelhiveryCancelled
+                  ? 'CANCELLED ON DELHIVERY'
+                  : o.status === 'DRAFT' && hasRectification
                   ? 'RECTIFICATION REQUIRED'
                   : o.status}
               </Badge>
+              {o.shipment?.trackingAwb && !isCancelled && (
+                <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded border border-slate-200">
+                  <Truck className="w-3 h-3 text-emerald-700" />
+                  {o.shipment.trackingAwb}
+                </span>
+              )}
             </div>
 
+            {/* Delhivery Cancellation Alert Callout */}
+            {isCancelled && (
+              <div className="rounded-lg border border-red-200 bg-red-50/90 p-2 text-[11px] text-red-900 font-medium max-w-xs space-y-0.5">
+                <div className="flex items-center gap-1 font-extrabold text-red-800 text-[10px] uppercase">
+                  <XCircle className="h-3 w-3 text-red-600 shrink-0" />
+                  <span>{isDelhiveryCancelled ? 'Cancelled on Delhivery' : 'Order Cancelled'}</span>
+                  {o.shipment?.trackingAwb && (
+                    <span className="font-mono text-[10px] text-red-500 line-through ml-1">
+                      {o.shipment.trackingAwb}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[10px] text-red-800 leading-snug line-clamp-2" title={cancelReason}>
+                  {cancelReason}
+                </p>
+              </div>
+            )}
+
             {/* Approver Remark Callout */}
-            {hasRectification && (
+            {hasRectification && !isCancelled && (
               <div className="rounded border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-950 font-medium max-w-xs shadow-xs">
                 <div className="flex items-start gap-1 font-bold text-amber-900 text-[10px] uppercase">
                   <ShieldAlert className="h-3 w-3 text-amber-700 shrink-0 mt-0.5" />
@@ -220,6 +311,7 @@ export default function SalesOrdersPage() {
       className: 'text-right',
       render: (o) => {
         const isDraft = o.status === 'DRAFT';
+        const isCancelled = o.status === 'CANCELLED' || o.shipment?.status === 'CANCELLED';
         return (
           <div className="flex items-center justify-end gap-1.5">
             <Button
@@ -230,7 +322,26 @@ export default function SalesOrdersPage() {
             >
               Details
             </Button>
-            {isDraft ? (
+            {isCancelled && o.customer?.convertedFromId ? (
+              <Link href={`/sales/calling?leadId=${o.customer.convertedFromId}`}>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon={<PhoneCall className="h-3 w-3" />}
+                  className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold"
+                >
+                  Call Client
+                </Button>
+              </Link>
+            ) : isCancelled && o.customer?.phoneNumber ? (
+              <a
+                href={`tel:${o.customer.phoneNumber}`}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold"
+              >
+                <PhoneCall className="h-3 w-3" />
+                Call
+              </a>
+            ) : isDraft ? (
               <Button
                 variant="primary"
                 size="sm"
@@ -238,7 +349,7 @@ export default function SalesOrdersPage() {
                 icon={<Edit3 className="h-3 w-3" />}
                 className="bg-amber-600 hover:bg-amber-700 text-white font-bold"
               >
-                Fix & Re-submit
+                Fix &amp; Re-submit
               </Button>
             ) : null}
           </div>
@@ -269,7 +380,17 @@ export default function SalesOrdersPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleSyncDelhivery}
+            isLoading={isSyncingDelhivery}
+            icon={<Truck className="h-3.5 w-3.5 text-red-700" />}
+            className="border-red-200 bg-red-50/50 text-red-800 hover:bg-red-100 font-semibold"
+          >
+            Sync Delhivery
+          </Button>
           <ImportButton
             mode="orders"
             label="Import from Excel"
@@ -318,7 +439,7 @@ export default function SalesOrdersPage() {
       )}
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-4">
         <StatCard
           title="Total Booked"
           value={totalCount}
@@ -340,22 +461,29 @@ export default function SalesOrdersPage() {
           title="Awaiting Approval"
           value={draftCount}
           icon={Clock}
-          subtitle="Pending medical/pricing review"
+          subtitle="Pending confirmation review"
         />
         <StatCard
           title="Confirmed & Dispatched"
           value={confirmedCount}
           icon={CheckCircle2}
-          subtitle="Cleared for courier delivery"
+          subtitle="Active courier pipeline"
+        />
+        <StatCard
+          title="Cancelled / Delhivery"
+          value={cancelledCount}
+          icon={XCircle}
+          colorTheme="purple"
+          subtitle="Cancelled orders (incl. Delhivery)"
         />
       </div>
 
       {/* Toolbar & Filters */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200 text-xs">
+        <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg border border-slate-200 text-xs flex-wrap">
           <button
             onClick={() => setStatusFilter('ALL')}
-            className={`px-3 py-1.5 rounded-md font-semibold transition ${
+            className={`px-3 py-1.5 rounded-md font-semibold transition cursor-pointer ${
               statusFilter === 'ALL'
                 ? 'bg-white text-slate-900 shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
@@ -365,7 +493,7 @@ export default function SalesOrdersPage() {
           </button>
           <button
             onClick={() => setStatusFilter('DRAFT')}
-            className={`px-3 py-1.5 rounded-md font-semibold transition ${
+            className={`px-3 py-1.5 rounded-md font-semibold transition cursor-pointer ${
               statusFilter === 'DRAFT'
                 ? 'bg-white text-slate-900 shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
@@ -375,23 +503,25 @@ export default function SalesOrdersPage() {
           </button>
           <button
             onClick={() => setStatusFilter('CONFIRMED')}
-            className={`px-3 py-1.5 rounded-md font-semibold transition ${
+            className={`px-3 py-1.5 rounded-md font-semibold transition cursor-pointer ${
               statusFilter === 'CONFIRMED'
                 ? 'bg-white text-slate-900 shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Confirmed ({confirmedCount})
+            Confirmed &amp; Dispatched ({confirmedCount})
           </button>
           <button
             onClick={() => setStatusFilter('CANCELLED')}
-            className={`px-3 py-1.5 rounded-md font-semibold transition ${
+            className={`px-3 py-1.5 rounded-md font-semibold transition cursor-pointer flex items-center gap-1.5 ${
               statusFilter === 'CANCELLED'
-                ? 'bg-white text-slate-900 shadow-sm'
+                ? 'bg-red-600 text-white shadow-sm'
+                : cancelledCount > 0
+                ? 'bg-red-50 text-red-800 hover:bg-red-100'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Cancelled
+            <span>Cancelled ({cancelledCount})</span>
           </button>
         </div>
 
@@ -412,9 +542,13 @@ export default function SalesOrdersPage() {
       {/* Main Table */}
       <DataTable
         columns={columns}
-        data={orders}
+        data={filteredOrders}
         isLoading={isLoading}
-        emptyMessage="No booked orders found in your desk."
+        emptyMessage={
+          statusFilter === 'CANCELLED'
+            ? 'No cancelled orders found.'
+            : 'No booked orders found in your desk.'
+        }
         exportConfig={{
           fileName: 'Melayurveda_My_Booked_Orders',
           sheetName: 'Booked Orders',
@@ -598,5 +732,13 @@ export default function SalesOrdersPage() {
         />
       )}
     </div>
+  );
+}
+
+export default function SalesOrdersPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading orders...</div>}>
+      <SalesOrdersContent />
+    </Suspense>
   );
 }

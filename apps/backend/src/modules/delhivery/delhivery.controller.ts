@@ -199,7 +199,12 @@ export class DelhiveryController {
   }
 
   @Post('sync-tracking')
-  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.SALESPERSON)
+  @Roles(
+    RoleType.SUPER_ADMIN,
+    RoleType.MANAGEMENT,
+    RoleType.SALESPERSON,
+    RoleType.BILLING_EXECUTIVE,
+  )
   @ApiOperation({ summary: 'Pull latest Delhivery tracking scans (single shipment or batch 50)' })
   async syncTracking(@Body('shipmentId') shipmentId?: string) {
     return this.delhiveryService.syncActiveShipments(shipmentId);

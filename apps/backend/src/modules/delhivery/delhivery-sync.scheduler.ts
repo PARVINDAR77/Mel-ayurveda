@@ -5,6 +5,7 @@ import { isAfterNinePmIst } from './utils/delhivery-status-mapper.util';
 @Injectable()
 export class DelhiverySyncScheduler implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DelhiverySyncScheduler.name);
+  private startupSyncTimer?: NodeJS.Timeout;
   private trackingInterval?: NodeJS.Timeout;
   private ndrFlushInterval?: NodeJS.Timeout;
 
@@ -13,14 +14,22 @@ export class DelhiverySyncScheduler implements OnModuleInit, OnModuleDestroy {
   onModuleInit() {
     if (process.env.NODE_ENV === 'test') return;
 
-    // 1. Reconcile active non-terminal shipments every 15 minutes (batched 50 AWBs/call)
+    // 0. Run an immediate reconciliation 15 seconds after server startup so any portal cancellations sync right away
+    this.startupSyncTimer = setTimeout(() => {
+      this.delhiveryService
+        .syncActiveShipments()
+        .catch((err) => this.logger.debug(`Startup Delhivery sync skipped: ${err.message}`));
+    }, 15 * 1000);
+
+    // 1. Reconcile active non-terminal shipments every 3 minutes (batched 50 AWBs/call)
+    //    Ensures portal cancellations on one.delhivery.com (DTUP-210 / CN) reflect promptly across Billing, Dispatch & Sales
     this.trackingInterval = setInterval(
       () => {
         this.delhiveryService
           .syncActiveShipments()
           .catch((err) => this.logger.debug(`Scheduled Delhivery sync skipped: ${err.message}`));
       },
-      15 * 60 * 1000,
+      3 * 60 * 1000,
     );
 
     // 2. Check every 10 minutes; when wall-clock time is past 9:05 PM IST, flush queued NDR actions
@@ -37,6 +46,7 @@ export class DelhiverySyncScheduler implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleDestroy() {
+    if (this.startupSyncTimer) clearTimeout(this.startupSyncTimer);
     if (this.trackingInterval) clearInterval(this.trackingInterval);
     if (this.ndrFlushInterval) clearInterval(this.ndrFlushInterval);
   }

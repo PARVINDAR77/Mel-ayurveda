@@ -133,6 +133,7 @@ function BillingWorkspaceContent() {
   const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<string[]>([]);
   const [isBulkBilling, setIsBulkBilling] = useState(false);
   const [isLoadingBatchLabels, setIsLoadingBatchLabels] = useState(false);
+  const [isSyncingDelhivery, setIsSyncingDelhivery] = useState(false);
   const [retryingOrderId, setRetryingOrderId] = useState<string | null>(null);
   const [sellerConfig, setSellerConfig] = useState<DelhiveryLabelSellerConfig | undefined>(undefined);
   const [batchLabelDrawer, setBatchLabelDrawer] = useState<{
@@ -241,6 +242,23 @@ function BillingWorkspaceContent() {
     fetchBillingQueue();
     fetchInvoices();
     fetchStock();
+  };
+
+  const handleSyncDelhiveryStatus = async () => {
+    try {
+      setIsSyncingDelhivery(true);
+      setError(null);
+      const res = await apiClient.post('/delhivery/sync-tracking', {});
+      const updated = res.data?.updated ?? 0;
+      setSuccessMsg(
+        `Delhivery live tracking synced (${updated} consignment(s) checked). Any portal-cancelled orders are now marked CANCELLED and stock restored.`,
+      );
+      refreshAll();
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsSyncingDelhivery(false);
+    }
   };
 
   const fetchDelhiverySellerConfig = async () => {
@@ -992,9 +1010,34 @@ function BillingWorkspaceContent() {
     {
       key: 'status',
       header: 'Delhivery Label & AWB',
-      className: 'whitespace-nowrap w-[170px]',
+      className: 'whitespace-nowrap w-[195px]',
       render: (inv) => {
         const shp = inv.order?.shipment;
+        const isCancelled = inv.order?.status === 'CANCELLED' || shp?.status === 'CANCELLED';
+
+        if (isCancelled) {
+          const reason =
+            shp?.delhiveryInstructions ||
+            (inv.order?.notes?.includes('[DELHIVERY CANCELLED]')
+              ? 'Cancelled on Delhivery'
+              : 'Order Cancelled');
+          return (
+            <div className="space-y-0.5">
+              <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-red-800 bg-red-100 px-2 py-0.5 rounded border border-red-300 whitespace-nowrap">
+                ✕ CANCELLED ON DELHIVERY
+              </span>
+              {shp?.trackingAwb && (
+                <span className="block text-[10px] font-mono text-slate-400 line-through">
+                  AWB# {shp.trackingAwb}
+                </span>
+              )}
+              <span className="block text-[10px] text-red-700 font-semibold max-w-[190px] truncate" title={reason}>
+                {reason}
+              </span>
+            </div>
+          );
+        }
+
         if (shp?.trackingAwb) {
           return (
             <div className="space-y-0.5">
@@ -1027,28 +1070,41 @@ function BillingWorkspaceContent() {
       key: 'actions',
       header: 'Bill & Label',
       className: 'text-right whitespace-nowrap w-[175px]',
-      render: (inv) => (
-        <div className="flex items-center justify-end gap-1.5">
-          <Button
-            size="sm"
-            variant="primary"
-            onClick={() => openInvoiceDetail(inv.id, 'LABEL')}
-            className="bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs"
-          >
-            <Printer className="h-3.5 w-3.5" />
-            <span>Label</span>
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => openInvoiceDetail(inv.id, 'INVOICE')}
-            className="text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs"
-          >
-            <Eye className="h-3.5 w-3.5" />
-            <span>Bill</span>
-          </Button>
-        </div>
-      ),
+      render: (inv) => {
+        const isCancelled =
+          inv.order?.status === 'CANCELLED' || inv.order?.shipment?.status === 'CANCELLED';
+        return (
+          <div className="flex items-center justify-end gap-1.5">
+            {isCancelled ? (
+              <span
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-50 text-red-700 border border-red-200 text-[11px] font-bold whitespace-nowrap cursor-not-allowed"
+                title="Order cancelled on Delhivery — Do not pack or print shipping label"
+              >
+                Label Voided
+              </span>
+            ) : (
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => openInvoiceDetail(inv.id, 'LABEL')}
+                className="bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                <span>Label</span>
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => openInvoiceDetail(inv.id, 'INVOICE')}
+              className="text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span>Bill</span>
+            </Button>
+          </div>
+        );
+      },
     },
   ];
 
@@ -1591,8 +1647,19 @@ function BillingWorkspaceContent() {
                 </div>
               </div>
 
-              {/* Right: Batch 4-Up A4 Label Print & Export */}
+              {/* Right: Live Sync, Batch 4-Up A4 Label Print & Export */}
               <div className="flex flex-wrap items-center gap-2 justify-end shrink-0">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  isLoading={isSyncingDelhivery}
+                  onClick={handleSyncDelhiveryStatus}
+                  className="text-xs font-bold border-red-200 bg-red-50/60 text-red-800 hover:bg-red-100"
+                  icon={<RefreshCw className={`h-3.5 w-3.5 ${isSyncingDelhivery ? 'animate-spin' : ''}`} />}
+                  title="Sync live statuses & cancellations from Delhivery portal (one.delhivery.com)"
+                >
+                  Sync Delhivery Status
+                </Button>
                 {selectedInvoiceIds.length > 0 && (
                   <Button
                     size="sm"
@@ -1608,16 +1675,21 @@ function BillingWorkspaceContent() {
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() =>
+                    onClick={() => {
+                      const printable = filteredInvoices.filter(
+                        (inv: any) =>
+                          inv.order?.status !== 'CANCELLED' &&
+                          inv.order?.shipment?.status !== 'CANCELLED',
+                      );
                       setSelectedInvoiceIds(
-                        selectedInvoiceIds.length === filteredInvoices.length
+                        selectedInvoiceIds.length === printable.length && printable.length > 0
                           ? []
-                          : filteredInvoices.map((inv: any) => inv.id),
-                      )
-                    }
+                          : printable.map((inv: any) => inv.id),
+                      );
+                    }}
                     className="text-xs font-semibold"
                   >
-                    {selectedInvoiceIds.length === filteredInvoices.length ? 'Clear All' : 'Select All'}
+                    {selectedInvoiceIds.length > 0 ? 'Clear All' : 'Select All'}
                   </Button>
                 )}
                 <ExportButton

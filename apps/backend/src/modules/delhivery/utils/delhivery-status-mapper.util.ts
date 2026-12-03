@@ -80,16 +80,53 @@ export function isAfterNinePmIst(date: Date = new Date()): boolean {
 export function mapDelhiveryCompositeStatus(params: {
   statusType?: string | null;
   status?: string | null;
+  statusCode?: string | null;
   nslCode?: string | null;
+  instructions?: string | null;
   attemptCount?: number;
   shipmentDirection?: string;
 }): MappedDelhiveryTransition {
   const stType = (params.statusType || 'UD').trim().toUpperCase();
   const rawStatus = (params.status || '').trim();
   const normStatus = rawStatus.toLowerCase();
+  const stCode = (params.statusCode || '').trim().toUpperCase();
   const nsl = (params.nslCode || '').trim().toUpperCase();
+  const normInstructions = (params.instructions || '').trim().toLowerCase();
   const attempts = params.attemptCount ?? 1;
   const isReverse = params.shipmentDirection === 'REVERSE_PICKUP';
+
+  // 0. SELLER / PRE-PICKUP CANCELLATION ON ONE.DELHIVERY.COM
+  // Delhivery marks portal-cancelled pre-pickup AWBs as:
+  //   StatusType: "UD", Status: "Not Picked", StatusCode: "DTUP-210", Instructions: "Seller cancelled the order"
+  // or StatusType: "CN", Status: "Cancelled" / "Canceled"
+  const isSellerOrPortalCancelled =
+    stCode === 'DTUP-210' ||
+    nsl === 'DTUP-210' ||
+    ((normStatus === 'not picked' || normStatus === 'manifested') &&
+      (normInstructions.includes('seller cancelled') ||
+        normInstructions.includes('seller canceled') ||
+        normInstructions.includes('order cancelled') ||
+        normInstructions.includes('order canceled') ||
+        normInstructions.includes('cancelled by seller') ||
+        normInstructions.includes('cancelled by client') ||
+        normInstructions.includes('shipment cancelled'))) ||
+    (stType !== 'PP' &&
+      stType !== 'PU' &&
+      stType !== 'CN' &&
+      (normStatus === 'cancelled' || normStatus === 'canceled'));
+
+  if (isSellerOrPortalCancelled && !isReverse) {
+    return {
+      shipmentStatus: ShipmentStatus.CANCELLED,
+      targetOrderStatus: OrderStatus.CANCELLED,
+      triggerOfdQueue: false,
+      isActionableNdr: false,
+      openRtoReturnCase: false,
+      fulfillReservedInventory: false,
+      restockReturnedInventory: true,
+      journeyLabel: 'CANCELLED',
+    };
+  }
 
   // 1. FORWARD JOURNEY (StatusType = UD)
   if (stType === 'UD') {
@@ -247,18 +284,19 @@ export function mapDelhiveryCompositeStatus(params: {
   // 5. CANCELLED / CLOSED (StatusType = CN)
   if (stType === 'CN') {
     const canRescheduleRvp =
-      normStatus === 'canceled' &&
+      (normStatus === 'canceled' || normStatus === 'cancelled') &&
       attempts <= 2 &&
       (ACTIONABLE_RVP_NDR_NSL_CODES as readonly string[]).includes(nsl);
 
     return {
       shipmentStatus: ShipmentStatus.CANCELLED,
+      targetOrderStatus: canRescheduleRvp || isReverse ? undefined : OrderStatus.CANCELLED,
       triggerOfdQueue: false,
       isActionableNdr: canRescheduleRvp,
       eligibleNdrAction: canRescheduleRvp ? 'PICKUP_RESCHEDULE' : undefined,
       openRtoReturnCase: false,
       fulfillReservedInventory: false,
-      restockReturnedInventory: false,
+      restockReturnedInventory: !canRescheduleRvp && !isReverse,
       journeyLabel: 'CANCELLED',
     };
   }

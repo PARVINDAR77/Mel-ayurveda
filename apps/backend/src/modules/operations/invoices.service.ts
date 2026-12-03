@@ -788,6 +788,8 @@ export class InvoicesService {
             select: {
               id: true,
               orderNumber: true,
+              status: true,
+              notes: true,
               subtotal: true,
               discountAmount: true,
               totalAmount: true,
@@ -813,6 +815,9 @@ export class InvoicesService {
                   shippingMode: true,
                   delhiverySortCode: true,
                   delhiveryDestinationCenter: true,
+                  delhiveryRawStatus: true,
+                  delhiveryInstructions: true,
+                  delhiveryNslCode: true,
                   labelPdfUrl: true,
                   status: true,
                 },

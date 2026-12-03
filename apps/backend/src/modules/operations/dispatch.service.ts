@@ -574,7 +574,11 @@ export class DispatchService {
    */
   async getOfdQueue(page = 1, limit = 50, courierPartner?: string, ofdStatus?: string, search?: string) {
     const skip = (page - 1) * limit;
-    const where: any = {};
+    // STRICT INVARIANT: Never show CANCELLED shipments or CANCELLED orders in OFD / NDR calling queues
+    const where: any = {
+      status: { not: ShipmentStatus.CANCELLED },
+      order: { status: { not: OrderStatus.CANCELLED } },
+    };
 
     // Filter by courier partner if provided
     if (courierPartner && courierPartner !== 'ALL') {
@@ -674,9 +678,15 @@ export class DispatchService {
    * Retrieves summary metrics for the OFD Delivery Calling Desk
    */
   async getOfdStats() {
+    const activeNonCancelled = {
+      status: { not: ShipmentStatus.CANCELLED },
+      order: { status: { not: OrderStatus.CANCELLED } },
+    };
+
     const [totalOfd, confirmedDelivered, rescheduled, refused, allConfirmed] = await Promise.all([
       this.prisma.shipment.count({
         where: {
+          ...activeNonCancelled,
           OR: [
             { status: ShipmentStatus.OUT_FOR_DELIVERY },
             { ofdCallStatus: { not: OFDCallStatus.PENDING_CALL } },
@@ -684,16 +694,16 @@ export class DispatchService {
         },
       }),
       this.prisma.shipment.count({
-        where: { ofdCallStatus: OFDCallStatus.DELIVERED_CONFIRMED },
+        where: { ...activeNonCancelled, ofdCallStatus: OFDCallStatus.DELIVERED_CONFIRMED },
       }),
       this.prisma.shipment.count({
-        where: { ofdCallStatus: OFDCallStatus.RE_ATTEMPT_SCHEDULED },
+        where: { ...activeNonCancelled, ofdCallStatus: OFDCallStatus.RE_ATTEMPT_SCHEDULED },
       }),
       this.prisma.shipment.count({
-        where: { ofdCallStatus: OFDCallStatus.DOORSTEP_REFUSED },
+        where: { ...activeNonCancelled, ofdCallStatus: OFDCallStatus.DOORSTEP_REFUSED },
       }),
       this.prisma.shipment.findMany({
-        where: { ofdCallStatus: OFDCallStatus.DELIVERED_CONFIRMED },
+        where: { ...activeNonCancelled, ofdCallStatus: OFDCallStatus.DELIVERED_CONFIRMED },
         select: { codAmountCollected: true, order: { select: { totalAmount: true } } },
       }),
     ]);

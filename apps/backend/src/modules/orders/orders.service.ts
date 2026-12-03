@@ -371,6 +371,7 @@ export class OrdersService {
             select: {
               id: true,
               customerCode: true,
+              convertedFromId: true,
               fullName: true,
               phoneNumber: true,
               alternatePhone: true,
@@ -810,6 +811,7 @@ export class OrdersService {
             select: {
               id: true,
               customerCode: true,
+              convertedFromId: true,
               fullName: true,
               phoneNumber: true,
               alternatePhone: true,
@@ -841,7 +843,15 @@ export class OrdersService {
             select: { id: true, invoiceNumber: true, grandTotal: true },
           },
           shipment: {
-            select: { id: true, trackingAwb: true, courierPartner: true, status: true },
+            select: {
+              id: true,
+              trackingAwb: true,
+              courierPartner: true,
+              status: true,
+              delhiveryRawStatus: true,
+              delhiveryInstructions: true,
+              delhiveryNslCode: true,
+            },
           },
         },
       }),
