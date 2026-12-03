@@ -1083,7 +1083,7 @@ export default function CourierDispatchPage() {
                   )}
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Orders confirmed by Management or Super Admin that need physical packaging and courier handover.
+                  Orders confirmed by Courier Tracking or Admin Control that need physical packaging and courier handover.
                 </p>
               </div>
             </div>

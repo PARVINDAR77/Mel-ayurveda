@@ -294,7 +294,7 @@ export default function RecycleBinVaultPage() {
         <div>
           <div className="flex items-center gap-2">
             <span className="font-mono text-xs font-bold text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded-md border border-emerald-200/80 uppercase tracking-widest">
-              Panel 01 • Super Admin Executive Control
+              Panel 01 • Admin Control
             </span>
             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-md border border-rose-200">
               <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" /> 30-Day Auto Purge Policy Active

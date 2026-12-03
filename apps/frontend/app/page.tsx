@@ -98,7 +98,7 @@ export default function HomePage() {
               <span className="text-[10px] font-mono font-bold text-forest-800">MEL-ADM-XXX</span>
               <ShieldCheck className="h-4 w-4 text-forest-700" />
             </div>
-            <h4 className="mt-2 text-sm font-bold text-slate-900">Panel 01: Super Admin</h4>
+            <h4 className="mt-2 text-sm font-bold text-slate-900">Panel 01: Admin Control</h4>
             <p className="mt-1 text-xs text-slate-500">Master executive control, staff management, lead distribution, and source ROI.</p>
           </div>
 
@@ -116,8 +116,8 @@ export default function HomePage() {
               <span className="text-[10px] font-mono font-bold text-purple-800">MEL-APR-XXX</span>
               <CheckCircle2 className="h-4 w-4 text-purple-700" />
             </div>
-            <h4 className="mt-2 text-sm font-bold text-slate-900">Panel 03: Approval Officer</h4>
-            <p className="mt-1 text-xs text-slate-500">Doctor clinical audit, order clearance, dosage validation, and conversion.</p>
+            <h4 className="mt-2 text-sm font-bold text-slate-900">Panel 03: Confirmation Team</h4>
+            <p className="mt-1 text-xs text-slate-500">Order verification audit, clearance, dosage validation, and conversion.</p>
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm hover:border-indigo-400 transition">
@@ -134,7 +134,7 @@ export default function HomePage() {
               <span className="text-[10px] font-mono font-bold text-teal-800">MEL-MGT-XXX</span>
               <Package className="h-4 w-4 text-teal-700" />
             </div>
-            <h4 className="mt-2 text-sm font-bold text-slate-900">Panel 05: Management</h4>
+            <h4 className="mt-2 text-sm font-bold text-slate-900">Panel 05: Courier Tracking</h4>
             <p className="mt-1 text-xs text-slate-500">Courier AWB dispatch, logistics fulfillment, and customer return investigations.</p>
           </div>
 
@@ -143,7 +143,7 @@ export default function HomePage() {
               <span className="text-[10px] font-mono font-bold text-rose-800">MEL-FLW-XXX</span>
               <HeartHandshake className="h-4 w-4 text-rose-700" />
             </div>
-            <h4 className="mt-2 text-sm font-bold text-slate-900">Panel 06: Follow-Up Care</h4>
+            <h4 className="mt-2 text-sm font-bold text-slate-900">Panel 06: Resell Team</h4>
             <p className="mt-1 text-xs text-slate-500">Post-purchase patient care, formulation refill scheduling, and wellness outreach.</p>
           </div>
         </div>

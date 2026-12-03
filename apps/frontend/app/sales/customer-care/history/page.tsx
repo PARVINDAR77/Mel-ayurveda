@@ -72,13 +72,13 @@ function formatRoleLabel(role?: string | null) {
     case 'SALESPERSON':
       return 'Sales Consultant';
     case 'FOLLOWUP_EXECUTIVE':
-      return 'Follow-Up Exec';
+      return 'Resell Team';
     case 'APPROVAL_OFFICER':
-      return 'Medical Doctor';
+      return 'Confirmation Team';
     case 'SUPER_ADMIN':
-      return 'Super Admin';
+      return 'Admin Control';
     case 'MANAGEMENT':
-      return 'Management';
+      return 'Courier Tracking';
     case 'BILLING_EXECUTIVE':
       return 'Billing Desk';
     default:

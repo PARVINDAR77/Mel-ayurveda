@@ -77,10 +77,10 @@ export default function ApprovalDashboardPage() {
             <span className="font-mono text-xs font-bold text-indigo-800 uppercase tracking-widest">
               MEL-APR-001
             </span>
-            <Badge variant="role">Panel 04: Approval Authority</Badge>
+            <Badge variant="role">Panel 03: Confirmation Team</Badge>
           </div>
           <h2 className="mt-1 text-2xl font-black text-slate-900 tracking-tight">
-            Medical & Commercial Sign-Off Dashboard
+            Confirmation Team Dashboard
           </h2>
           <p className="text-xs text-slate-500">
             Final medical authorization, formulation prescription verification, and customer conversion unlocking.

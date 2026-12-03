@@ -1074,7 +1074,7 @@ export default function ApprovalQueuePage() {
                 decideItem?.lead?.productInterest?.startsWith('[REFILL]') ||
                 decideItem?.officerNotes?.includes('[REFILL ORDER') ? (
                   <span className="block mt-1 text-red-950 font-bold bg-white/60 p-1.5 rounded border border-red-200">
-                    🔄 REFILL ORDER: This rejection and your clinical feedback will be automatically routed back to Follow-Up Care Executive ({decideItem.lead?.assignedTo?.employeeCode || 'Care Desk'}) in Panel 06 for direct patient resolution.
+                    🔄 REFILL ORDER: This rejection and your clinical feedback will be automatically routed back to Resell Team Executive ({decideItem.lead?.assignedTo?.employeeCode || 'Resell Desk'}) in Panel 06 for direct patient resolution.
                   </span>
                 ) : (
                   <span> Tele-sales cannot re-submit without corrective clinical guidance.</span>

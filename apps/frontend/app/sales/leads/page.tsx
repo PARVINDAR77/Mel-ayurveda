@@ -73,7 +73,7 @@ export default function MyAssignedLeadsPage() {
   };
 
   const handleOrderCreated = (order: any) => {
-    setSuccessMsg(`Prescription Order ${order.orderNumber} successfully booked and forwarded to Approval Officer queue!`);
+    setSuccessMsg(`Prescription Order ${order.orderNumber} successfully booked and forwarded to Confirmation Team queue!`);
     fetchLeads();
   };
 

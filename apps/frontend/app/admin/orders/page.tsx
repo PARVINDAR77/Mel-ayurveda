@@ -520,7 +520,7 @@ export default function SuperAdminOrdersPage() {
             </Link>
             <span className="text-slate-300">•</span>
             <span className="font-mono text-xs font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 uppercase tracking-widest">
-              SUPER ADMIN
+              ADMIN CONTROL
             </span>
             <Badge variant="role">Enterprise Order Control</Badge>
           </div>

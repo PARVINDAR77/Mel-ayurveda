@@ -56,7 +56,7 @@ export default function ManagementDashboardPage() {
             <span className="font-mono text-xs font-bold text-forest-800 uppercase tracking-widest">
               MEL-MGT-001
             </span>
-            <Badge variant="role">Panel 05: Management & Operations</Badge>
+            <Badge variant="role">Panel 05: Courier Tracking</Badge>
           </div>
           <h2 className="mt-1 text-2xl font-black text-slate-900 tracking-tight">
             Commercial, Inventory & Logistics Operations

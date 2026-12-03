@@ -624,7 +624,7 @@ export default function SuperAdminProductsPage() {
             <Leaf className="w-4 h-4 text-emerald-700" />
             <span>Ayurvedic Pharmacy & Formulations</span>
             <span className="text-slate-400">/</span>
-            <span className="text-slate-500 font-medium">Super Admin Control</span>
+            <span className="text-slate-500 font-medium">Admin Control</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0f3822] tracking-tight mt-1 flex items-center gap-3">
             Products & Disease Formulations

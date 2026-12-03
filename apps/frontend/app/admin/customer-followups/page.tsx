@@ -253,7 +253,7 @@ export default function SuperAdminCustomerFollowupsPage() {
               className="bg-amber-500 hover:bg-amber-400 text-emerald-950 font-extrabold shadow-sm"
               icon={<ArrowRight className="h-3.5 w-3.5" />}
             >
-              Open Follow-Up Care Desk
+              Open Resell Team Desk
             </Button>
           </Link>
         </div>
@@ -411,7 +411,7 @@ export default function SuperAdminCustomerFollowupsPage() {
                 <th className="py-3 px-4">Location</th>
                 <th className="py-3 px-4">Lifetime Orders</th>
                 <th className="py-3 px-4">Latest Order</th>
-                <th className="py-3 px-4">Follow-Up Care Status</th>
+                <th className="py-3 px-4">Resell Team Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-medium text-slate-800">
@@ -760,7 +760,7 @@ export default function SuperAdminCustomerFollowupsPage() {
               {inspectedData.followUp?.adminDirectives && (
                 <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 space-y-1">
                   <span className="text-[10px] font-black uppercase text-amber-800 tracking-wider block">
-                    Super Admin Directives:
+                    Admin Control Directives:
                   </span>
                   <p className="text-xs text-amber-950 font-medium italic">
                     &quot;{inspectedData.followUp.adminDirectives}&quot;

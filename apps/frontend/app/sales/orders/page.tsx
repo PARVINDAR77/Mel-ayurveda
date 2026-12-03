@@ -265,7 +265,7 @@ export default function SalesOrdersPage() {
             My Booked Formulation Orders
           </h2>
           <p className="text-xs text-slate-500">
-            Track booked patient orders, view approval officer verification notes, fix requested discrepancies, and re-submit for immediate courier dispatch.
+            Track booked patient orders, view confirmation team verification notes, fix requested discrepancies, and re-submit for immediate courier dispatch.
           </p>
         </div>
 

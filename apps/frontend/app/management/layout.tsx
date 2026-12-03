@@ -7,7 +7,7 @@ import { AppLayout } from '../../components/layout/app-layout';
 export default function ManagementLayout({ children }: { children: React.ReactNode }) {
   return (
     <RoleGuard allowedRoles={['SUPER_ADMIN', 'MANAGEMENT']}>
-      <AppLayout>{children}</AppLayout>
+      <AppLayout title="Panel 05: Courier Tracking">{children}</AppLayout>
     </RoleGuard>
   );
 }

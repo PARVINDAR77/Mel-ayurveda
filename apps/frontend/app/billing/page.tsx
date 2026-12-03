@@ -1729,7 +1729,7 @@ function BillingWorkspaceContent() {
                     <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-2">
                       <div className="flex items-center justify-between">
                         <span className="text-[11px] font-black uppercase tracking-wider text-slate-800">
-                          Super Admin Manual GST (+/-) Override
+                          Admin Control Manual GST (+/-) Override
                         </span>
                         <button
                           type="button"

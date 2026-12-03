@@ -7,7 +7,7 @@ import { AppLayout } from '../../components/layout/app-layout';
 export default function ApprovalLayout({ children }: { children: React.ReactNode }) {
   return (
     <RoleGuard allowedRoles={['SUPER_ADMIN', 'APPROVAL_OFFICER']}>
-      <AppLayout title="Panel 04: Approval Authority & Medical Verification">{children}</AppLayout>
+      <AppLayout title="Panel 03: Confirmation Team">{children}</AppLayout>
     </RoleGuard>
   );
 }

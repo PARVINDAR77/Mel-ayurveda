@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/auth-context';
+import { getRoleDisplayName } from '../../lib/role-labels';
 import { NotificationPopover } from './notification-popover';
 import { LogOut, Menu, Clock } from 'lucide-react';
 
@@ -82,7 +83,7 @@ export function Header({ title, onMenuToggle }: HeaderProps) {
             </div>
 
             <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-950 text-amber-300 border border-amber-400/30 shadow-xs">
-              {user.role.replace('_', ' ')}
+              {getRoleDisplayName(user.role)}
             </span>
 
             <button

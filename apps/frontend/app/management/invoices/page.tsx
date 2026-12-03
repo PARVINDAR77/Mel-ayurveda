@@ -1095,7 +1095,7 @@ function GSTInvoicingContent() {
           <span>GST Settings (Plus + / Minus -)</span>
           {isSuperAdmin && (
             <span className="px-1.5 py-0.5 text-[9px] font-extrabold uppercase rounded bg-amber-100 text-amber-900 border border-amber-300">
-              Super Admin
+              Admin Control
             </span>
           )}
         </button>
@@ -1367,14 +1367,14 @@ function GSTInvoicingContent() {
               <div>
                 <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
                   <ShieldCheck className="h-5 w-5 text-emerald-700" />
-                  <span>Super Admin Manual GST Plus (+) / Minus (-) Engine</span>
+                  <span>Admin Control Manual GST Plus (+) / Minus (-) Engine</span>
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Control whether GST is added on top of order prices (+ Plus) or reverse-deducted from agreed prices (- Minus), and set manual GST %.
                 </p>
               </div>
               {!isSuperAdmin && (
-                <Badge variant="warning">Read-Only (Super Admin Required)</Badge>
+                <Badge variant="warning">Read-Only (Admin Control Required)</Badge>
               )}
             </div>
 
@@ -1855,7 +1855,7 @@ function GSTInvoicingContent() {
                     <div className="flex items-center justify-between">
                       <span className="font-black text-[11px] uppercase tracking-wider text-emerald-950 flex items-center gap-1.5">
                         <SlidersHorizontal className="h-3.5 w-3.5 text-emerald-700" />
-                        Super Admin Manual GST (+/-) Control
+                        Admin Control Manual GST (+/-) Control
                       </span>
                       <span className="text-[10px] font-bold text-emerald-800">Per-Bill Override</span>
                     </div>
@@ -2144,7 +2144,7 @@ function GSTInvoicingContent() {
                       <div className="flex items-center gap-2">
                         <SlidersHorizontal className="h-4 w-4 text-emerald-700" />
                         <span className="text-xs font-black text-slate-900">
-                          Super Admin Manual Bill GST (+/-) Adjuster
+                          Admin Control Manual Bill GST (+/-) Adjuster
                         </span>
                       </div>
                       <span className="text-[11px] font-mono text-slate-500">

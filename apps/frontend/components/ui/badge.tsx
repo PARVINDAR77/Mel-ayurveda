@@ -55,6 +55,16 @@ export function Badge({ children, variant = 'default', status, className }: Badg
       displayText = 'FOLLOW-UP REQUIRED';
     } else if (upperStatus === 'UNDER_REVIEW') {
       displayText = 'UNDER REVIEW';
+    } else if (upperStatus === 'SUPER_ADMIN') {
+      displayText = 'ADMIN CONTROL';
+    } else if (upperStatus === 'APPROVAL_OFFICER') {
+      displayText = 'CONFIRMATION TEAM';
+    } else if (upperStatus === 'MANAGEMENT') {
+      displayText = 'COURIER TRACKING';
+    } else if (upperStatus === 'FOLLOWUP_EXECUTIVE') {
+      displayText = 'RESELL TEAM';
+    } else if (upperStatus === 'BILLING_EXECUTIVE') {
+      displayText = 'BILLING DESK';
     }
   }
 

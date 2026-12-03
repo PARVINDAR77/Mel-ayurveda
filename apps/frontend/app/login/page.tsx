@@ -47,7 +47,7 @@ const SEEDED_PERSONAS: SeededPersona[] = [
   {
     role: 'SUPER_ADMIN',
     panelLabel: 'Panel 01',
-    roleDisplayName: 'Super Admin',
+    roleDisplayName: 'Admin Control',
     name: 'Executive Admin',
     code: 'MEL-ADM-001',
     email: 'admin@melayurveda.com',
@@ -77,7 +77,7 @@ const SEEDED_PERSONAS: SeededPersona[] = [
   {
     role: 'APPROVAL_OFFICER',
     panelLabel: 'Panel 03',
-    roleDisplayName: 'Approval Officer',
+    roleDisplayName: 'Confirmation Team',
     name: 'Amit Desai',
     code: 'MEL-APR-001',
     email: 'amit.desai@melayurveda.com',
@@ -107,7 +107,7 @@ const SEEDED_PERSONAS: SeededPersona[] = [
   {
     role: 'MANAGEMENT',
     panelLabel: 'Panel 05',
-    roleDisplayName: 'Operations Head',
+    roleDisplayName: 'Courier Tracking',
     name: 'Neha Mehta',
     code: 'MEL-MGT-001',
     email: 'neha.mehta@melayurveda.com',
@@ -122,7 +122,7 @@ const SEEDED_PERSONAS: SeededPersona[] = [
   {
     role: 'FOLLOWUP_EXECUTIVE',
     panelLabel: 'Panel 06',
-    roleDisplayName: 'Follow-Up Care',
+    roleDisplayName: 'Resell Team',
     name: 'Divya Patel',
     code: 'MEL-FLW-001',
     email: 'divya.care@melayurveda.com',
@@ -300,8 +300,8 @@ function LoginContent() {
                   01
                 </div>
                 <div className="flex-1 flex items-center justify-between min-w-0">
-                  <span className="font-semibold text-white truncate">Panel 01: Super Admin</span>
-                  <span className="text-[11px] text-slate-400 truncate ml-2">Executive Control & Ingestion</span>
+                  <span className="font-semibold text-white truncate">Panel 01: Admin Control</span>
+                  <span className="text-[11px] text-slate-400 truncate ml-2">Executive Control &amp; Ingestion</span>
                 </div>
               </div>
 
@@ -320,8 +320,8 @@ function LoginContent() {
                   03
                 </div>
                 <div className="flex-1 flex items-center justify-between min-w-0">
-                  <span className="font-semibold text-white truncate">Panel 03: Approval Officer</span>
-                  <span className="text-[11px] text-slate-400 truncate ml-2">Doctor Clinical Review & Clearance</span>
+                  <span className="font-semibold text-white truncate">Panel 03: Confirmation Team</span>
+                  <span className="text-[11px] text-slate-400 truncate ml-2">Order Verification &amp; Clearance</span>
                 </div>
               </div>
 
@@ -331,7 +331,7 @@ function LoginContent() {
                 </div>
                 <div className="flex-1 flex items-center justify-between min-w-0">
                   <span className="font-semibold text-white truncate">Panel 04: Billing Desk</span>
-                  <span className="text-[11px] text-slate-400 truncate ml-2">Gujarat GST Tax Invoicing & Stock</span>
+                  <span className="text-[11px] text-slate-400 truncate ml-2">Gujarat GST Tax Invoicing &amp; Stock</span>
                 </div>
               </div>
 
@@ -340,8 +340,8 @@ function LoginContent() {
                   05
                 </div>
                 <div className="flex-1 flex items-center justify-between min-w-0">
-                  <span className="font-semibold text-white truncate">Panel 05: Management & Operations</span>
-                  <span className="text-[11px] text-slate-400 truncate ml-2">Dispatch Logistics & Return Orders</span>
+                  <span className="font-semibold text-white truncate">Panel 05: Courier Tracking</span>
+                  <span className="text-[11px] text-slate-400 truncate ml-2">Dispatch Logistics, OFD &amp; Returns</span>
                 </div>
               </div>
 
@@ -350,8 +350,8 @@ function LoginContent() {
                   06
                 </div>
                 <div className="flex-1 flex items-center justify-between min-w-0">
-                  <span className="font-semibold text-white truncate">Panel 06: Follow-Up Care Desk</span>
-                  <span className="text-[11px] text-rose-300 font-medium truncate ml-2">Patient Refills, Wellness & Care</span>
+                  <span className="font-semibold text-white truncate">Panel 06: Resell Team</span>
+                  <span className="text-[11px] text-rose-300 font-medium truncate ml-2">Patient Refills, Wellness &amp; Care</span>
                 </div>
               </div>
             </div>
@@ -486,7 +486,7 @@ function LoginContent() {
 
                 <div className="pt-2 border-t border-rose-200 flex items-center justify-between text-[10px] text-slate-500">
                   <span>Need urgent access?</span>
-                  <span className="font-bold text-rose-800">Contact Super Admin to unlock account</span>
+                  <span className="font-bold text-rose-800">Contact Admin Control to unlock account</span>
                 </div>
               </div>
             )}

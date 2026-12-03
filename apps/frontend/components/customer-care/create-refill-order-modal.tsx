@@ -441,7 +441,7 @@ export function CreateRefillOrderModal({
             </span>
             <h3 className="text-xl font-black text-slate-900 mt-1">Refill Generated Successfully</h3>
             <p className="text-xs text-slate-500 mt-1">
-              Order token has been minted and forwarded directly to the Doctor Approval Queue.
+              Order token has been minted and forwarded directly to the Confirmation Team Queue.
             </p>
           </div>
 
@@ -465,7 +465,7 @@ export function CreateRefillOrderModal({
             </div>
             <div className="flex justify-between text-slate-600">
               <span>Next Step:</span>
-              <span className="text-amber-700 font-bold">Panel 04: Doctor Approval Desk</span>
+              <span className="text-amber-700 font-bold">Panel 03: Confirmation Team</span>
             </div>
           </div>
 
@@ -909,7 +909,7 @@ export function CreateRefillOrderModal({
                 disabled={orderItems.length === 0}
                 className="bg-emerald-800 hover:bg-emerald-900 text-white font-extrabold px-6 shadow-md cursor-pointer"
               >
-                Forward Refill to Doctor Approval ➔
+                Forward Refill to Confirmation Team ➔
               </Button>
             </div>
           </div>

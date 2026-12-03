@@ -539,7 +539,7 @@ export default function EmployeesAdminPage() {
           },
           {
             key: 'APPROVAL_OFFICER',
-            label: 'Doctor Approvals',
+            label: 'Confirmation Team',
             panel: 'Panel 03',
             count: employees.filter((e) => e.role === 'APPROVAL_OFFICER').length,
           },
@@ -551,19 +551,19 @@ export default function EmployeesAdminPage() {
           },
           {
             key: 'MANAGEMENT',
-            label: 'Operations & Mgt',
+            label: 'Courier Tracking',
             panel: 'Panel 05',
             count: employees.filter((e) => e.role === 'MANAGEMENT').length,
           },
           {
             key: 'FOLLOWUP_EXECUTIVE',
-            label: 'Follow-Up Care',
+            label: 'Resell Team',
             panel: 'Panel 06',
             count: employees.filter((e) => e.role === 'FOLLOWUP_EXECUTIVE').length,
           },
           {
             key: 'SUPER_ADMIN',
-            label: 'Super Admin',
+            label: 'Admin Control',
             panel: 'Panel 01',
             count: employees.filter((e) => e.role === 'SUPER_ADMIN').length,
           },
@@ -688,11 +688,11 @@ export default function EmployeesAdminPage() {
               className="block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
             >
               <option value="SALESPERSON">Panel 02: Salesperson (Ayurvedic Tele-Sales • 0% Source Leak)</option>
-              <option value="APPROVAL_OFFICER">Panel 03: Approval Officer (Doctor Clinical Review & Clearance)</option>
+              <option value="APPROVAL_OFFICER">Panel 03: Confirmation Team (Order Verification & Clearance)</option>
               <option value="BILLING_EXECUTIVE">Panel 04: Billing & Stock Executive (GST Tax Invoices & Stock • MEL-BIL-)</option>
-              <option value="MANAGEMENT">Panel 05: Management & Operations (Courier Handover & Dispatch)</option>
-              <option value="FOLLOWUP_EXECUTIVE">Panel 06: Follow-Up Executive (Customer Care, Wellness & Refills • MEL-FLW-)</option>
-              <option value="SUPER_ADMIN">Panel 01: Super Admin (Executive Organization Control)</option>
+              <option value="MANAGEMENT">Panel 05: Courier Tracking (Dispatch Logistics, OFD & Returns)</option>
+              <option value="FOLLOWUP_EXECUTIVE">Panel 06: Resell Team (Patient Wellness, Care & Refills • MEL-FLW-)</option>
+              <option value="SUPER_ADMIN">Panel 01: Admin Control (Executive Organization Control)</option>
             </select>
           </div>
 
@@ -810,7 +810,7 @@ export default function EmployeesAdminPage() {
             </div>
           ) : (
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-900 font-medium">
-              Super Admin accounts automatically receive full unrestricted access across all ERP modules.
+              Admin Control accounts automatically receive full unrestricted access across all ERP modules.
             </div>
           )}
 

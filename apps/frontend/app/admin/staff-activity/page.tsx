@@ -408,35 +408,42 @@ export default function StaffActivityPage() {
         return (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-lg bg-blue-50 text-blue-800 border border-blue-200 shadow-2xs whitespace-nowrap">
             <span className="w-1.5 h-1.5 rounded-full bg-blue-600" />
-            Medical Doctor
+            Confirmation Team
           </span>
         );
       case 'PENDING_REVIEWER':
         return (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-lg bg-purple-50 text-purple-800 border border-purple-200 shadow-2xs whitespace-nowrap">
             <span className="w-1.5 h-1.5 rounded-full bg-purple-600" />
-            Triage Reviewer
+            Confirmation Reviewer
           </span>
         );
       case 'BILLING_EXECUTIVE':
         return (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-lg bg-cyan-50 text-cyan-800 border border-cyan-200 shadow-2xs whitespace-nowrap">
             <span className="w-1.5 h-1.5 rounded-full bg-cyan-600" />
-            Billing & GST Desk
+            Billing &amp; GST Desk
           </span>
         );
       case 'FOLLOWUP_EXECUTIVE':
         return (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-50 text-amber-800 border border-amber-200 shadow-2xs whitespace-nowrap">
             <span className="w-1.5 h-1.5 rounded-full bg-amber-600" />
-            Patient Care Desk
+            Resell Team
+          </span>
+        );
+      case 'MANAGEMENT':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-lg bg-teal-50 text-teal-800 border border-teal-200 shadow-2xs whitespace-nowrap">
+            <span className="w-1.5 h-1.5 rounded-full bg-teal-600" />
+            Courier Tracking
           </span>
         );
       case 'SUPER_ADMIN':
         return (
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-bold rounded-lg bg-slate-900 text-amber-300 border border-amber-400/50 shadow-2xs whitespace-nowrap">
             <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-            Super Administrator
+            Admin Control
           </span>
         );
       default:
@@ -465,7 +472,7 @@ export default function StaffActivityPage() {
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
-                Super Admin Sales Monitoring
+                Admin Control Sales Monitoring
               </span>
               <span className="text-slate-300">•</span>
               <span className="text-xs font-semibold text-slate-600">
@@ -1147,10 +1154,11 @@ export default function StaffActivityPage() {
               {[
                 { id: 'ALL', label: 'All Roles', count: roleCounts.ALL || 0 },
                 { id: 'SALESPERSON', label: 'Ayurvedic Consultants', count: roleCounts.SALESPERSON || 0 },
-                { id: 'APPROVAL_OFFICER', label: 'Medical Doctors', count: roleCounts.APPROVAL_OFFICER || 0 },
+                { id: 'APPROVAL_OFFICER', label: 'Confirmation Team', count: roleCounts.APPROVAL_OFFICER || 0 },
                 { id: 'PENDING_REVIEWER', label: 'Reviewers', count: roleCounts.PENDING_REVIEWER || 0 },
                 { id: 'BILLING_EXECUTIVE', label: 'Billing & Stock', count: roleCounts.BILLING_EXECUTIVE || 0 },
-                { id: 'FOLLOWUP_EXECUTIVE', label: 'Care Follow-Up', count: roleCounts.FOLLOWUP_EXECUTIVE || 0 },
+                { id: 'MANAGEMENT', label: 'Courier Tracking', count: roleCounts.MANAGEMENT || 0 },
+                { id: 'FOLLOWUP_EXECUTIVE', label: 'Resell Team', count: roleCounts.FOLLOWUP_EXECUTIVE || 0 },
               ].map((r) => (
                 <button
                   key={r.id}

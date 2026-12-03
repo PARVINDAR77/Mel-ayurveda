@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { useAuth, RoleType, getPanelRoute } from '../../context/auth-context';
 import { hasExtraRouteAccess } from '../../lib/permissions';
+import { getRoleDisplayName } from '../../lib/role-labels';
 import { ShieldAlert } from 'lucide-react';
 
 interface RoleGuardProps {
@@ -60,14 +61,14 @@ export function RoleGuard({ allowedRoles, children }: RoleGuardProps) {
           </div>
           <h2 className="text-xl font-bold text-slate-900">Access Restricted</h2>
           <p className="mt-2 text-sm text-slate-600">
-            Your role (<span className="font-semibold text-slate-900">{user.role}</span>) does not have authorization to view this panel.
+            Your role (<span className="font-semibold text-slate-900">{getRoleDisplayName(user.role)}</span>) does not have authorization to view this panel.
           </p>
           <div className="mt-6 flex flex-col gap-2">
             <button
               onClick={() => router.push(getPanelRoute(user.role))}
               className="w-full rounded-lg bg-[#0f3822] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#154d2f] shadow-sm"
             >
-              Return to My Panel ({user.role})
+              Return to My Panel ({getRoleDisplayName(user.role)})
             </button>
             <button
               onClick={() => router.push('/login')}

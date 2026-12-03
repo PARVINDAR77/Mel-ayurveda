@@ -110,9 +110,9 @@ export function BatchAssignModal({
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="text-base font-bold">Assign Clients to Follow-Up Executive</h3>
+                <h3 className="text-base font-bold">Assign Clients to Resell Team</h3>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-400/20 text-amber-300 border border-amber-400/30">
-                  Super Admin Allocation
+                  Admin Control Allocation
                 </span>
               </div>
               <p className="text-xs text-emerald-200/90 mt-0.5">
@@ -167,7 +167,7 @@ export function BatchAssignModal({
           {/* Select Executive */}
           <div>
             <label className="block font-bold text-slate-800 mb-1">
-              Select Follow-Up Executive / Consultant *
+              Select Resell Team Executive / Consultant *
             </label>
             {isLoadingExecs ? (
               <div className="p-2.5 text-center text-slate-400 bg-slate-50 rounded-lg">Loading team members...</div>
@@ -180,7 +180,7 @@ export function BatchAssignModal({
               >
                 {executives.map((ex) => (
                   <option key={ex.id} value={ex.id} className="font-bold py-1">
-                    {ex.role === 'FOLLOWUP_EXECUTIVE' ? '★ ' : ''}{ex.employeeCode} - {ex.firstName} {ex.lastName} {ex.role === 'FOLLOWUP_EXECUTIVE' ? '(Dedicated Follow-Up Care Specialist)' : `(${ex.role})`}
+                    {ex.role === 'FOLLOWUP_EXECUTIVE' ? '★ ' : ''}{ex.employeeCode} - {ex.firstName} {ex.lastName} {ex.role === 'FOLLOWUP_EXECUTIVE' ? '(Resell Team Specialist)' : `(${ex.role})`}
                   </option>
                 ))}
               </select>
@@ -247,7 +247,7 @@ export function BatchAssignModal({
           {/* Super Admin Directive Notes */}
           <div>
             <label className="block font-bold text-slate-800 mb-1">
-              Super Admin Specific Directives / Instructions
+              Admin Control Specific Directives / Instructions
               <span className="text-slate-400 font-normal ml-1">(Visible on Executive Consultation Screen)</span>
             </label>
             <textarea

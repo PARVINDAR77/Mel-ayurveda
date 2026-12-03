@@ -9,7 +9,7 @@ export default function SalesLayout({ children }: { children: React.ReactNode })
   const { user } = useAuth();
   const title =
     user?.role === 'FOLLOWUP_EXECUTIVE'
-      ? 'Panel 06: Customer Wellness Follow-Up & Refill Desk'
+      ? 'Panel 06: Resell Team Desk'
       : 'Panel 02: Salesperson Workspace & Calling Queue';
 
   return (

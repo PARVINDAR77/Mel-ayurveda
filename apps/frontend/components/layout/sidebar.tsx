@@ -97,9 +97,9 @@ function SidebarContent({ onClose }: SidebarProps) {
             ],
           },
           {
-            title: 'Clinical Approvals',
+            title: 'Confirmation Team',
             items: [
-              { href: '/approval/queue', label: 'Final Approval Queue', icon: CheckCircle2 },
+              { href: '/approval/queue', label: 'Confirmation Queue', icon: CheckCircle2 },
               { href: '/approval/follow-ups', label: 'Verification Follow-ups', icon: HeartHandshake },
             ],
           },
@@ -139,10 +139,10 @@ function SidebarContent({ onClose }: SidebarProps) {
             ],
           },
           {
-            title: 'Orders & Patient Care',
+            title: 'Orders & Resell Team',
             items: [
               { href: '/sales/orders', label: 'My Booked Orders', icon: Package },
-              { href: '/sales/customer-care', label: 'Follow-Up Care Desk', icon: HeartHandshake },
+              { href: '/sales/customer-care', label: 'Resell Team Desk', icon: HeartHandshake },
               { href: '/sales/customer-care/history', label: 'Client History', icon: History },
               { href: '/sales/follow-ups', label: 'Follow-up Agenda', icon: CalendarClock },
               { href: '/sales/follow-ups?tab=VERIFICATION_CANCELLED', label: 'Verification Cancelled', icon: RotateCcw },
@@ -155,7 +155,7 @@ function SidebarContent({ onClose }: SidebarProps) {
           {
             title: 'Clinical Review',
             items: [
-              { href: '/approval', label: 'Approval Dashboard', icon: LayoutDashboard },
+              { href: '/approval', label: 'Confirmation Dashboard', icon: LayoutDashboard },
               { href: '/approval/queue', label: 'Verification Queue', icon: CheckCircle2 },
             ],
           },
@@ -164,9 +164,9 @@ function SidebarContent({ onClose }: SidebarProps) {
       case 'APPROVAL_OFFICER':
         return [
           {
-            title: 'Medical Verification',
+            title: 'Confirmation Team',
             items: [
-              { href: '/approval', label: 'Approval Dashboard', icon: LayoutDashboard },
+              { href: '/approval', label: 'Confirmation Dashboard', icon: LayoutDashboard },
               { href: '/approval/queue', label: 'Verification Queue', icon: CheckCircle2 },
               { href: '/approval/follow-ups', label: 'Verification Follow-ups', icon: HeartHandshake },
               { href: '/approval/orders', label: 'Formulation Orders', icon: Package },
@@ -178,9 +178,9 @@ function SidebarContent({ onClose }: SidebarProps) {
       case 'MANAGEMENT':
         return [
           {
-            title: 'Operations Core',
+            title: 'Courier Tracking',
             items: [
-              { href: '/management', label: 'Operations Dashboard', icon: LayoutDashboard },
+              { href: '/management', label: 'Courier Tracking Dashboard', icon: LayoutDashboard },
               { href: '/admin/staff-activity', label: 'Staff Daily Performance', icon: Award },
             ],
           },
@@ -221,9 +221,9 @@ function SidebarContent({ onClose }: SidebarProps) {
       case 'FOLLOWUP_EXECUTIVE':
         return [
           {
-            title: 'Patient Care',
+            title: 'Resell Team',
             items: [
-              { href: '/sales/customer-care', label: 'Follow-Up Care Desk', icon: HeartHandshake },
+              { href: '/sales/customer-care', label: 'Resell Team Desk', icon: HeartHandshake },
               { href: '/sales/customer-care/history', label: 'Client History', icon: History },
             ],
           },
@@ -330,19 +330,19 @@ function SidebarContent({ onClose }: SidebarProps) {
   const getRoleDisplayName = (role: string) => {
     switch (role) {
       case 'SUPER_ADMIN':
-        return 'Master Administrator';
+        return 'Admin Control';
       case 'SALESPERSON':
-        return 'Ayurvedic Consultant';
+        return 'Sales Consultant';
       case 'PENDING_REVIEWER':
-        return 'Clinical Reviewer';
+        return 'Confirmation Reviewer';
       case 'APPROVAL_OFFICER':
-        return 'Final Sign-off Officer';
+        return 'Confirmation Team';
       case 'MANAGEMENT':
-        return 'Operations Executive';
+        return 'Courier Tracking';
       case 'FOLLOWUP_EXECUTIVE':
-        return 'Follow-Up Executive';
+        return 'Resell Team';
       case 'BILLING_EXECUTIVE':
-        return 'Billing & Stock Specialist';
+        return 'Billing Desk';
       default:
         return role.replace('_', ' ');
     }

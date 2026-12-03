@@ -62,7 +62,7 @@ export const STAFF_PERMISSIONS: StaffPermissionMeta[] = [
   // Patient Care & CRM
   {
     key: 'FOLLOWUP_CARE',
-    label: 'Follow-Up Care Desk',
+    label: 'Resell Team Desk',
     category: 'Patient Care & CRM',
     description: 'Post-sales patient care calls, relief ratings, and refill orders',
     href: '/sales/customer-care',
@@ -88,7 +88,7 @@ export const STAFF_PERMISSIONS: StaffPermissionMeta[] = [
     key: 'RESELLING_ALLOCATION',
     label: 'Reselling / Follow-Up Allocation',
     category: 'Patient Care & CRM',
-    description: 'Batch-assign repeat customers to Follow-Up Care executives',
+    description: 'Batch-assign repeat customers to Resell Team executives',
     href: '/admin/customer-followups',
     routes: ['/admin/customer-followups'],
   },
@@ -96,7 +96,7 @@ export const STAFF_PERMISSIONS: StaffPermissionMeta[] = [
   // Clinical & Orders
   {
     key: 'CLINICAL_APPROVAL',
-    label: 'Doctor Approval Queue',
+    label: 'Confirmation Team Queue',
     category: 'Clinical & Orders',
     description: 'Approve/reject clinical prescriptions and verification follow-ups',
     href: '/approval/queue',

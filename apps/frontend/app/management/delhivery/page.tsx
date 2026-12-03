@@ -502,7 +502,7 @@ export default function DelhiveryControlCenterPage() {
               </h3>
             </div>
             {!isSuperAdmin && (
-              <Badge variant="warning">Super Admin Required to Edit Tokens</Badge>
+              <Badge variant="warning">Admin Control Required to Edit Tokens</Badge>
             )}
           </div>
 

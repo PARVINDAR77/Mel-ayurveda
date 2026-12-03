@@ -218,12 +218,12 @@ export default function CustomerCareFollowUpPage() {
         <div>
           <div className="flex items-center gap-2">
             <span className="font-mono text-xs font-bold text-emerald-900 uppercase tracking-widest bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
-              PANEL: POST-SALES CARE DESK
+              PANEL 06: RESELL TEAM
             </span>
-            <Badge variant="role">Customer Follow-Up & Wellness Care</Badge>
+            <Badge variant="role">Resell Team & Wellness Care</Badge>
           </div>
           <h2 className="mt-1 text-2xl font-black text-slate-900 tracking-tight">
-            Customer Wellness Follow-Up & Refill Desk
+            Resell Team & Refill Desk
           </h2>
           <p className="text-xs text-slate-500">
             Review client medication regimens, call clients, record consultations, and confirm completed follow-ups.
@@ -250,7 +250,7 @@ export default function CustomerCareFollowUpPage() {
           {user && (user.role === 'SUPER_ADMIN' || user.role === 'MANAGEMENT') && (
             <Link href="/admin/customer-followups">
               <Button variant="secondary" size="sm" className="text-xs font-bold">
-                Super Admin Allocation Desk
+                Admin Control Allocation Desk
               </Button>
             </Link>
           )}
@@ -661,10 +661,10 @@ export default function CustomerCareFollowUpPage() {
                   <div className="rounded-xl border-2 border-amber-300 bg-amber-50/70 p-3.5 space-y-1">
                     <div className="flex items-center gap-2">
                       <span className="px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-amber-600 text-white">
-                        Super Admin Directive
+                        Admin Control Directive
                       </span>
                       <span className="text-xs font-bold text-amber-950">
-                        Special Instructions from {selectedFollowUp.assignedBy?.employeeCode || 'Super Admin'}
+                        Special Instructions from {selectedFollowUp.assignedBy?.employeeCode || 'Admin Control'}
                       </span>
                     </div>
                     <p className="text-xs text-amber-900 font-semibold italic whitespace-pre-line">
@@ -1231,7 +1231,7 @@ export default function CustomerCareFollowUpPage() {
           followUpId={selectedFollowUp.id}
           onOrderCreated={(order) => {
             setSuccessMsg(
-              `Refill Order ${order.orderNumber || ''} successfully generated and submitted to Doctor Approval Desk!`
+              `Refill Order ${order.orderNumber || ''} successfully generated and submitted to Confirmation Team Desk!`
             );
             fetchFollowUps();
           }}
