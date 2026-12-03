@@ -24,13 +24,30 @@ import {
   Clock,
   ShoppingBag,
   CalendarClock,
+  Sparkles,
+  TrendingUp,
+  Package,
 } from 'lucide-react';
+
+function getIstDateKey(input?: string | Date | null): string {
+  if (!input) return '';
+  const d = new Date(input);
+  if (Number.isNaN(d.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
 
 function MyAssignedLeadsContent() {
   const searchParams = useSearchParams();
   const initialStatusParam = (searchParams.get('status') || 'ALL').toUpperCase();
 
   const normalizeStatusTab = (raw: string) => {
+    if (raw === 'TODAY_LEADS' || raw === 'TODAYS_LEADS') return 'TODAYS_LEADS';
+    if (raw === 'TODAY_SALES' || raw === 'TODAYS_SALES') return 'TODAYS_SALES';
     if (raw === 'NEW_LEAD' || raw === 'NEW' || raw === 'ASSIGNED') return 'FRESH';
     if (raw === 'FOLLOW_UP' || raw === 'FOLLOW_UP_REQUIRED') return 'FOLLOW_UP_REQUIRED';
     if (raw === 'INTERESTED') return 'INTERESTED';
@@ -42,6 +59,7 @@ function MyAssignedLeadsContent() {
   };
 
   const [leads, setLeads] = useState<any[]>([]);
+  const [orders, setOrders] = useState<any[]>([]);
   const [statusTab, setStatusTab] = useState<string>(() => normalizeStatusTab(initialStatusParam));
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -65,8 +83,12 @@ function MyAssignedLeadsContent() {
     try {
       setIsLoading(true);
       setError(null);
-      const res = await apiClient.get('/leads?limit=200');
-      setLeads(res.data?.data || []);
+      const [leadsRes, ordersRes] = await Promise.all([
+        apiClient.get('/leads?limit=200'),
+        apiClient.get('/orders?limit=100').catch(() => ({ data: { data: [] } })),
+      ]);
+      setLeads(leadsRes.data?.data || []);
+      setOrders(ordersRes.data?.data || ordersRes.data || []);
     } catch (err: any) {
       setError(getErrorMessage(err));
     } finally {
@@ -74,9 +96,34 @@ function MyAssignedLeadsContent() {
     }
   };
 
+  const todayIstKey = getIstDateKey(new Date());
+
+  const todaysLeads = useMemo(() => {
+    return leads.filter(
+      (l) =>
+        getIstDateKey(l.assignedAt) === todayIstKey ||
+        getIstDateKey(l.createdAt) === todayIstKey,
+    );
+  }, [leads, todayIstKey]);
+
+  const todaysSalesOrders = useMemo(() => {
+    return orders.filter(
+      (o) => o.status !== 'CANCELLED' && getIstDateKey(o.createdAt) === todayIstKey,
+    );
+  }, [orders, todayIstKey]);
+
+  const todaysSalesAmount = useMemo(() => {
+    return todaysSalesOrders.reduce(
+      (sum, o) => sum + Number(o.invoice?.grandTotal || o.totalAmount || 0),
+      0,
+    );
+  }, [todaysSalesOrders]);
+
   const statusCounts = useMemo(() => {
     return {
       ALL: leads.length,
+      TODAYS_LEADS: todaysLeads.length,
+      TODAYS_SALES: todaysSalesOrders.length,
       FRESH: leads.filter((l) => ['NEW', 'ASSIGNED'].includes(l.status)).length,
       FOLLOW_UP_REQUIRED: leads.filter((l) => l.status === 'FOLLOW_UP_REQUIRED').length,
       INTERESTED: leads.filter((l) => l.status === 'INTERESTED').length,
@@ -87,10 +134,11 @@ function MyAssignedLeadsContent() {
         ['APPROVAL_REQUESTED', 'APPROVED', 'CONVERTED', 'PENDING_REVIEW'].includes(l.status),
       ).length,
     };
-  }, [leads]);
+  }, [leads, todaysLeads, todaysSalesOrders]);
 
   const filteredLeads = useMemo(() => {
     if (statusTab === 'ALL') return leads;
+    if (statusTab === 'TODAYS_LEADS') return todaysLeads;
     if (statusTab === 'FRESH') return leads.filter((l) => ['NEW', 'ASSIGNED'].includes(l.status));
     if (statusTab === 'FOLLOW_UP_REQUIRED') return leads.filter((l) => l.status === 'FOLLOW_UP_REQUIRED');
     if (statusTab === 'INTERESTED') return leads.filter((l) => l.status === 'INTERESTED');
@@ -103,7 +151,7 @@ function MyAssignedLeadsContent() {
       );
     }
     return leads;
-  }, [leads, statusTab]);
+  }, [leads, todaysLeads, statusTab]);
 
   useEffect(() => {
     fetchLeads();
@@ -344,10 +392,75 @@ function MyAssignedLeadsContent() {
         </div>
       )}
 
-      {/* Outcome / Status Section Filter Tabs */}
+      {/* Outcome / Status Section Filter Tabs (with Today's Leads & Today's Sales) */}
       <div className="bg-white rounded-xl border border-slate-200 p-2.5 shadow-2xs flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setStatusTab('ALL')}
+          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+            statusTab === 'ALL'
+              ? 'bg-emerald-800 text-white shadow-2xs'
+              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+          }`}
+        >
+          <span>All Leads</span>
+          <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-black/15">
+            {statusCounts.ALL}
+          </span>
+        </button>
+
+        {/* Highlighted Today's Leads Pill */}
+        <button
+          type="button"
+          onClick={() => setStatusTab('TODAYS_LEADS')}
+          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border ${
+            statusTab === 'TODAYS_LEADS'
+              ? 'bg-sky-700 text-white border-sky-700 shadow-2xs'
+              : 'bg-sky-50 text-sky-900 border-sky-200 hover:bg-sky-100'
+          }`}
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          <span>Today&apos;s Leads</span>
+          <span
+            className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+              statusTab === 'TODAYS_LEADS' ? 'bg-white/20 text-white' : 'bg-sky-200/80 text-sky-900'
+            }`}
+          >
+            {statusCounts.TODAYS_LEADS}
+          </span>
+        </button>
+
+        {/* Highlighted Today's Sales Pill */}
+        <button
+          type="button"
+          onClick={() => setStatusTab('TODAYS_SALES')}
+          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border ${
+            statusTab === 'TODAYS_SALES'
+              ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
+              : 'bg-amber-50 text-amber-950 border-amber-200 hover:bg-amber-100'
+          }`}
+        >
+          <TrendingUp className="w-3.5 h-3.5" />
+          <span>Today&apos;s Sales</span>
+          <span
+            className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+              statusTab === 'TODAYS_SALES' ? 'bg-white/20 text-white' : 'bg-amber-200/80 text-amber-950'
+            }`}
+          >
+            {statusCounts.TODAYS_SALES}
+          </span>
+          {todaysSalesAmount > 0 && (
+            <span
+              className={`font-mono text-[10px] font-extrabold ${
+                statusTab === 'TODAYS_SALES' ? 'text-amber-100' : 'text-emerald-800'
+              }`}
+            >
+              • ₹{todaysSalesAmount.toLocaleString('en-IN')}
+            </span>
+          )}
+        </button>
+
         {[
-          { id: 'ALL', label: 'All Leads', count: statusCounts.ALL },
           { id: 'FRESH', label: 'Fresh / Assigned', count: statusCounts.FRESH },
           { id: 'FOLLOW_UP_REQUIRED', label: 'Follow-Up Required', count: statusCounts.FOLLOW_UP_REQUIRED },
           { id: 'INTERESTED', label: 'Interested', count: statusCounts.INTERESTED },
@@ -374,20 +487,138 @@ function MyAssignedLeadsContent() {
         ))}
       </div>
 
-      {/* Leads Table */}
-      <DataTable
-        columns={columns}
-        data={filteredLeads}
-        searchKey="customerName"
-        searchPlaceholder="Search assigned customer leads by name or phone..."
-        isLoading={isLoading}
-        emptyMessage="No assigned leads found in this status section."
-        exportConfig={{
-          fileName: 'Melayurveda_Sales_Leads',
-          sheetName: 'Assigned Leads',
-          columns: leadsExportColumns,
-        }}
-      />
+      {/* Conditional View: Today's Sales Orders Table OR Leads Table */}
+      {statusTab === 'TODAYS_SALES' ? (
+        <div className="space-y-3">
+          {/* Today's Sales Summary Strip */}
+          <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="p-2 rounded-lg bg-amber-600 text-white">
+                <TrendingUp className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="text-xs font-black text-amber-950 uppercase tracking-wider">
+                  Today&apos;s Sales Summary (IST)
+                </div>
+                <div className="text-xs text-amber-900">
+                  <strong>{todaysSalesOrders.length}</strong> order(s) booked today • Total Sales Value:{' '}
+                  <strong className="text-emerald-800 font-mono text-sm">
+                    ₹{todaysSalesAmount.toLocaleString('en-IN')}
+                  </strong>
+                </div>
+              </div>
+            </div>
+            <Link href="/sales/orders">
+              <Button variant="outline" size="sm" icon={<Package className="w-3.5 h-3.5" />}>
+                Open All My Booked Orders
+              </Button>
+            </Link>
+          </div>
+
+          <DataTable
+            columns={[
+              {
+                key: 'orderNumber',
+                header: 'Order # & Time',
+                render: (o: any) => (
+                  <div>
+                    <span className="font-mono font-bold text-slate-900 text-xs block">
+                      {o.orderNumber}
+                    </span>
+                    <span className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
+                      <Clock className="w-3 h-3" />
+                      {o.createdAt
+                        ? new Date(o.createdAt).toLocaleTimeString('en-IN', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            hour12: true,
+                          })
+                        : 'Today'}
+                    </span>
+                  </div>
+                ),
+              },
+              {
+                key: 'customer',
+                header: 'Customer Details',
+                render: (o: any) => (
+                  <div>
+                    <span className="font-semibold text-slate-900 text-xs block">
+                      {o.customer?.fullName || 'Customer'}
+                    </span>
+                    <span className="font-mono text-xs text-slate-500">
+                      {o.customer?.phoneNumber || 'N/A'}
+                    </span>
+                    {o.customer?.city && (
+                      <span className="text-[11px] text-slate-400 block">
+                        {[o.customer.city, o.customer.state].filter(Boolean).join(', ')}
+                      </span>
+                    )}
+                  </div>
+                ),
+              },
+              {
+                key: 'items',
+                header: 'Products',
+                render: (o: any) => (
+                  <div className="text-xs text-slate-700 max-w-[220px]">
+                    {Array.isArray(o.items) && o.items.length > 0
+                      ? o.items.map((it: any) => `${it.product?.name || 'Item'} ×${it.quantity}`).join(', ')
+                      : 'Ayurvedic Formulation'}
+                  </div>
+                ),
+              },
+              {
+                key: 'amount',
+                header: 'Sale Amount',
+                render: (o: any) => {
+                  const amt = Number(o.invoice?.grandTotal || o.totalAmount || 0);
+                  const isCod = o.paymentMode === 'CASH_ON_DELIVERY';
+                  return (
+                    <div>
+                      <span className="font-bold text-emerald-800 text-sm font-mono block">
+                        ₹{amt.toLocaleString('en-IN')}
+                      </span>
+                      <Badge variant={isCod ? 'warning' : 'success'} className="text-[10px]">
+                        {isCod ? 'COD' : 'PREPAID'}
+                      </Badge>
+                    </div>
+                  );
+                },
+              },
+              {
+                key: 'status',
+                header: 'Order Status',
+                render: (o: any) => <Badge variant="role">{o.status}</Badge>,
+              },
+            ]}
+            data={todaysSalesOrders}
+            isLoading={isLoading}
+            emptyMessage="No sales orders booked today yet."
+          />
+        </div>
+      ) : (
+        <DataTable
+          columns={columns}
+          data={filteredLeads}
+          searchKey="customerName"
+          searchPlaceholder="Search assigned customer leads by name or phone..."
+          isLoading={isLoading}
+          emptyMessage={
+            statusTab === 'TODAYS_LEADS'
+              ? 'No new leads assigned or registered today yet.'
+              : 'No assigned leads found in this status section.'
+          }
+          exportConfig={{
+            fileName:
+              statusTab === 'TODAYS_LEADS'
+                ? 'Melayurveda_Todays_Leads'
+                : 'Melayurveda_Sales_Leads',
+            sheetName: statusTab === 'TODAYS_LEADS' ? 'Todays Leads' : 'Assigned Leads',
+            columns: leadsExportColumns,
+          }}
+        />
+      )}
 
       {/* 6-Field Lead Ingestion Modal */}
       <CreateLeadModal
