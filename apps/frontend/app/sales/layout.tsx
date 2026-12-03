@@ -1,9 +1,36 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '../../context/auth-context';
 import { RoleGuard } from '../../components/auth/role-guard';
 import { AppLayout } from '../../components/layout/app-layout';
+
+function SalesScopeGuard({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
+  const pathname = usePathname();
+  const router = useRouter();
+
+  const cleanPath = (pathname || '').split('?')[0];
+  // Block SALESPERSON from Resell Team Desk (/sales/customer-care) unless explicitly granted FOLLOWUP_CARE extra right.
+  // Note: /sales/customer-care/history (Client History) remains accessible to SALESPERSON.
+  const isBlockedResellDesk =
+    user?.role === 'SALESPERSON' &&
+    cleanPath === '/sales/customer-care' &&
+    !(Array.isArray(user.extraPermissions) && user.extraPermissions.includes('FOLLOWUP_CARE'));
+
+  useEffect(() => {
+    if (isBlockedResellDesk) {
+      router.replace('/sales');
+    }
+  }, [isBlockedResellDesk, router]);
+
+  if (isBlockedResellDesk) {
+    return null;
+  }
+
+  return <>{children}</>;
+}
 
 export default function SalesLayout({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
@@ -14,7 +41,9 @@ export default function SalesLayout({ children }: { children: React.ReactNode })
 
   return (
     <RoleGuard allowedRoles={['SUPER_ADMIN', 'SALESPERSON', 'FOLLOWUP_EXECUTIVE']}>
-      <AppLayout title={title}>{children}</AppLayout>
+      <SalesScopeGuard>
+        <AppLayout title={title}>{children}</AppLayout>
+      </SalesScopeGuard>
     </RoleGuard>
   );
 }

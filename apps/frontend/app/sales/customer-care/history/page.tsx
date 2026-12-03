@@ -4,6 +4,7 @@ import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { apiClient, getErrorMessage } from '../../../../lib/api-client';
+import { useAuth } from '../../../../context/auth-context';
 import { ExportButton } from '../../../../components/ui/export-button';
 import { ExcelColumnDef } from '../../../../lib/export-excel';
 import {
@@ -87,6 +88,7 @@ function formatRoleLabel(role?: string | null) {
 }
 
 function ClientHistoryContent() {
+  const { user } = useAuth();
   const searchParams = useSearchParams();
   const initialCustomerId = searchParams.get('customerId');
 
@@ -236,11 +238,11 @@ function ClientHistoryContent() {
 
         <div className="flex flex-wrap items-center gap-2">
           <Link
-            href="/sales/customer-care"
+            href={user?.role === 'SALESPERSON' ? '/sales' : '/sales/customer-care'}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            Back to Care Desk
+            {user?.role === 'SALESPERSON' ? 'Back to Sales Desk' : 'Back to Resell Desk'}
           </Link>
 
           <ExportButton

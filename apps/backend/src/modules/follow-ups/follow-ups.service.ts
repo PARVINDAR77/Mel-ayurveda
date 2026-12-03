@@ -555,7 +555,7 @@ export class FollowUpsService {
     }
 
     // 2. Resell Team / Customer Care Follow-Ups (CustomerFollowUp table)
-    if (isResell || isSales || isAdmin || user.extraPermissions?.includes('FOLLOWUP_CARE')) {
+    if (isResell || isAdmin || user.extraPermissions?.includes('FOLLOWUP_CARE')) {
       const careDue = await this.prisma.customerFollowUp.findMany({
         where: {
           ...(isAdmin ? {} : { assignedToId: user.id }),

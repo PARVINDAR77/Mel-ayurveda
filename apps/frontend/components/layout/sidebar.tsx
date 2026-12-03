@@ -142,10 +142,9 @@ function SidebarContent({ onClose }: SidebarProps) {
             ],
           },
           {
-            title: 'Orders & Resell Team',
+            title: 'Orders & Follow-Ups',
             items: [
               { href: '/sales/orders', label: 'My Booked Orders', icon: Package },
-              { href: '/sales/customer-care', label: 'Resell Team Desk', icon: HeartHandshake },
               { href: '/sales/customer-care/history', label: 'Client History', icon: History },
               { href: '/sales/follow-ups', label: 'Follow-up Agenda', icon: CalendarClock },
               { href: '/sales/follow-ups?tab=VERIFICATION_CANCELLED', label: 'Verification Cancelled', icon: RotateCcw },
