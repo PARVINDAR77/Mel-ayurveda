@@ -109,6 +109,29 @@ describe('DelhiveryService — Live Scan Push Webhook & Diagnostics', () => {
     expect((res as any).authMethod).toBe('DELHIVERY_IP_WHITELIST');
   });
 
+  it('accepts live Delhivery push from official whitelisted PROD IP even if Delhivery sends its own Authorization header', async () => {
+    const res = await service.handleIncomingWebhook(
+      {
+        'x-real-ip': '13.127.20.101',
+        authorization: 'Token delhivery_internal_header',
+      },
+      {
+        Shipment: {
+          AWB: '36636310280372',
+          Status: {
+            Status: 'Delivered',
+            StatusType: 'DL',
+            StatusLocation: 'Rahuri_ManmadRoad_D (Maharashtra)',
+          },
+        },
+      },
+    );
+
+    expect(res.received).toBe(true);
+    expect(res.awb).toBe('36636310280372');
+    expect((res as any).authMethod).toBe('DELHIVERY_IP_WHITELIST');
+  });
+
   it('rejects spoofed X-Forwarded-For when Nginx-appended real peer IP is not whitelisted', async () => {
     await expect(
       service.handleIncomingWebhook(

@@ -1580,11 +1580,9 @@ export class DelhiveryService {
     const isOfficialDelhiveryIp =
       Boolean(sourceIp) && DelhiveryService.DELHIVERY_OFFICIAL_WEBHOOK_IPS.has(sourceIp);
 
-    // Reject if a wrong secret was explicitly supplied, OR if neither secret nor Delhivery IP whitelist matched
-    const isAuthorized =
-      !config.webhookSecret ||
-      hasMatchingSecret ||
-      (!explicitProvidedSecret && isOfficialDelhiveryIp);
+    // Authorize if webhook secret matches OR if trusted peer IP is in Delhivery's official PROD/DEV IP whitelist
+    // (Delhivery's webhook service may attach its own Authorization header from official PROD IPs like 13.127.20.101)
+    const isAuthorized = !config.webhookSecret || hasMatchingSecret || isOfficialDelhiveryIp;
 
     const authMethod = hasMatchingSecret
       ? 'WEBHOOK_SECRET'
