@@ -208,14 +208,19 @@ export class DispatchService {
       );
     }
 
+    const cleanAwb = dto.trackingAwb.trim();
+    const resolvedCourier = dto.courierPartner?.trim() || 'Delhivery';
+    const resolvedTrackingUrl =
+      dto.trackingUrl?.trim() || `https://www.delhivery.com/track/package/${cleanAwb}`;
+
     const createdShipment = await this.prisma.$transaction(async (tx) => {
       // 1. Create Shipment
       const shipment = await tx.shipment.create({
         data: {
           orderId: order.id,
-          courierPartner: dto.courierPartner.trim(),
-          trackingAwb: dto.trackingAwb.trim(),
-          trackingUrl: dto.trackingUrl?.trim(),
+          courierPartner: resolvedCourier,
+          trackingAwb: cleanAwb,
+          trackingUrl: resolvedTrackingUrl,
           status: ShipmentStatus.MANIFESTED,
           dispatchedAt: new Date(),
         },

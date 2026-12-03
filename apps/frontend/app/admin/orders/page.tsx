@@ -74,7 +74,7 @@ export default function SuperAdminOrdersPage() {
 
   // Dispatch Consignment Modal state
   const [dispatchOrder, setDispatchOrder] = useState<any | null>(null);
-  const [courierPartner, setCourierPartner] = useState('BlueDart Express');
+  const [courierPartner, setCourierPartner] = useState('Delhivery');
   const [trackingAwb, setTrackingAwb] = useState('');
   const [trackingUrl, setTrackingUrl] = useState('');
   const [isDispatching, setIsDispatching] = useState(false);
@@ -263,10 +263,8 @@ export default function SuperAdminOrdersPage() {
 
   const openDispatchModal = (order: any) => {
     setDispatchOrder(order);
-    setCourierPartner('BlueDart Express');
-    const orderNumClean = (order.orderNumber || '').replace(/[^0-9]/g, '');
-    const randDigits = Math.floor(100000 + Math.random() * 900000);
-    setTrackingAwb(`BD${orderNumClean || randDigits}IN`);
+    setCourierPartner('Delhivery');
+    setTrackingAwb('');
     setTrackingUrl('');
   };
 
@@ -1100,49 +1098,52 @@ export default function SuperAdminOrdersPage() {
 
             <div>
               <label className="block font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                Courier Partner *
+                Courier Partner (Delhivery Exclusive) *
               </label>
               <select
                 value={courierPartner}
                 onChange={(e) => setCourierPartner(e.target.value)}
-                className="w-full rounded-md border border-slate-300 p-2 text-xs font-semibold text-slate-900 bg-white focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                className="w-full rounded-md border border-slate-300 p-2 text-xs font-semibold text-slate-900 bg-white focus:border-emerald-600 focus:outline-none focus:ring-1 focus:ring-emerald-600"
                 required
               >
-                <option value="BlueDart Express">BlueDart Express (Air Priority)</option>
-                <option value="DTDC Priority">DTDC Priority Logistics</option>
-                <option value="Delhivery Surface">Delhivery Surface Cargo</option>
-                <option value="Ekart Logistics">Ekart Logistics</option>
-                <option value="India Post Speed Post">India Post Speed Post</option>
+                <option value="Delhivery">Delhivery Surface</option>
+                <option value="Delhivery Express">Delhivery Express Air</option>
               </select>
             </div>
 
             <div>
               <div className="flex items-center justify-between mb-1">
                 <label className="font-semibold uppercase tracking-wider text-slate-700">
-                  AWB Tracking Number *
+                  Delhivery AWB Tracking Number *
                 </label>
                 <span className="text-[10px] text-slate-400 font-mono">Consignment Manifest ID</span>
               </div>
               <input
                 type="text"
                 value={trackingAwb}
-                onChange={(e) => setTrackingAwb(e.target.value.toUpperCase())}
-                placeholder="e.g. BD78392101IN"
-                className="w-full rounded-md border border-slate-300 p-2 text-xs font-mono font-bold tracking-wide uppercase text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                onChange={(e) => {
+                  const val = e.target.value.toUpperCase();
+                  setTrackingAwb(val);
+                  if (val.trim()) {
+                    setTrackingUrl(`https://www.delhivery.com/track/package/${val.trim()}`);
+                  }
+                }}
+                placeholder="e.g. 36636310281573"
+                className="w-full rounded-md border border-slate-300 p-2 text-xs font-mono font-bold tracking-wide uppercase text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-1 focus:ring-emerald-600"
                 required
               />
             </div>
 
             <div>
               <label className="block font-semibold uppercase tracking-wider text-slate-700 mb-1">
-                Tracking URL (Optional)
+                Delhivery Tracking URL (Optional)
               </label>
               <input
                 type="url"
                 value={trackingUrl}
                 onChange={(e) => setTrackingUrl(e.target.value)}
-                placeholder="https://track.bluedart.com/..."
-                className="w-full rounded-md border border-slate-300 p-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                placeholder="https://www.delhivery.com/track/package/36636310281573"
+                className="w-full rounded-md border border-slate-300 p-2 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none focus:ring-1 focus:ring-emerald-600"
               />
             </div>
 

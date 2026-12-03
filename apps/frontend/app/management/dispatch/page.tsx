@@ -445,38 +445,20 @@ export default function CourierDispatchPage() {
   };
 
   const getCourierBadge = (courier: string) => {
-    switch (courier) {
-      case 'Delhivery':
-        return (
-          <span className="inline-flex items-center gap-1 rounded bg-red-50 text-red-700 border border-red-200 px-2 py-0.5 text-[10px] font-bold">
-            Delhivery Express
-          </span>
-        );
-      case 'BlueDart':
-        return (
-          <span className="inline-flex items-center gap-1 rounded bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 text-[10px] font-bold">
-            Blue Dart Apex
-          </span>
-        );
-      case 'DTDC':
-        return (
-          <span className="inline-flex items-center gap-1 rounded bg-amber-50 text-amber-700 border border-amber-200 px-2 py-0.5 text-[10px] font-bold">
-            DTDC Courier
-          </span>
-        );
-      case 'India Post':
-        return (
-          <span className="inline-flex items-center gap-1 rounded bg-rose-50 text-rose-700 border border-rose-200 px-2 py-0.5 text-[10px] font-bold">
-            India Post
-          </span>
-        );
-      default:
-        return (
-          <span className="inline-flex items-center gap-1 rounded bg-slate-100 text-slate-700 border border-slate-200 px-2 py-0.5 text-[10px] font-bold">
-            {courier || 'Standard Courier'}
-          </span>
-        );
+    const c = (courier || '').toLowerCase();
+    if (!c || c.includes('delhivery')) {
+      return (
+        <span className="inline-flex items-center gap-1 rounded bg-red-50 text-red-700 border border-red-200 px-2 py-0.5 text-[10px] font-bold whitespace-nowrap">
+          {courier && courier.toLowerCase() !== 'delhivery' ? courier : 'Delhivery'}
+        </span>
+      );
     }
+    // Safe read-only fallback for any legacy historical shipment already in DB
+    return (
+      <span className="inline-flex items-center gap-1 rounded bg-slate-100 text-slate-600 border border-slate-200 px-2 py-0.5 text-[10px] font-bold whitespace-nowrap">
+        {courier}
+      </span>
+    );
   };
 
   const getStatusBadge = (status: string) => {
@@ -1327,20 +1309,12 @@ export default function CourierDispatchPage() {
               </div>
 
               <div className="flex items-center gap-2 w-full sm:w-auto">
-                <label className="text-[11px] font-bold text-slate-600 shrink-0">Logistics Partner:</label>
-                <select
-                  value={historyCourierFilter}
-                  onChange={(e) => setHistoryCourierFilter(e.target.value)}
-                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-800 focus:outline-none focus:border-forest-600"
-                >
-                  <option value="ALL">All Couriers</option>
-                  <option value="Delhivery">Delhivery</option>
-                  <option value="BlueDart">Blue Dart</option>
-                  <option value="DTDC">DTDC</option>
-                  <option value="India Post">India Post</option>
-                </select>
+                <span className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50/70 px-3 py-1.5 text-[11px] font-bold text-red-800 whitespace-nowrap">
+                  <Truck className="h-3.5 w-3.5 text-red-700" />
+                  Official Carrier: Delhivery
+                </span>
 
-                {(historySearchQuery || historyCourierFilter !== 'ALL' || statusFilter !== 'ALL') && (
+                {(historySearchQuery || statusFilter !== 'ALL') && (
                   <Button
                     variant="outline"
                     size="sm"
@@ -1873,11 +1847,9 @@ export default function CourierDispatchPage() {
               type="button"
               onClick={() => {
                 setManifestMode('MANUAL');
-                if (!trackingAwb) {
-                  const fallbackAwb = `AWB-${Math.floor(100000000 + Math.random() * 900000000)}`;
-                  setTrackingAwb(fallbackAwb);
-                  setCourierPartner('BlueDart');
-                  setTrackingUrl(`https://www.bluedart.com/tracking/?awb=${fallbackAwb}`);
+                setCourierPartner('Delhivery');
+                if (trackingAwb) {
+                  setTrackingUrl(`https://www.delhivery.com/track/package/${trackingAwb}`);
                 }
               }}
               className={`py-2 px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
@@ -1886,7 +1858,7 @@ export default function CourierDispatchPage() {
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              ✍️ Manual Courier Entry
+              ✍️ Link Existing Delhivery AWB
             </button>
           </div>
 
@@ -2004,50 +1976,28 @@ export default function CourierDispatchPage() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    Logistics / Courier Partner *
+                    Official Courier Partner
                   </label>
-                  <select
-                    value={courierPartner}
-                    onChange={(e) => {
-                      const p = e.target.value;
-                      setCourierPartner(p);
-                      if (trackingAwb) {
-                        if (p === 'Delhivery')
-                          setTrackingUrl(`https://track.delhivery.com/?awb=${trackingAwb}`);
-                        else if (p === 'BlueDart')
-                          setTrackingUrl(`https://www.bluedart.com/tracking/?awb=${trackingAwb}`);
-                        else if (p === 'DTDC')
-                          setTrackingUrl(`https://www.dtdc.in/tracking/?awb=${trackingAwb}`);
-                        else setTrackingUrl(`https://track.melayurveda.com/?awb=${trackingAwb}`);
-                      }
-                    }}
-                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-forest-600 focus:outline-none"
-                  >
-                    <option value="BlueDart">Blue Dart Apex</option>
-                    <option value="DTDC">DTDC Courier</option>
-                    <option value="India Post">India Post Speed Post</option>
-                    <option value="Delhivery">Delhivery (Manual AWB)</option>
-                  </select>
+                  <div className="w-full rounded-md border border-red-200 bg-red-50/70 px-3 py-1.5 text-xs font-black text-red-800 flex items-center gap-1.5">
+                    <Truck className="h-3.5 w-3.5 text-red-700" />
+                    <span>Delhivery (API Connected)</span>
+                  </div>
                 </div>
 
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    AWB Tracking Code *
+                    Delhivery AWB Number *
                   </label>
                   <input
                     type="text"
                     required
                     value={trackingAwb}
+                    placeholder="e.g. 36636310281573"
                     onChange={(e) => {
-                      const val = e.target.value;
+                      const val = e.target.value.trim();
+                      setCourierPartner('Delhivery');
                       setTrackingAwb(val);
-                      if (courierPartner === 'Delhivery')
-                        setTrackingUrl(`https://track.delhivery.com/?awb=${val}`);
-                      else if (courierPartner === 'BlueDart')
-                        setTrackingUrl(`https://www.bluedart.com/tracking/?awb=${val}`);
-                      else if (courierPartner === 'DTDC')
-                        setTrackingUrl(`https://www.dtdc.in/tracking/?awb=${val}`);
-                      else setTrackingUrl(`https://track.melayurveda.com/?awb=${val}`);
+                      setTrackingUrl(val ? `https://www.delhivery.com/track/package/${val}` : '');
                     }}
                     className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-forest-600 focus:outline-none uppercase font-mono"
                   />
@@ -2056,11 +2006,12 @@ export default function CourierDispatchPage() {
 
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
-                  Tracking URL (Public Customer Link)
+                  Delhivery Tracking URL (Auto-Generated)
                 </label>
                 <input
                   type="url"
                   value={trackingUrl}
+                  placeholder="https://www.delhivery.com/track/package/36636310281573"
                   onChange={(e) => setTrackingUrl(e.target.value)}
                   className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-forest-600 focus:outline-none font-mono text-[11px]"
                 />

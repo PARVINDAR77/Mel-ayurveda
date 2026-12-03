@@ -545,22 +545,10 @@ export default function OFDCallingPage() {
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1.5">
-              <Filter className="w-4 h-4 text-slate-400" />
-              <select
-                value={courierFilter}
-                onChange={(e) => setCourierFilter(e.target.value)}
-                className="px-3 py-2 text-sm border border-slate-200 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 font-medium text-slate-700"
-              >
-                <option value="ALL">All Couriers</option>
-                <option value="Delhivery">Delhivery</option>
-                <option value="India Post">India Post</option>
-                <option value="DTDC">DTDC</option>
-                <option value="Blue Dart">Blue Dart</option>
-                <option value="Ekart">Ekart</option>
-                <option value="Shadowfax">Shadowfax</option>
-              </select>
-            </div>
+            <span className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold rounded-lg bg-red-50 text-red-800 border border-red-200 whitespace-nowrap">
+              <Truck className="w-3.5 h-3.5 text-red-700" />
+              Official Carrier: Delhivery
+            </span>
           </div>
         </div>
       </div>

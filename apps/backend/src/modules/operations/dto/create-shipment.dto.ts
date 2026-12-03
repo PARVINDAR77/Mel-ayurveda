@@ -2,13 +2,14 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsNotEmpty, IsOptional, IsString } from 'class-validator';
 
 export class CreateShipmentDto {
-  @ApiProperty({
-    description: 'Logistics / Courier partner name',
+  @ApiPropertyOptional({
+    description: 'Logistics / Courier partner name (defaults to Delhivery)',
     example: 'Delhivery',
+    default: 'Delhivery',
   })
+  @IsOptional()
   @IsString()
-  @IsNotEmpty()
-  courierPartner: string;
+  courierPartner?: string;
 
   @ApiProperty({
     description: 'Air Waybill (AWB) consignment tracking number',
