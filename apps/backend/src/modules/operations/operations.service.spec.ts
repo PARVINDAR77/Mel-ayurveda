@@ -81,6 +81,12 @@ describe('OperationsModule Unit Tests (Bundle 13)', () => {
         create: jest.fn(),
         update: jest.fn(),
       },
+      customer: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      lead: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       auditLog: {
         create: jest.fn(),
       },
@@ -188,6 +194,85 @@ describe('OperationsModule Unit Tests (Bundle 13)', () => {
         where: { id: 'ord-1' },
         data: { status: OrderStatus.SHIPPED },
       });
+    });
+
+    it('should search client history by AWB, Order ID, or Mobile and prioritize the matched order', async () => {
+      prisma.customer.findMany.mockResolvedValue([
+        {
+          id: 'cust-1',
+          customerCode: 'MEL-CUST-0001',
+          fullName: 'Hareshbhai',
+          phoneNumber: '8000004445',
+          alternatePhone: null,
+          email: null,
+          address: 'Near Bus Stand',
+          city: 'Patan',
+          state: 'Gujarat',
+          pincode: '384265',
+          createdAt: new Date('2026-11-01T10:00:00Z'),
+          convertedFrom: null,
+          followUps: [],
+          orders: [
+            {
+              id: 'ord-old',
+              orderNumber: 'MEL-ORD-2026-00050',
+              status: OrderStatus.DELIVERED,
+              totalAmount: 1200,
+              subtotal: 1071,
+              taxAmount: 129,
+              discountAmount: 0,
+              createdAt: new Date('2026-12-03T12:00:00Z'),
+              invoice: { invoiceNumber: 'MEL-INV-2026-00050' },
+              shipment: {
+                id: 'shp-old',
+                trackingAwb: '36636310200001',
+                status: ShipmentStatus.DELIVERED,
+                remarks: [],
+                scanEvents: [],
+              },
+              returns: [],
+            },
+            {
+              id: 'ord-target',
+              orderNumber: 'MEL-ORD-2026-00109',
+              status: OrderStatus.SHIPPED,
+              totalAmount: 1500,
+              subtotal: 1339,
+              taxAmount: 161,
+              discountAmount: 0,
+              createdAt: new Date('2026-12-01T10:00:00Z'),
+              invoice: { invoiceNumber: 'MEL-INV-2026-00106' },
+              shipment: {
+                id: 'shp-target',
+                trackingAwb: '36636310283710',
+                status: ShipmentStatus.OUT_FOR_DELIVERY,
+                remarks: [{ id: 'rem-1', status: 'OPEN', followUpAt: new Date() }],
+                scanEvents: [],
+              },
+              returns: [],
+            },
+          ],
+        },
+      ]);
+
+      const res = await dispatchService.searchClientHistory('36636310283710', 'AWB');
+
+      expect(res.totalMatches).toBe(1);
+      expect(res.clients[0].matchContext.matchedBy).toBe('AWB');
+      expect(res.clients[0].matchContext.matchedAwb).toBe('36636310283710');
+      // Matched order should be sorted to the top even if another order is newer
+      expect(res.clients[0].orders[0].id).toBe('ord-target');
+      expect(res.clients[0].orders[0].isSearchMatch).toBe(true);
+      expect(res.clients[0].summary.totalOrders).toBe(2);
+      expect(res.clients[0].summary.deliveredOrders).toBe(1);
+      expect(res.clients[0].summary.openFollowUps).toBe(1);
+    });
+
+    it('should return empty matches cleanly when query is shorter than 2 characters', async () => {
+      const res = await dispatchService.searchClientHistory('a', 'ALL');
+      expect(res.totalMatches).toBe(0);
+      expect(res.clients).toEqual([]);
+      expect(prisma.customer.findMany).not.toHaveBeenCalled();
     });
   });
 });

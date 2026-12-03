@@ -6,6 +6,7 @@ import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import { Modal } from '../../../components/ui/modal';
 import { CourierRemarkModal } from '../../../components/operations/courier-remark-modal';
+import { openCourierClientHistorySearch } from '../../../components/operations/courier-client-history-modal';
 import {
   BellRing,
   MessageSquarePlus,
@@ -200,7 +201,15 @@ export default function CourierRemarkFollowUpsPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <Button
+            variant="gold"
+            size="sm"
+            onClick={() => openCourierClientHistorySearch('', 'ALL')}
+            icon={<Search className="w-4 h-4" />}
+          >
+            Search Client History
+          </Button>
           <Button
             variant="outline"
             size="sm"

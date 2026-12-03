@@ -6,10 +6,11 @@ import { Header } from './header';
 
 interface AppLayoutProps {
   title?: string;
+  headerAction?: React.ReactNode;
   children: React.ReactNode;
 }
 
-export function AppLayout({ title, children }: AppLayoutProps) {
+export function AppLayout({ title, headerAction, children }: AppLayoutProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   return (
@@ -34,7 +35,11 @@ export function AppLayout({ title, children }: AppLayoutProps) {
 
       {/* Main Content Area */}
       <div className="flex flex-1 flex-col overflow-hidden">
-        <Header title={title} onMenuToggle={() => setMobileMenuOpen(!mobileMenuOpen)} />
+        <Header
+          title={title}
+          headerAction={headerAction}
+          onMenuToggle={() => setMobileMenuOpen(!mobileMenuOpen)}
+        />
         <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
           <div className="mx-auto max-w-7xl">{children}</div>
         </main>

@@ -8,10 +8,11 @@ import { LogOut, Menu, Clock } from 'lucide-react';
 
 interface HeaderProps {
   title?: string;
+  headerAction?: React.ReactNode;
   onMenuToggle?: () => void;
 }
 
-export function Header({ title, onMenuToggle }: HeaderProps) {
+export function Header({ title, headerAction, onMenuToggle }: HeaderProps) {
   const { user, logout } = useAuth();
   const [currentTime, setCurrentTime] = useState<string>('');
 
@@ -61,6 +62,9 @@ export function Header({ title, onMenuToggle }: HeaderProps) {
       </div>
 
       <div className="flex items-center gap-2.5 sm:gap-4">
+        {/* Optional Panel-Specific Header Action (e.g. Courier Tracking Client History Search) */}
+        {headerAction}
+
         {/* Live Clock */}
         <div className="hidden xl:flex items-center gap-1.5 text-xs text-amber-300 font-mono bg-black/40 border border-slate-800 px-2.5 py-1 rounded-lg shadow-inner">
           <Clock className="h-3.5 w-3.5 text-amber-400" />

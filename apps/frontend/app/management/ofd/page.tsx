@@ -12,6 +12,7 @@ import { ImportButton } from '../../../components/ui/import-button';
 import { OFFICIAL_SALES_ORDERS_EXPORT_COLUMNS } from '../../../lib/official-sales-export';
 import { OFDCallingModal } from '../../../components/operations/ofd-calling-modal';
 import { CourierRemarkModal } from '../../../components/operations/courier-remark-modal';
+import { openCourierClientHistorySearch } from '../../../components/operations/courier-client-history-modal';
 import {
   Truck,
   PhoneCall,
@@ -40,6 +41,7 @@ import {
   UserCheck,
   MessageSquarePlus,
   BellRing,
+  History,
 } from 'lucide-react';
 
 export default function OFDCallingPage() {
@@ -410,6 +412,21 @@ export default function OFDCallingPage() {
           <Button
             size="sm"
             variant="outline"
+            onClick={() =>
+              openCourierClientHistorySearch(
+                row.order?.customer?.phoneNumber || row.trackingAwb || row.order?.orderNumber || '',
+                row.order?.customer?.phoneNumber ? 'PHONE' : 'AWB',
+              )
+            }
+            className="p-1.5 text-emerald-700 border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 cursor-pointer"
+            title="View Full Client History (Orders, Scans, Remarks & RTO)"
+          >
+            <History className="w-4 h-4" />
+          </Button>
+
+          <Button
+            size="sm"
+            variant="outline"
             onClick={() => setInspectingShipment(row)}
             className="p-1.5 text-slate-600 hover:text-slate-900 cursor-pointer"
             title="Inspect Consignment"
@@ -452,6 +469,15 @@ export default function OFDCallingPage() {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          <Button
+            variant="primary"
+            onClick={() => openCourierClientHistorySearch('', 'ALL')}
+            className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold flex items-center gap-1.5 shadow-sm cursor-pointer"
+            title="Search full Client History by AWB, Order ID, or Mobile Number"
+          >
+            <Search className="w-4 h-4" />
+            <span>Search Client History</span>
+          </Button>
           <ImportButton mode="orders" onImportSuccess={refreshAll} />
           <ExportButton
             data={exportData}

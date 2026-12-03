@@ -9,6 +9,7 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '../..
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
 import { CourierRemarkModal } from '../../components/operations/courier-remark-modal';
+import { openCourierClientHistorySearch } from '../../components/operations/courier-client-history-modal';
 import {
   Truck,
   CalendarClock,
@@ -22,6 +23,7 @@ import {
   Clock,
   MessageSquarePlus,
   DollarSign,
+  Search,
 } from 'lucide-react';
 
 export default function CourierTrackingDashboardPage() {
@@ -105,7 +107,15 @@ export default function CourierTrackingDashboardPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <Button
+            variant="gold"
+            size="sm"
+            onClick={() => openCourierClientHistorySearch('', 'ALL')}
+            icon={<Search className="h-3.5 w-3.5" />}
+          >
+            Search Client History
+          </Button>
           <Button
             variant="outline"
             size="sm"

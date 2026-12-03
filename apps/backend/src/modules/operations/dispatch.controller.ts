@@ -43,6 +43,20 @@ export class DispatchController {
     return this.dispatchService.getReadyOrders();
   }
 
+  @Get('client-history/search')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({
+    summary:
+      'Search complete client history across orders, shipments, Delhivery scans, remarks, RTOs, and call logs by AWB, Order ID, or Mobile Number',
+  })
+  @ApiResponse({ status: 200, description: 'Matching client history records returned' })
+  async searchClientHistory(
+    @Query('q') query?: string,
+    @Query('type') type?: string,
+  ) {
+    return this.dispatchService.searchClientHistory(query, type);
+  }
+
   @Post(':orderId')
   @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
   @ApiOperation({ summary: 'Assign courier partner and AWB tracking number to dispatch order' })

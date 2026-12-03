@@ -10,6 +10,7 @@ import { Drawer } from '../../../components/ui/drawer';
 import { ExportButton } from '../../../components/ui/export-button';
 import { ExcelColumnDef } from '../../../lib/export-excel';
 import { CourierRemarkModal } from '../../../components/operations/courier-remark-modal';
+import { openCourierClientHistorySearch } from '../../../components/operations/courier-client-history-modal';
 import {
   RotateCcw,
   PhoneCall,
@@ -541,6 +542,14 @@ export default function ReturnOrdersPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="gold"
+            size="sm"
+            onClick={() => openCourierClientHistorySearch('', 'ALL')}
+            icon={<Search className="h-3.5 w-3.5" />}
+          >
+            Search Client History
+          </Button>
           <ExportButton
             data={activeTab === 'QUEUE' ? queue : history}
             columns={activeTab === 'QUEUE' ? returnsQueueExportColumns : returnsHistoryExportColumns}

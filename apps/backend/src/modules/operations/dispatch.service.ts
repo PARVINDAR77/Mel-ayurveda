@@ -1287,4 +1287,385 @@ export class DispatchService {
 
     return fired;
   }
+
+  // ==========================================
+  // COURIER TRACKING: 360° CLIENT HISTORY SEARCH
+  // ==========================================
+
+  /**
+   * Unified search for Panel 05 (Courier Tracking) to look up complete client history
+   * by AWB number, Order ID (or Invoice #), Mobile Number (or Customer Name).
+   */
+  async searchClientHistory(rawQuery?: string, rawType?: string) {
+    const q = String(rawQuery || '').trim();
+    const upperType = String(rawType || 'ALL').trim().toUpperCase();
+    const searchType: 'ALL' | 'AWB' | 'ORDER' | 'PHONE' =
+      upperType === 'AWB' || upperType === 'ORDER' || upperType === 'PHONE'
+        ? upperType
+        : 'ALL';
+
+    if (q.length < 2) {
+      return {
+        query: q,
+        searchType,
+        totalMatches: 0,
+        clients: [],
+        unmatchedLeads: [],
+      };
+    }
+
+    const digitsOnly = q.replace(/\D/g, '');
+    const normalizedPhone =
+      digitsOnly.length > 10 && digitsOnly.startsWith('91')
+        ? digitsOnly.slice(-10)
+        : digitsOnly;
+    const lowerQ = q.toLowerCase();
+
+    const customerOr: any[] = [];
+
+    if (searchType === 'AWB' || searchType === 'ALL') {
+      customerOr.push({
+        orders: {
+          some: {
+            shipment: {
+              trackingAwb: { contains: q, mode: 'insensitive' },
+            },
+          },
+        },
+      });
+    }
+
+    if (searchType === 'ORDER' || searchType === 'ALL') {
+      customerOr.push({
+        orders: {
+          some: {
+            orderNumber: { contains: q, mode: 'insensitive' },
+          },
+        },
+      });
+      customerOr.push({
+        orders: {
+          some: {
+            invoice: {
+              invoiceNumber: { contains: q, mode: 'insensitive' },
+            },
+          },
+        },
+      });
+    }
+
+    if (searchType === 'PHONE' || searchType === 'ALL') {
+      customerOr.push({ phoneNumber: { contains: q, mode: 'insensitive' } });
+      customerOr.push({ alternatePhone: { contains: q, mode: 'insensitive' } });
+      if (normalizedPhone.length >= 4 && normalizedPhone !== q) {
+        customerOr.push({ phoneNumber: { contains: normalizedPhone } });
+        customerOr.push({ alternatePhone: { contains: normalizedPhone } });
+      }
+      customerOr.push({
+        convertedFrom: {
+          OR: [
+            { phoneNumber: { contains: normalizedPhone.length >= 4 ? normalizedPhone : q } },
+            { alternatePhone: { contains: normalizedPhone.length >= 4 ? normalizedPhone : q } },
+          ],
+        },
+      });
+    }
+
+    if (searchType === 'ALL') {
+      customerOr.push({ fullName: { contains: q, mode: 'insensitive' } });
+      customerOr.push({ customerCode: { contains: q, mode: 'insensitive' } });
+    }
+
+    const matchedCustomers = await this.prisma.customer.findMany({
+      where: { OR: customerOr },
+      take: 15,
+      orderBy: { updatedAt: 'desc' },
+      include: {
+        convertedFrom: {
+          select: {
+            id: true,
+            leadCode: true,
+            status: true,
+            sourceType: true,
+            productInterest: true,
+            customerRequirements: true,
+            notes: true,
+            createdAt: true,
+            assignedTo: {
+              select: { id: true, employeeCode: true, firstName: true, lastName: true },
+            },
+            callLogs: {
+              orderBy: { calledAt: 'desc' },
+              take: 25,
+              include: {
+                caller: {
+                  select: { id: true, employeeCode: true, firstName: true, lastName: true },
+                },
+              },
+            },
+            followUps: {
+              orderBy: { scheduledTime: 'desc' },
+              take: 10,
+              include: {
+                assignedTo: {
+                  select: { id: true, employeeCode: true, firstName: true, lastName: true },
+                },
+              },
+            },
+          },
+        },
+        orders: {
+          orderBy: { createdAt: 'desc' },
+          include: {
+            createdBy: {
+              select: { id: true, employeeCode: true, firstName: true, lastName: true },
+            },
+            items: {
+              include: {
+                product: {
+                  select: { id: true, sku: true, name: true, targetDisease: true, dosageForm: true },
+                },
+              },
+            },
+            invoice: {
+              select: {
+                id: true,
+                invoiceNumber: true,
+                grandTotal: true,
+                totalTax: true,
+                issuedAt: true,
+              },
+            },
+            shipment: {
+              include: {
+                ofdConfirmedBy: {
+                  select: { id: true, employeeCode: true, firstName: true, lastName: true },
+                },
+                scanEvents: {
+                  orderBy: { scanDateTime: 'desc' },
+                  take: 30,
+                },
+                remarks: {
+                  orderBy: { createdAt: 'desc' },
+                  take: 30,
+                  include: {
+                    createdBy: {
+                      select: { id: true, employeeCode: true, firstName: true, lastName: true },
+                    },
+                  },
+                },
+              },
+            },
+            returns: {
+              orderBy: { createdAt: 'desc' },
+              include: {
+                handledBy: {
+                  select: { id: true, employeeCode: true, firstName: true, lastName: true },
+                },
+              },
+            },
+          },
+        },
+        followUps: {
+          orderBy: { scheduledTime: 'desc' },
+          take: 10,
+          include: {
+            assignedTo: {
+              select: { id: true, employeeCode: true, firstName: true, lastName: true },
+            },
+            logs: {
+              orderBy: { createdAt: 'desc' },
+              take: 10,
+              include: {
+                caller: {
+                  select: { id: true, employeeCode: true, firstName: true, lastName: true },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const clients = matchedCustomers.map((customer) => {
+      let matchedBy: 'AWB' | 'ORDER_ID' | 'INVOICE' | 'MOBILE' | 'NAME' = 'NAME';
+      let matchedOrderId: string | null = null;
+      let matchedOrderNumber: string | null = null;
+      let matchedAwb: string | null = null;
+
+      // Determine exact match reason & tag matching order
+      const awbOrder = customer.orders.find((o) =>
+        (o.shipment?.trackingAwb || '').toLowerCase().includes(lowerQ),
+      );
+      const orderNumMatch = customer.orders.find((o) =>
+        (o.orderNumber || '').toLowerCase().includes(lowerQ),
+      );
+      const invoiceMatch = customer.orders.find((o) =>
+        (o.invoice?.invoiceNumber || '').toLowerCase().includes(lowerQ),
+      );
+      const phoneMatch =
+        (customer.phoneNumber || '').toLowerCase().includes(lowerQ) ||
+        (customer.alternatePhone || '').toLowerCase().includes(lowerQ) ||
+        (normalizedPhone.length >= 4 &&
+          ((customer.phoneNumber || '').includes(normalizedPhone) ||
+            (customer.alternatePhone || '').includes(normalizedPhone)));
+
+      if (searchType === 'AWB' || (awbOrder && searchType === 'ALL')) {
+        matchedBy = 'AWB';
+        matchedOrderId = awbOrder?.id || null;
+        matchedOrderNumber = awbOrder?.orderNumber || null;
+        matchedAwb = awbOrder?.shipment?.trackingAwb || null;
+      } else if (searchType === 'ORDER' || ((orderNumMatch || invoiceMatch) && searchType === 'ALL')) {
+        const ord = orderNumMatch || invoiceMatch;
+        matchedBy = orderNumMatch ? 'ORDER_ID' : 'INVOICE';
+        matchedOrderId = ord?.id || null;
+        matchedOrderNumber = ord?.orderNumber || null;
+        matchedAwb = ord?.shipment?.trackingAwb || null;
+      } else if (searchType === 'PHONE' || phoneMatch) {
+        matchedBy = 'MOBILE';
+      } else {
+        matchedBy = 'NAME';
+      }
+
+      let deliveredOrders = 0;
+      let inTransitOrOfdOrders = 0;
+      let rtoOrders = 0;
+      let cancelledOrders = 0;
+      let totalSpent = 0;
+      let totalRemarks = 0;
+      let openFollowUps = 0;
+
+      const enrichedOrders = customer.orders.map((ord) => {
+        const amt = Number(ord.totalAmount || 0);
+        if (ord.status !== OrderStatus.CANCELLED) {
+          totalSpent += amt;
+        }
+        if (ord.status === OrderStatus.DELIVERED || ord.shipment?.status === ShipmentStatus.DELIVERED) {
+          deliveredOrders += 1;
+        } else if (ord.status === OrderStatus.CANCELLED || ord.shipment?.status === ShipmentStatus.CANCELLED) {
+          cancelledOrders += 1;
+        } else if (
+          ord.status === OrderStatus.RETURNED ||
+          ord.shipment?.status === ShipmentStatus.RTO ||
+          ord.shipment?.status === ShipmentStatus.RTO_IN_TRANSIT ||
+          (ord.returns && ord.returns.length > 0)
+        ) {
+          rtoOrders += 1;
+        } else if (ord.shipment) {
+          inTransitOrOfdOrders += 1;
+        }
+
+        const shipmentRemarks = ord.shipment?.remarks || [];
+        totalRemarks += shipmentRemarks.length;
+        openFollowUps += shipmentRemarks.filter(
+          (r) => r.followUpAt && r.status !== ShipmentRemarkStatus.COMPLETED && r.status !== ShipmentRemarkStatus.DISMISSED,
+        ).length;
+
+        return {
+          ...ord,
+          totalAmount: amt,
+          subtotal: Number(ord.subtotal || 0),
+          taxAmount: Number(ord.taxAmount || 0),
+          discountAmount: Number(ord.discountAmount || 0),
+          isSearchMatch: Boolean(matchedOrderId && ord.id === matchedOrderId),
+        };
+      });
+
+      // Bring the matched order to the very top if searched by AWB or Order ID
+      enrichedOrders.sort((a, b) => {
+        if (a.isSearchMatch && !b.isSearchMatch) return -1;
+        if (!a.isSearchMatch && b.isSearchMatch) return 1;
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      });
+
+      return {
+        id: customer.id,
+        customerCode: customer.customerCode,
+        fullName: customer.fullName,
+        phoneNumber: customer.phoneNumber,
+        alternatePhone: customer.alternatePhone,
+        email: customer.email,
+        address: customer.address,
+        city: customer.city,
+        state: customer.state,
+        pincode: customer.pincode,
+        createdAt: customer.createdAt,
+        matchContext: {
+          matchedBy,
+          matchedOrderId,
+          matchedOrderNumber,
+          matchedAwb,
+        },
+        summary: {
+          totalOrders: customer.orders.length,
+          deliveredOrders,
+          inTransitOrOfdOrders,
+          rtoOrders,
+          cancelledOrders,
+          totalSpent,
+          totalRemarks,
+          openFollowUps,
+        },
+        lead: customer.convertedFrom,
+        orders: enrichedOrders,
+        postSalesFollowUps: customer.followUps,
+      };
+    });
+
+    // If searching by mobile or general query and few customers found, also look up unconverted leads
+    let unmatchedLeads: any[] = [];
+    if ((searchType === 'PHONE' || searchType === 'ALL') && clients.length < 5) {
+      const leadOr: any[] = [
+        { phoneNumber: { contains: normalizedPhone.length >= 4 ? normalizedPhone : q } },
+        { alternatePhone: { contains: normalizedPhone.length >= 4 ? normalizedPhone : q } },
+      ];
+      if (searchType === 'ALL') {
+        leadOr.push({ customerName: { contains: q, mode: 'insensitive' } });
+        leadOr.push({ leadCode: { contains: q, mode: 'insensitive' } });
+      }
+
+      unmatchedLeads = await this.prisma.lead.findMany({
+        where: {
+          customer: null,
+          OR: leadOr,
+        },
+        take: 5,
+        orderBy: { updatedAt: 'desc' },
+        select: {
+          id: true,
+          leadCode: true,
+          customerName: true,
+          phoneNumber: true,
+          alternatePhone: true,
+          city: true,
+          state: true,
+          address: true,
+          status: true,
+          productInterest: true,
+          customerRequirements: true,
+          createdAt: true,
+          assignedTo: {
+            select: { id: true, employeeCode: true, firstName: true, lastName: true },
+          },
+          callLogs: {
+            orderBy: { calledAt: 'desc' },
+            take: 10,
+            include: {
+              caller: {
+                select: { id: true, employeeCode: true, firstName: true, lastName: true },
+              },
+            },
+          },
+        },
+      });
+    }
+
+    return {
+      query: q,
+      searchType,
+      totalMatches: clients.length + unmatchedLeads.length,
+      clients,
+      unmatchedLeads,
+    };
+  }
 }

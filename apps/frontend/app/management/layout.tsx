@@ -4,6 +4,7 @@ import React, { useEffect } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { RoleGuard } from '../../components/auth/role-guard';
 import { AppLayout } from '../../components/layout/app-layout';
+import { CourierClientHistoryTrigger } from '../../components/operations/courier-client-history-modal';
 import { useAuth } from '../../context/auth-context';
 import { COURIER_TRACKING_ALLOWED_ROUTES } from '../../lib/permissions';
 
@@ -37,7 +38,12 @@ export default function ManagementLayout({ children }: { children: React.ReactNo
   return (
     <RoleGuard allowedRoles={['SUPER_ADMIN', 'MANAGEMENT']}>
       <CourierTrackingScopeGuard>
-        <AppLayout title="Panel 05: Courier Tracking">{children}</AppLayout>
+        <AppLayout
+          title="Panel 05: Courier Tracking"
+          headerAction={<CourierClientHistoryTrigger />}
+        >
+          {children}
+        </AppLayout>
       </CourierTrackingScopeGuard>
     </RoleGuard>
   );

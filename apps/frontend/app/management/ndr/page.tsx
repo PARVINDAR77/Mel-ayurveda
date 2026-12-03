@@ -7,6 +7,7 @@ import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import { OFDCallingModal } from '../../../components/operations/ofd-calling-modal';
 import { CourierRemarkModal } from '../../../components/operations/courier-remark-modal';
+import { openCourierClientHistorySearch } from '../../../components/operations/courier-client-history-modal';
 import {
   CalendarClock,
   PhoneCall,
@@ -338,15 +339,25 @@ export default function NDRReattemptsPage() {
           </div>
         </div>
 
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={fetchShipments}
-          isLoading={isLoading}
-          icon={<RefreshCw className="w-4 h-4" />}
-        >
-          Refresh
-        </Button>
+        <div className="flex items-center gap-2 flex-wrap">
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => openCourierClientHistorySearch('', 'ALL')}
+            icon={<Search className="w-4 h-4" />}
+          >
+            Search Client History
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={fetchShipments}
+            isLoading={isLoading}
+            icon={<RefreshCw className="w-4 h-4" />}
+          >
+            Refresh
+          </Button>
+        </div>
       </div>
 
       {successMsg && (
