@@ -33,6 +33,7 @@ import {
   RotateCcw,
   Award,
   PhoneForwarded,
+  BellRing,
 } from 'lucide-react';
 import { CreateLeadModal } from '../sales/create-lead-modal';
 import { CreateOrderModal } from '../sales/create-order-modal';
@@ -113,8 +114,10 @@ function SidebarContent({ onClose }: SidebarProps) {
               { href: '/admin/products', label: 'Products & Formulations', icon: Leaf },
               { href: '/management/dispatch', label: 'Courier Dispatch', icon: Truck },
               { href: '/management/delhivery', label: 'Delhivery API Automation', icon: Radio },
-              { href: '/management/ofd', label: 'OFD & Delivery Calling', icon: PhoneForwarded },
-              { href: '/management/returns', label: 'Return & RTO Orders', icon: RotateCcw },
+              { href: '/management/ofd', label: 'Out for Delivery (OFD)', icon: PhoneForwarded },
+              { href: '/management/ndr', label: 'NDR & Re-attempts', icon: CalendarClock },
+              { href: '/management/returns', label: 'RTO Orders', icon: RotateCcw },
+              { href: '/management/follow-ups', label: 'Remark & Follow-up', icon: BellRing },
             ],
           },
           {
@@ -180,40 +183,11 @@ function SidebarContent({ onClose }: SidebarProps) {
           {
             title: 'Courier Tracking',
             items: [
-              { href: '/management', label: 'Courier Tracking Dashboard', icon: LayoutDashboard },
-              { href: '/admin/staff-activity', label: 'Staff Daily Performance', icon: Award },
-            ],
-          },
-          {
-            title: 'Patient CRM & Care',
-            items: [
-              { href: '/management/customers', label: 'Customer CRM', icon: Users },
-              { href: '/admin/customer-followups', label: 'Reselling Allocation', icon: HeartHandshake },
-              { href: '/sales/customer-care/history', label: 'Client History', icon: History },
-            ],
-          },
-          {
-            title: 'Formulations & Orders',
-            items: [
-              { href: '/management/orders', label: 'Formulation Orders', icon: Package },
-              { href: '/management/products', label: 'Ayurvedic Products', icon: Layers },
-            ],
-          },
-          {
-            title: 'Statutory Invoicing',
-            items: [
-              { href: '/management/invoices?tab=history', label: 'Billing History & Bills', icon: History },
-              { href: '/management/invoices?tab=queue', label: 'GST Tax Invoicing', icon: FileText },
-            ],
-          },
-          {
-            title: 'Logistics & Dispatch',
-            items: [
-              { href: '/management/inventory', label: 'Warehouse Inventory', icon: Boxes },
-              { href: '/management/dispatch', label: 'Courier Dispatch', icon: Truck },
-              { href: '/management/delhivery', label: 'Delhivery API Automation', icon: Radio },
-              { href: '/management/ofd', label: 'OFD & Delivery Calling', icon: PhoneForwarded },
-              { href: '/management/returns', label: 'Return & RTO Orders', icon: RotateCcw },
+              { href: '/management', label: 'Dashboard', icon: LayoutDashboard },
+              { href: '/management/ofd', label: 'Out for Delivery', icon: Truck },
+              { href: '/management/ndr', label: 'NDR & Re-attempts', icon: CalendarClock },
+              { href: '/management/returns', label: 'RTO Orders', icon: RotateCcw },
+              { href: '/management/follow-ups', label: 'Remark & Follow-up', icon: BellRing },
             ],
           },
         ];
@@ -249,10 +223,12 @@ function SidebarContent({ onClose }: SidebarProps) {
   const baseSections = getNavSections();
 
   // Append any Additional Custom Rights granted manually by Super Admin (deduplicated)
+  // Note: Panel 05 Courier Tracking (MANAGEMENT) is strictly locked to its 5 dedicated sections.
   const navSections: NavSection[] = (() => {
     if (
       !user ||
       user.role === 'SUPER_ADMIN' ||
+      user.role === 'MANAGEMENT' ||
       !Array.isArray(user.extraPermissions) ||
       user.extraPermissions.length === 0
     ) {
@@ -292,7 +268,14 @@ function SidebarContent({ onClose }: SidebarProps) {
         case 'WAREHOUSE_INVENTORY':
           return Boxes;
         case 'COURIER_DISPATCH':
+        case 'COURIER_OFD':
           return Truck;
+        case 'COURIER_NDR':
+          return CalendarClock;
+        case 'COURIER_RTO':
+          return RotateCcw;
+        case 'COURIER_REMARKS':
+          return BellRing;
         case 'OFD_RETURNS':
           return PhoneForwarded;
         case 'STAFF_PERFORMANCE':

@@ -3,30 +3,55 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { apiClient, getErrorMessage } from '../../lib/api-client';
+import { useAuth } from '../../context/auth-context';
 import { StatCard } from '../../components/ui/stat-card';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '../../components/ui/card';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
+import { CourierRemarkModal } from '../../components/operations/courier-remark-modal';
 import {
-  Users,
-  Package,
-  Boxes,
   Truck,
-  FileText,
-  DollarSign,
-  TrendingUp,
-  AlertTriangle,
-  RefreshCw,
-  ArrowRight,
-  ShieldCheck,
-  CheckCircle2,
-  Clock,
-  Layers,
+  CalendarClock,
   RotateCcw,
+  BellRing,
+  CheckCircle2,
+  PhoneCall,
+  RefreshCw,
+  AlertTriangle,
+  ArrowRight,
+  Clock,
+  MessageSquarePlus,
+  DollarSign,
 } from 'lucide-react';
 
-export default function ManagementDashboardPage() {
-  const [data, setData] = useState<any>(null);
+export default function CourierTrackingDashboardPage() {
+  const { user } = useAuth();
+  const [ofdStats, setOfdStats] = useState<any>({
+    totalOfd: 0,
+    confirmedDelivered: 0,
+    rescheduled: 0,
+    refused: 0,
+    totalCodCollected: 0,
+    confirmationRate: 0,
+  });
+  const [rtoStats, setRtoStats] = useState<any>({
+    pendingCalls: 0,
+    totalReturns: 0,
+    recoveredCount: 0,
+    restockedCount: 0,
+  });
+  const [remarkStats, setRemarkStats] = useState<any>({
+    totalRemarks: 0,
+    dueNowCount: 0,
+    scheduledTodayCount: 0,
+    upcomingCount: 0,
+    openFollowUpsCount: 0,
+    completedCount: 0,
+  });
+  const [upcomingFollowUps, setUpcomingFollowUps] = useState<any[]>([]);
+  const [recentShipments, setRecentShipments] = useState<any[]>([]);
+  const [remarkTargetShipment, setRemarkTargetShipment] = useState<any | null>(null);
+
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -34,8 +59,19 @@ export default function ManagementDashboardPage() {
     try {
       setIsLoading(true);
       setError(null);
-      const res = await apiClient.get('/analytics/dashboard/management');
-      setData(res.data);
+      const [ofdRes, rtoRes, remStatsRes, remListRes, queueRes] = await Promise.all([
+        apiClient.get('/dispatch/ofd/stats').catch(() => ({ data: null })),
+        apiClient.get('/returns/stats').catch(() => ({ data: null })),
+        apiClient.get('/dispatch/remarks/stats').catch(() => ({ data: null })),
+        apiClient.get('/dispatch/remarks?filter=OPEN_FOLLOWUPS&limit=8').catch(() => ({ data: { data: [] } })),
+        apiClient.get('/dispatch/ofd/queue?limit=8').catch(() => ({ data: { data: [] } })),
+      ]);
+
+      if (ofdRes.data) setOfdStats(ofdRes.data);
+      if (rtoRes.data) setRtoStats(rtoRes.data);
+      if (remStatsRes.data) setRemarkStats(remStatsRes.data);
+      setUpcomingFollowUps(remListRes.data?.data || []);
+      setRecentShipments(queueRes.data?.data || []);
     } catch (err: any) {
       setError(getErrorMessage(err));
     } finally {
@@ -47,22 +83,25 @@ export default function ManagementDashboardPage() {
     fetchDashboard();
   }, []);
 
+  const activeRtoCount =
+    rtoStats?.pendingCalls ?? rtoStats?.totalPending ?? rtoStats?.totalReturns ?? ofdStats?.refused ?? 0;
+
   return (
     <div className="space-y-6">
-      {/* Top Banner / Actions Header */}
+      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-5">
         <div>
           <div className="flex items-center gap-2">
             <span className="font-mono text-xs font-bold text-forest-800 uppercase tracking-widest">
-              MEL-MGT-001
+              {user?.employeeCode || 'MEL-MGT-001'}
             </span>
             <Badge variant="role">Panel 05: Courier Tracking</Badge>
           </div>
           <h2 className="mt-1 text-2xl font-black text-slate-900 tracking-tight">
-            Commercial, Inventory & Logistics Operations
+            Courier Tracking &amp; Delivery Calling Dashboard
           </h2>
           <p className="text-xs text-slate-500">
-            Fulfill customer conversions, manage formulation inventories, execute GST tax invoicing, and track courier logistics.
+            Track Out-for-Delivery parcels, resolve NDR &amp; Re-attempts, manage RTO orders, and follow up with scheduled live client reminders.
           </p>
         </div>
 
@@ -76,13 +115,13 @@ export default function ManagementDashboardPage() {
           >
             Refresh
           </Button>
-          <Link href="/management/orders">
+          <Link href="/management/ofd">
             <Button
               variant="primary"
               size="sm"
-              icon={<Package className="h-3.5 w-3.5" />}
+              icon={<PhoneCall className="h-3.5 w-3.5" />}
             >
-              Manage Orders
+              Start OFD Calling
             </Button>
           </Link>
         </div>
@@ -95,308 +134,305 @@ export default function ManagementDashboardPage() {
         </div>
       )}
 
-      {/* Top KPI StatCards */}
+      {/* Due Follow-Up Alert Banner */}
+      {remarkStats.dueNowCount > 0 && (
+        <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="p-2 rounded-xl bg-amber-500 text-white shrink-0 animate-pulse">
+              <BellRing className="h-5 w-5" />
+            </div>
+            <div>
+              <h4 className="text-sm font-black text-amber-950">
+                {remarkStats.dueNowCount} Client Follow-Up Reminder(s) Due Now!
+              </h4>
+              <p className="text-xs text-amber-800 mt-0.5">
+                Scheduled callbacks have reached their reminder time. Open Remark &amp; Follow-up to call clients immediately.
+              </p>
+            </div>
+          </div>
+          <Link href="/management/follow-ups">
+            <Button variant="gold" size="sm" icon={<ArrowRight className="h-3.5 w-3.5" />}>
+              Open Due Follow-ups
+            </Button>
+          </Link>
+        </div>
+      )}
+
+      {/* Top 4 Courier Tracking KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard
-          title="Total Customers"
-          value={data?.customers?.totalCustomers ?? 0}
-          subtitle={`+${data?.customers?.newCustomersThisMonth ?? 0} this month`}
-          icon={Users}
-          colorTheme="forest"
-        />
-
-        <StatCard
-          title="Total Orders"
-          value={data?.orders?.totalOrders ?? 0}
-          subtitle={`${data?.orders?.deliverySuccessRate ?? 100}% delivery success`}
-          icon={Package}
+          title="Out for Delivery"
+          value={ofdStats.totalOfd ?? 0}
+          subtitle={`${ofdStats.confirmedDelivered ?? 0} confirmed (${ofdStats.confirmationRate ?? 0}%)`}
+          icon={Truck}
           colorTheme="blue"
         />
 
         <StatCard
-          title="Realized Revenue"
-          value={`₹${(data?.commercial?.totalRealizedRevenue ?? 0).toLocaleString('en-IN')}`}
-          subtitle={`₹${(data?.commercial?.totalGrossBookings ?? 0).toLocaleString('en-IN')} gross bookings`}
-          icon={TrendingUp}
-          colorTheme="emerald"
+          title="NDR & Re-attempts"
+          value={ofdStats.rescheduled ?? 0}
+          subtitle="Rescheduled / failed delivery attempts"
+          icon={CalendarClock}
+          colorTheme="gold"
         />
 
         <StatCard
-          title="GST Tax Collected"
-          value={`₹${(data?.commercial?.taxLiability?.totalTaxCollected ?? 0).toLocaleString('en-IN')}`}
-          subtitle={`₹${(data?.commercial?.taxLiability?.invoiceGrandTotal ?? 0).toLocaleString('en-IN')} invoiced`}
-          icon={DollarSign}
-          colorTheme="gold"
+          title="RTO Orders"
+          value={activeRtoCount}
+          subtitle={`${ofdStats.refused ?? 0} doorstep refusals logged`}
+          icon={RotateCcw}
+          colorTheme="purple"
+        />
+
+        <StatCard
+          title="Remark & Follow-ups"
+          value={remarkStats.openFollowUpsCount ?? 0}
+          subtitle={`${remarkStats.dueNowCount ?? 0} due now • ${remarkStats.scheduledTodayCount ?? 0} today`}
+          icon={BellRing}
+          colorTheme="emerald"
         />
       </div>
 
-      {/* Low Stock Alerts Banner (If any) */}
-      {data?.inventory?.lowStockAlertCount > 0 && (
-        <div className="rounded-xl border border-amber-300 bg-amber-50 p-4">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
-            <div className="flex-1">
-              <h4 className="text-sm font-bold text-amber-900">
-                Low Stock Warning: {data.inventory.lowStockAlertCount} Ayurvedic SKU(s) Below Threshold
-              </h4>
-              <p className="mt-0.5 text-xs text-amber-700">
-                Warehouse replenishment recommended immediately to prevent order fulfillment bottlenecks.
-              </p>
-              <div className="mt-2.5 flex flex-wrap gap-2">
-                {data.inventory.lowStockAlerts.map((alert: any) => (
-                  <span
-                    key={alert.productId}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 shadow-sm"
-                  >
-                    <span className="font-mono text-[11px] font-bold text-amber-700">{alert.sku}:</span>
-                    <span>{alert.productName}</span>
-                    <Badge variant="danger" className="text-[10px] py-0 px-1">
-                      {alert.availableQuantity} left (Min {alert.lowStockThreshold})
-                    </Badge>
-                  </span>
-                ))}
+      {/* ONLY 4 Courier Tracking Operational Section Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <Link href="/management/ofd" className="group">
+          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm hover:border-emerald-500 hover:shadow-md transition flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 rounded-xl bg-blue-50 text-blue-700 group-hover:bg-blue-600 group-hover:text-white transition">
+                <Truck className="h-5 w-5" />
+              </div>
+              <div>
+                <span className="block text-sm font-extrabold text-slate-900">Out for Delivery</span>
+                <span className="text-[11px] text-slate-500">Call clients &amp; verify COD</span>
               </div>
             </div>
-            <Link href="/management/inventory">
-              <Button variant="gold" size="sm">
-                Restock Warehouse
-              </Button>
-            </Link>
-          </div>
-        </div>
-      )}
-
-      {/* Operational Modules Quick Links Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
-        <Link href="/management/customers" className="group">
-          <div className="rounded-lg border border-slate-200 bg-white p-3.5 text-center shadow-sm hover:border-forest-600 hover:shadow-md transition">
-            <Users className="mx-auto h-5 w-5 text-forest-700 group-hover:scale-110 transition" />
-            <span className="mt-2 block text-xs font-bold text-slate-900">Customer CRM</span>
-            <span className="text-[10px] text-slate-500">Profiles & Conversion</span>
+            <ArrowRight className="h-4 w-4 text-slate-400 group-hover:text-emerald-700 group-hover:translate-x-0.5 transition" />
           </div>
         </Link>
 
-        <Link href="/management/products" className="group">
-          <div className="rounded-lg border border-slate-200 bg-white p-3.5 text-center shadow-sm hover:border-forest-600 hover:shadow-md transition">
-            <Layers className="mx-auto h-5 w-5 text-forest-700 group-hover:scale-110 transition" />
-            <span className="mt-2 block text-xs font-bold text-slate-900">Ayurvedic Catalog</span>
-            <span className="text-[10px] text-slate-500">SKU & Pricing</span>
-          </div>
-        </Link>
-
-        <Link href="/management/orders" className="group">
-          <div className="rounded-lg border border-slate-200 bg-white p-3.5 text-center shadow-sm hover:border-forest-600 hover:shadow-md transition">
-            <Package className="mx-auto h-5 w-5 text-forest-700 group-hover:scale-110 transition" />
-            <span className="mt-2 block text-xs font-bold text-slate-900">Formulation Orders</span>
-            <span className="text-[10px] text-slate-500">Draft & Confirm</span>
-          </div>
-        </Link>
-
-        <Link href="/management/invoices" className="group">
-          <div className="rounded-lg border border-slate-200 bg-white p-3.5 text-center shadow-sm hover:border-forest-600 hover:shadow-md transition">
-            <FileText className="mx-auto h-5 w-5 text-forest-700 group-hover:scale-110 transition" />
-            <span className="mt-2 block text-xs font-bold text-slate-900">GST Billing</span>
-            <span className="text-[10px] text-slate-500">CGST/SGST/IGST</span>
-          </div>
-        </Link>
-
-        <Link href="/management/inventory" className="group">
-          <div className="rounded-lg border border-slate-200 bg-white p-3.5 text-center shadow-sm hover:border-forest-600 hover:shadow-md transition">
-            <Boxes className="mx-auto h-5 w-5 text-forest-700 group-hover:scale-110 transition" />
-            <span className="mt-2 block text-xs font-bold text-slate-900">Warehouse Stock</span>
-            <span className="text-[10px] text-slate-500">Ledger & Restock</span>
-          </div>
-        </Link>
-
-        <Link href="/management/dispatch" className="group">
-          <div className="rounded-lg border border-slate-200 bg-white p-3.5 text-center shadow-sm hover:border-forest-600 hover:shadow-md transition">
-            <Truck className="mx-auto h-5 w-5 text-forest-700 group-hover:scale-110 transition" />
-            <span className="mt-2 block text-xs font-bold text-slate-900">Courier Dispatch</span>
-            <span className="text-[10px] text-slate-500">AWB Logistics</span>
+        <Link href="/management/ndr" className="group">
+          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm hover:border-amber-500 hover:shadow-md transition flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 rounded-xl bg-amber-50 text-amber-700 group-hover:bg-amber-600 group-hover:text-white transition">
+                <CalendarClock className="h-5 w-5" />
+              </div>
+              <div>
+                <span className="block text-sm font-extrabold text-slate-900">NDR &amp; Re-attempts</span>
+                <span className="text-[11px] text-slate-500">Retry failed deliveries</span>
+              </div>
+            </div>
+            <ArrowRight className="h-4 w-4 text-slate-400 group-hover:text-amber-700 group-hover:translate-x-0.5 transition" />
           </div>
         </Link>
 
         <Link href="/management/returns" className="group">
-          <div className="rounded-lg border border-slate-200 bg-white p-3.5 text-center shadow-sm hover:border-forest-600 hover:shadow-md transition">
-            <RotateCcw className="mx-auto h-5 w-5 text-forest-700 group-hover:scale-110 transition" />
-            <span className="mt-2 block text-xs font-bold text-slate-900">Return & RTO</span>
-            <span className="text-[10px] text-slate-500">Call & Restock</span>
+          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm hover:border-red-500 hover:shadow-md transition flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 rounded-xl bg-red-50 text-red-700 group-hover:bg-red-600 group-hover:text-white transition">
+                <RotateCcw className="h-5 w-5" />
+              </div>
+              <div>
+                <span className="block text-sm font-extrabold text-slate-900">RTO Orders</span>
+                <span className="text-[11px] text-slate-500">Returns &amp; recovery calls</span>
+              </div>
+            </div>
+            <ArrowRight className="h-4 w-4 text-slate-400 group-hover:text-red-700 group-hover:translate-x-0.5 transition" />
+          </div>
+        </Link>
+
+        <Link href="/management/follow-ups" className="group">
+          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm hover:border-emerald-500 hover:shadow-md transition flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 rounded-xl bg-emerald-50 text-emerald-700 group-hover:bg-emerald-600 group-hover:text-white transition">
+                <BellRing className="h-5 w-5" />
+              </div>
+              <div>
+                <span className="block text-sm font-extrabold text-slate-900">Remark &amp; Follow-up</span>
+                <span className="text-[11px] text-slate-500">Remarks &amp; live popups</span>
+              </div>
+            </div>
+            <ArrowRight className="h-4 w-4 text-slate-400 group-hover:text-emerald-700 group-hover:translate-x-0.5 transition" />
           </div>
         </Link>
       </div>
 
-      {/* Main Grid: Orders Lifecycle & Commercial GST Breakdown */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left Column: Orders Lifecycle Breakdown */}
-        <Card className="lg:col-span-2">
+      {/* Live Split Workspace: Scheduled Follow-Ups + Recent Out-for-Delivery Parcels */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Left: Scheduled Remarks & Follow-ups */}
+        <Card>
           <CardHeader>
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div>
-                <CardTitle>Order Fulfillment Pipeline</CardTitle>
+                <CardTitle className="flex items-center gap-2">
+                  <BellRing className="h-4 w-4 text-amber-600" />
+                  Upcoming &amp; Due Client Follow-ups
+                </CardTitle>
                 <CardDescription>
-                  Live lifecycle distribution of all medicine & product orders
+                  Live popup alerts fire automatically at each scheduled date &amp; time
                 </CardDescription>
               </div>
-              <Link href="/management/orders">
+              <Link href="/management/follow-ups">
                 <Button variant="outline" size="sm" icon={<ArrowRight className="h-3 w-3" />}>
-                  View All Orders
+                  View All
                 </Button>
               </Link>
             </div>
           </CardHeader>
           <CardContent>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-center">
-                <span className="block text-xs font-medium text-slate-500">Draft Orders</span>
-                <span className="mt-1 block text-xl font-black text-slate-800">
-                  {data?.orders?.draftOrders ?? 0}
-                </span>
-                <span className="text-[10px] text-slate-400">Awaiting confirmation</span>
+            {isLoading ? (
+              <div className="py-8 text-center text-xs text-slate-400">Loading scheduled follow-ups...</div>
+            ) : upcomingFollowUps.length === 0 ? (
+              <div className="py-8 text-center space-y-2">
+                <CheckCircle2 className="h-8 w-8 text-emerald-500 mx-auto opacity-70" />
+                <p className="text-xs font-semibold text-slate-600">No pending follow-up reminders right now.</p>
+                <p className="text-[11px] text-slate-400">
+                  Add a remark with a follow-up date &amp; time from Out for Delivery, NDR, or RTO Orders.
+                </p>
               </div>
-
-              <div className="rounded-lg border border-blue-200 bg-blue-50/60 p-3 text-center">
-                <span className="block text-xs font-medium text-blue-700">Confirmed / Processing</span>
-                <span className="mt-1 block text-xl font-black text-blue-900">
-                  {(data?.orders?.confirmedOrders ?? 0) + (data?.orders?.processingOrders ?? 0)}
-                </span>
-                <span className="text-[10px] text-blue-600 font-medium">Stock reserved</span>
-              </div>
-
-              <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 text-center">
-                <span className="block text-xs font-medium text-amber-700">Shipped Consignments</span>
-                <span className="mt-1 block text-xl font-black text-amber-900">
-                  {data?.orders?.shippedOrders ?? 0}
-                </span>
-                <span className="text-[10px] text-amber-600 font-medium">In transit via courier</span>
-              </div>
-
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-3 text-center">
-                <span className="block text-xs font-medium text-emerald-700">Delivered & Closed</span>
-                <span className="mt-1 block text-xl font-black text-emerald-900">
-                  {data?.orders?.deliveredOrders ?? 0}
-                </span>
-                <span className="text-[10px] text-emerald-600 font-medium">Payment fulfilled</span>
-              </div>
-
-              <Link href="/management/returns">
-                <div className="rounded-lg border border-red-200 bg-red-50/60 p-3 text-center hover:bg-red-50 hover:border-red-300 transition cursor-pointer">
-                  <span className="block text-xs font-medium text-red-700">Returned / RTO</span>
-                  <span className="mt-1 block text-xl font-black text-red-900">
-                    {data?.orders?.returnedOrders ?? 0}
-                  </span>
-                  <span className="text-[10px] text-red-600 font-medium">Investigate & restock</span>
-                </div>
-              </Link>
-            </div>
-
-            {/* Top Selling Ayurvedic Formulations */}
-            <div className="mt-6 pt-5 border-t border-slate-200">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-3">
-                Top Revenue-Generating Ayurvedic Formulations
-              </h4>
-              {!data?.topSellingProducts || data.topSellingProducts.length === 0 ? (
-                <div className="py-6 text-center text-xs text-slate-400">
-                  No sales volume data available yet.
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {data.topSellingProducts.map((p: any, idx: number) => (
-                    <div
-                      key={p.productId}
-                      className="flex items-center justify-between py-2 border-b border-slate-100 text-xs"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-slate-100 font-mono text-[10px] font-bold text-slate-600">
-                          {idx + 1}
-                        </span>
-                        <div>
-                          <span className="font-semibold text-slate-900">{p.productName}</span>
-                          <span className="block font-mono text-[10px] text-slate-400">{p.sku}</span>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {upcomingFollowUps.map((item: any) => {
+                  const isDue = item.followUpAt && new Date(item.followUpAt).getTime() <= Date.now();
+                  const cust = item.shipment?.order?.customer;
+                  return (
+                    <div key={item.id} className="py-3 flex items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-xs text-slate-900">
+                            {cust?.fullName || 'Customer'}
+                          </span>
+                          <span className="font-mono text-[10px] text-slate-500">
+                            {item.shipment?.order?.orderNumber}
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              isDue
+                                ? 'bg-red-100 text-red-800 border border-red-200'
+                                : 'bg-amber-50 text-amber-800 border border-amber-200'
+                            }`}
+                          >
+                            <Clock className="w-2.5 h-2.5" />
+                            {new Date(item.followUpAt).toLocaleString('en-IN', {
+                              day: '2-digit',
+                              month: 'short',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              hour12: true,
+                            })}
+                          </span>
                         </div>
+                        <p className="text-xs text-slate-700 line-clamp-2">{item.remark}</p>
+                        {cust?.phoneNumber && (
+                          <a
+                            href={`tel:${cust.phoneNumber}`}
+                            className="inline-flex items-center gap-1 text-[11px] font-mono font-bold text-emerald-700 hover:underline"
+                          >
+                            <PhoneCall className="w-3 h-3" />
+                            {cust.phoneNumber}
+                          </a>
+                        )}
                       </div>
-                      <div className="text-right">
-                        <span className="font-bold text-slate-900">
-                          ₹{Number(p.totalRevenue || 0).toLocaleString('en-IN')}
-                        </span>
-                        <span className="block text-[10px] text-slate-500 font-mono">
-                          {p.quantitySold} units sold
-                        </span>
-                      </div>
+                      <Link href="/management/follow-ups">
+                        <Button variant="outline" size="sm" className="text-[11px] shrink-0">
+                          Manage
+                        </Button>
+                      </Link>
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </CardContent>
         </Card>
 
-        {/* Right Column: Commercial & GST Tax Summary */}
-        <Card className="lg:col-span-1">
+        {/* Right: Active Shipments Snapshot with 1-Click Remark */}
+        <Card>
           <CardHeader>
-            <CardTitle>GST Liability Breakdown</CardTitle>
-            <CardDescription>
-              State of Gujarat vs Inter-state supply
-            </CardDescription>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <Truck className="h-4 w-4 text-blue-600" />
+                  Active Shipments Calling Snapshot
+                </CardTitle>
+                <CardDescription>
+                  Delhivery consignments ready for client call or remark follow-up
+                </CardDescription>
+              </div>
+              <Link href="/management/ofd">
+                <Button variant="outline" size="sm" icon={<ArrowRight className="h-3 w-3" />}>
+                  Full OFD Desk
+                </Button>
+              </Link>
+            </div>
           </CardHeader>
-          <CardContent className="space-y-4 text-xs">
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
-              <div className="flex items-center justify-between text-slate-600">
-                <span>Total Tax Invoices:</span>
-                <span className="font-mono font-bold text-slate-900">
-                  ₹{(data?.commercial?.taxLiability?.invoiceGrandTotal ?? 0).toLocaleString('en-IN')}
-                </span>
+          <CardContent>
+            {isLoading ? (
+              <div className="py-8 text-center text-xs text-slate-400">Loading active shipments...</div>
+            ) : recentShipments.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-400">
+                No active shipments found in calling queue.
               </div>
-              <div className="flex items-center justify-between text-slate-600">
-                <span>Realized Cashflow:</span>
-                <span className="font-mono font-bold text-emerald-700">
-                  ₹{(data?.commercial?.totalRealizedRevenue ?? 0).toLocaleString('en-IN')}
-                </span>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {recentShipments.slice(0, 6).map((s: any) => {
+                  const cust = s.order?.customer;
+                  const latestRemark = s.remarks?.[0];
+                  return (
+                    <div key={s.id} className="py-3 flex items-center justify-between gap-3">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-xs text-slate-900">
+                            {cust?.fullName || 'Customer'}
+                          </span>
+                          <span className="font-mono text-[10px] px-1.5 py-0.5 bg-slate-100 rounded text-slate-700 border border-slate-200">
+                            {s.trackingAwb}
+                          </span>
+                          <span className="text-[10px] font-semibold text-slate-500">
+                            {s.order?.orderNumber}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 flex items-center gap-2">
+                          <span>{cust?.phoneNumber || 'N/A'}</span>
+                          <span>•</span>
+                          <span>{cust?.city || 'India'}</span>
+                          {s.order?.paymentMode === 'CASH_ON_DELIVERY' && (
+                            <span className="inline-flex items-center gap-0.5 text-amber-700 font-bold">
+                              <DollarSign className="w-3 h-3" />
+                              ₹{Number(s.order?.invoice?.grandTotal || s.order?.totalAmount || 0).toLocaleString('en-IN')} COD
+                            </span>
+                          )}
+                        </div>
+                        {latestRemark && (
+                          <p className="text-[11px] text-emerald-800 truncate max-w-sm">
+                            Remark: {latestRemark.remark}
+                          </p>
+                        )}
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setRemarkTargetShipment(s)}
+                        className="text-[11px] shrink-0 border-amber-300 text-amber-900 hover:bg-amber-50 flex items-center gap-1 cursor-pointer"
+                      >
+                        <MessageSquarePlus className="w-3.5 h-3.5" />
+                        <span>Remark</span>
+                      </Button>
+                    </div>
+                  );
+                })}
               </div>
-            </div>
-
-            <div className="space-y-2.5 pt-2 border-t border-slate-100">
-              <h5 className="font-bold text-slate-700 uppercase tracking-wider text-[11px]">
-                Statutory Tax Allocation
-              </h5>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-600">Intra-State CGST (50%):</span>
-                <span className="font-mono font-bold text-slate-900">
-                  ₹{(data?.commercial?.taxLiability?.cgstCollected ?? 0).toLocaleString('en-IN')}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-600">Intra-State SGST (50%):</span>
-                <span className="font-mono font-bold text-slate-900">
-                  ₹{(data?.commercial?.taxLiability?.sgstCollected ?? 0).toLocaleString('en-IN')}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-slate-600">Inter-State IGST (100%):</span>
-                <span className="font-mono font-bold text-slate-900">
-                  ₹{(data?.commercial?.taxLiability?.igstCollected ?? 0).toLocaleString('en-IN')}
-                </span>
-              </div>
-              <div className="flex items-center justify-between pt-2 border-t border-slate-200 font-bold text-forest-800">
-                <span>Total GST Collected:</span>
-                <span className="font-mono text-sm">
-                  ₹{(data?.commercial?.taxLiability?.totalTaxCollected ?? 0).toLocaleString('en-IN')}
-                </span>
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-indigo-100 bg-indigo-50/60 p-3 text-[11px] text-indigo-900">
-              <span className="font-bold block mb-0.5">Corporate GST Compliance</span>
-              MELAYURVEDA INDIA PVT. LTD. registered under Gujarat GSTIN 24AABCM1234F1Z5. Intra-state consignments bifurcated into equal CGST and SGST.
-            </div>
-
-            <Link href="/management/invoices" className="block pt-2">
-              <Button variant="outline" size="sm" className="w-full">
-                Audit All Invoices
-              </Button>
-            </Link>
+            )}
           </CardContent>
         </Card>
       </div>
+
+      {/* Quick Remark Modal */}
+      <CourierRemarkModal
+        isOpen={Boolean(remarkTargetShipment)}
+        onClose={() => setRemarkTargetShipment(null)}
+        shipment={remarkTargetShipment}
+        onSuccess={fetchDashboard}
+      />
     </div>
   );
 }

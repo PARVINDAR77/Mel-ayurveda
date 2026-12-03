@@ -230,8 +230,8 @@ export class NotificationsService {
       }
     }
 
-    // Dynamic queue counters for operations management & super admin
-    if (user && (user.role === RoleType.SUPER_ADMIN || user.role === RoleType.MANAGEMENT)) {
+    // Dynamic queue counters for Admin Control & Courier Tracking
+    if (user && user.role === RoleType.SUPER_ADMIN) {
       const readyDispatchOrdersCount = await this.prisma.order.count({
         where: {
           status: { in: [OrderStatus.PROCESSING, OrderStatus.CONFIRMED] },
@@ -244,6 +244,22 @@ export class NotificationsService {
         byPath['/management/dispatch'] = Math.max(
           byPath['/management/dispatch'] || 0,
           readyDispatchOrdersCount,
+        );
+      }
+    }
+
+    if (user && (user.role === RoleType.SUPER_ADMIN || user.role === RoleType.MANAGEMENT)) {
+      const dueFollowUpsCount = await this.prisma.shipmentRemark.count({
+        where: {
+          followUpAt: { lte: new Date() },
+          status: { in: ['OPEN', 'REMINDER_SENT'] as any },
+        },
+      });
+
+      if (dueFollowUpsCount > 0) {
+        byPath['/management/follow-ups'] = Math.max(
+          byPath['/management/follow-ups'] || 0,
+          dueFollowUpsCount,
         );
       }
     }

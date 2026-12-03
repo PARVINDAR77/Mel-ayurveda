@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEnum, IsNotEmpty, IsNumber, IsOptional, IsString } from 'class-validator';
+import { IsBoolean, IsEnum, IsNotEmpty, IsNumber, IsOptional, IsString } from 'class-validator';
 import { OFDCallStatus, ReturnReason } from '@prisma/client';
 
 export class LogOFDCallDto {
@@ -32,10 +32,56 @@ export class LogOFDCallDto {
   @IsString()
   rescheduleDate?: string;
 
+  @ApiPropertyOptional({ description: 'Scheduled callback/follow-up reminder date & time (ISO string)' })
+  @IsOptional()
+  @IsString()
+  followUpAt?: string;
+
   @ApiPropertyOptional({ description: 'Reason category if parcel was not accepted', enum: ReturnReason })
   @IsOptional()
   @IsEnum(ReturnReason)
   reasonCategory?: ReturnReason;
+}
+
+export class CreateShipmentRemarkDto {
+  @ApiProperty({ description: 'Remark or call discussion summary written by courier tracking staff' })
+  @IsNotEmpty()
+  @IsString()
+  remark: string;
+
+  @ApiPropertyOptional({ description: 'Optional exact follow-up date & time (ISO string) for live reminder popup' })
+  @IsOptional()
+  @IsString()
+  followUpAt?: string;
+
+  @ApiPropertyOptional({ description: 'Optional call outcome tag (e.g., CALLBACK_SCHEDULED, REMARK_ONLY)' })
+  @IsOptional()
+  @IsString()
+  callOutcome?: string;
+
+  @ApiPropertyOptional({ description: 'Whether to increment OFD call attempt counter on shipment', default: true })
+  @IsOptional()
+  @IsBoolean()
+  logCallAttempt?: boolean;
+}
+
+export class CompleteShipmentRemarkDto {
+  @ApiPropertyOptional({ description: 'Optional closing resolution note when marking follow-up completed' })
+  @IsOptional()
+  @IsString()
+  resolutionNotes?: string;
+}
+
+export class SnoozeShipmentRemarkDto {
+  @ApiPropertyOptional({ description: 'New follow-up reminder date & time (ISO string)' })
+  @IsOptional()
+  @IsString()
+  followUpAt?: string;
+
+  @ApiPropertyOptional({ description: 'Minutes to snooze from now (default 15 if followUpAt omitted)', example: 15 })
+  @IsOptional()
+  @IsNumber()
+  snoozeMinutes?: number;
 }
 
 export class EscalateToRtoDto {

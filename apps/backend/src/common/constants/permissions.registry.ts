@@ -17,6 +17,10 @@ export type StaffPermissionKey =
   | 'COURIER_DISPATCH'
   | 'DELHIVERY_API'
   | 'OFD_RETURNS'
+  | 'COURIER_OFD'
+  | 'COURIER_NDR'
+  | 'COURIER_RTO'
+  | 'COURIER_REMARKS'
   | 'STAFF_PERFORMANCE';
 
 export interface StaffPermissionDef {
@@ -146,11 +150,39 @@ export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
     apiPrefixes: ['/delhivery', '/shipments'],
   },
   {
+    key: 'COURIER_OFD',
+    label: 'Out for Delivery',
+    category: 'Courier Tracking',
+    description: 'Call out-for-delivery clients, confirm deliveries, and log remarks',
+    apiPrefixes: ['/dispatch/ofd', '/dispatch/remarks', '/delhivery/shipment'],
+  },
+  {
+    key: 'COURIER_NDR',
+    label: 'NDR & Re-attempts',
+    category: 'Courier Tracking',
+    description: 'Manage failed delivery attempts, Delhivery NDR actions, and re-attempts',
+    apiPrefixes: ['/dispatch/ofd', '/dispatch/remarks', '/delhivery/ndr', '/delhivery/shipment'],
+  },
+  {
+    key: 'COURIER_RTO',
+    label: 'RTO Orders',
+    category: 'Courier Tracking',
+    description: 'Investigate return-to-origin parcels, call customers, and process restock',
+    apiPrefixes: ['/returns', '/dispatch/ofd', '/dispatch/remarks', '/delhivery/rvp', '/delhivery/manifest-rvp'],
+  },
+  {
+    key: 'COURIER_REMARKS',
+    label: 'Remark & Follow-up',
+    category: 'Courier Tracking',
+    description: 'Record client call remarks and schedule live date/time follow-up popups',
+    apiPrefixes: ['/dispatch/remarks', '/dispatch/ofd'],
+  },
+  {
     key: 'OFD_RETURNS',
     label: 'OFD Calling & Return/RTO Desk',
     category: 'Logistics & Analytics',
-    description: 'Handle Out-for-Delivery calling, NDR re-attempts, and Return/RTO claims',
-    apiPrefixes: ['/shipments', '/returns', '/delhivery/ndr', '/delhivery/rvp'],
+    description: 'Handle Out-for-Delivery calling, NDR re-attempts, RTO orders, and follow-ups',
+    apiPrefixes: ['/dispatch/ofd', '/dispatch/remarks', '/shipments', '/returns', '/delhivery/ndr', '/delhivery/rvp'],
   },
   {
     key: 'STAFF_PERFORMANCE',
@@ -178,18 +210,10 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<RoleType, StaffPermissionKey[]> = 
   [RoleType.APPROVAL_OFFICER]: ['CLINICAL_APPROVAL', 'ORDERS_MANAGEMENT'],
   [RoleType.BILLING_EXECUTIVE]: ['BILLING_INVOICING', 'WAREHOUSE_INVENTORY'],
   [RoleType.MANAGEMENT]: [
-    'STAFF_PERFORMANCE',
-    'CUSTOMER_CRM',
-    'RESELLING_ALLOCATION',
-    'CLIENT_HISTORY',
-    'ORDERS_MANAGEMENT',
-    'PRODUCTS_CATALOG',
-    'BILLING_INVOICING',
-    'GST_SETTINGS',
-    'WAREHOUSE_INVENTORY',
-    'COURIER_DISPATCH',
-    'DELHIVERY_API',
-    'OFD_RETURNS',
+    'COURIER_OFD',
+    'COURIER_NDR',
+    'COURIER_RTO',
+    'COURIER_REMARKS',
   ],
 };
 

@@ -62,6 +62,7 @@ model User {
   customerFollowUpLogs      CustomerFollowUpLog[]
   handledReturns            OrderReturn[]          @relation("HandledReturns")
   ofdConfirmedShipments     Shipment[]             @relation("OFDConfirmedShipments")
+  shipmentRemarks           ShipmentRemark[]       @relation("ShipmentRemarksCreated")
 
   @@index([role, isActive])
   @@index([employeeCode])
@@ -667,12 +668,42 @@ model Shipment {
   order                 Order               @relation(fields: [orderId], references: [id])
   returns               OrderReturn[]
   scanEvents            ShipmentScanEvent[]
+  remarks               ShipmentRemark[]
   ofdConfirmedBy        User?               @relation("OFDConfirmedShipments", fields: [ofdConfirmedById], references: [id])
 
   @@index([status, createdAt])
   @@index([status, ofdCallStatus])
   @@index([pendingNdrAction])
   @@map("shipments")
+}
+
+enum ShipmentRemarkStatus {
+  OPEN
+  REMINDER_SENT
+  COMPLETED
+  DISMISSED
+}
+
+model ShipmentRemark {
+  id                  String               @id @default(uuid()) @db.Uuid
+  shipmentId          String               @db.Uuid
+  createdById         String               @db.Uuid
+  remark              String               @db.Text
+  callOutcome         String?              @db.VarChar(60)
+  followUpAt          DateTime?            @db.Timestamptz
+  status              ShipmentRemarkStatus @default(OPEN)
+  reminderTriggeredAt DateTime?            @db.Timestamptz
+  completedAt         DateTime?            @db.Timestamptz
+  createdAt           DateTime             @default(now()) @db.Timestamptz
+  updatedAt           DateTime             @updatedAt @db.Timestamptz
+
+  shipment            Shipment             @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  createdBy           User                 @relation("ShipmentRemarksCreated", fields: [createdById], references: [id])
+
+  @@index([shipmentId, createdAt])
+  @@index([status, followUpAt])
+  @@index([createdById, status, followUpAt])
+  @@map("shipment_remarks")
 }
 
 // ==========================================

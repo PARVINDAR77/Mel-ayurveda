@@ -1,13 +1,44 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
 import { RoleGuard } from '../../components/auth/role-guard';
 import { AppLayout } from '../../components/layout/app-layout';
+import { useAuth } from '../../context/auth-context';
+import { COURIER_TRACKING_ALLOWED_ROUTES } from '../../lib/permissions';
+
+function CourierTrackingScopeGuard({ children }: { children: React.ReactNode }) {
+  const { user } = useAuth();
+  const pathname = usePathname();
+  const router = useRouter();
+
+  const cleanPath = (pathname || '').split('?')[0];
+  const isCourierTrackingAllowed =
+    !user ||
+    user.role !== 'MANAGEMENT' ||
+    COURIER_TRACKING_ALLOWED_ROUTES.some(
+      (allowed) => cleanPath === allowed || cleanPath.startsWith(`${allowed}/`),
+    );
+
+  useEffect(() => {
+    if (!isCourierTrackingAllowed) {
+      router.replace('/management');
+    }
+  }, [isCourierTrackingAllowed, router]);
+
+  if (!isCourierTrackingAllowed) {
+    return null;
+  }
+
+  return <>{children}</>;
+}
 
 export default function ManagementLayout({ children }: { children: React.ReactNode }) {
   return (
     <RoleGuard allowedRoles={['SUPER_ADMIN', 'MANAGEMENT']}>
-      <AppLayout title="Panel 05: Courier Tracking">{children}</AppLayout>
+      <CourierTrackingScopeGuard>
+        <AppLayout title="Panel 05: Courier Tracking">{children}</AppLayout>
+      </CourierTrackingScopeGuard>
     </RoleGuard>
   );
 }

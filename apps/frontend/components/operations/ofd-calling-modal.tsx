@@ -21,6 +21,8 @@ import {
   User,
   Clock,
   Info,
+  BellRing,
+  Calendar,
 } from 'lucide-react';
 
 interface OFDCallingModalProps {
@@ -46,12 +48,19 @@ export function OFDCallingModal({
   const [refusalReason, setRefusalReason] = useState<string>('CUSTOMER_REFUSED');
   const [customerRemarks, setCustomerRemarks] = useState<string>('');
   const [callNotes, setCallNotes] = useState<string>('');
+  const [scheduleFollowUp, setScheduleFollowUp] = useState<boolean>(false);
+  const [followUpDate, setFollowUpDate] = useState<string>('');
+  const [followUpTime, setFollowUpTime] = useState<string>('');
   const [pushDelhiveryNdr, setPushDelhiveryNdr] = useState<boolean>(true);
   const [updatedAddress, setUpdatedAddress] = useState<string>('');
   const [updatedPhone, setUpdatedPhone] = useState<string>('');
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const formatLocalDate = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  const formatLocalTime = (d: Date) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 
   // Initialize defaults whenever shipment changes
   useEffect(() => {
@@ -69,7 +78,12 @@ export function OFDCallingModal({
       );
       setCallNotes(shipment.ofdCallNotes || '');
       setCustomerRemarks(shipment.ofdCustomerReason || '');
-      
+      setScheduleFollowUp(false);
+
+      const defaultFollowUp = new Date(Date.now() + 30 * 60 * 1000);
+      setFollowUpDate(formatLocalDate(defaultFollowUp));
+      setFollowUpTime(formatLocalTime(defaultFollowUp));
+
       // Default reschedule date to tomorrow
       const tomorrow = new Date();
       tomorrow.setDate(tomorrow.getDate() + 1);
@@ -100,6 +114,20 @@ export function OFDCallingModal({
       return;
     }
 
+    let followUpIso: string | undefined;
+    if (scheduleFollowUp) {
+      if (!followUpDate || !followUpTime) {
+        setError('Please choose both a follow-up date and exact time for the live reminder popup.');
+        return;
+      }
+      const parsedDt = new Date(`${followUpDate}T${followUpTime}:00`);
+      if (Number.isNaN(parsedDt.getTime())) {
+        setError('Invalid follow-up reminder date or time.');
+        return;
+      }
+      followUpIso = parsedDt.toISOString();
+    }
+
     try {
       setIsSubmitting(true);
       await apiClient.post(`/dispatch/ofd/${shipment.id}/log-call`, {
@@ -112,6 +140,7 @@ export function OFDCallingModal({
             ? `[Re-attempt Reason: ${rescheduleReason}] ${customerRemarks.trim()}`
             : customerRemarks.trim() || undefined,
         rescheduleDate: callOutcome === 'RE_ATTEMPT_SCHEDULED' ? rescheduleDate : undefined,
+        followUpAt: followUpIso,
         codAmountCollected:
           callOutcome === 'DELIVERED_CONFIRMED' && isCod && codAmountCollected
             ? parseFloat(codAmountCollected)
@@ -577,18 +606,102 @@ export function OFDCallingModal({
           </div>
         )}
 
-        {/* General Call Notes */}
-        <div>
-          <label className="block text-xs font-medium text-slate-700 mb-1">
-            Internal Operations Log / Staff Calling Notes
-          </label>
-          <textarea
-            rows={2}
-            value={callNotes}
-            onChange={(e) => setCallNotes(e.target.value)}
-            placeholder="Add operational notes about caller discussion, courier feedback, or next action..."
-            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
-          />
+        {/* General Call Remarks & Optional Live Follow-Up Popup */}
+        <div className="space-y-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Client Call Remark / Staff Notes
+            </label>
+            <textarea
+              rows={2}
+              value={callNotes}
+              onChange={(e) => setCallNotes(e.target.value)}
+              placeholder="Write client call remark, callback request, delivery guidance, or next action..."
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
+            />
+          </div>
+
+          <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 space-y-2.5">
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={scheduleFollowUp}
+                onChange={(e) => setScheduleFollowUp(e.target.checked)}
+                className="h-4 w-4 rounded border-amber-400 text-emerald-700 focus:ring-emerald-600"
+              />
+              <span className="text-xs font-extrabold text-amber-950 flex items-center gap-1.5">
+                <BellRing className="w-4 h-4 text-amber-600" />
+                Schedule Follow-Up Reminder (Shows Live Popup at Exact Date &amp; Time)
+              </span>
+            </label>
+
+            {scheduleFollowUp && (
+              <div className="space-y-2.5 pt-1">
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { label: '+15 min', mins: 15 },
+                    { label: '+30 min', mins: 30 },
+                    { label: '+1 hour', mins: 60 },
+                    { label: '+2 hours', mins: 120 },
+                  ].map((p) => (
+                    <button
+                      key={p.label}
+                      type="button"
+                      onClick={() => {
+                        const dt = new Date(Date.now() + p.mins * 60 * 1000);
+                        setFollowUpDate(formatLocalDate(dt));
+                        setFollowUpTime(formatLocalTime(dt));
+                      }}
+                      className="px-2 py-0.5 rounded-md bg-white border border-amber-300 text-[11px] font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const dt = new Date();
+                      dt.setDate(dt.getDate() + 1);
+                      dt.setHours(11, 0, 0, 0);
+                      setFollowUpDate(formatLocalDate(dt));
+                      setFollowUpTime(formatLocalTime(dt));
+                    }}
+                    className="px-2 py-0.5 rounded-md bg-white border border-amber-300 text-[11px] font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                  >
+                    Tomorrow 11:00 AM
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1 flex items-center gap-1">
+                      <Calendar className="w-3 h-3 text-amber-700" /> Follow-Up Date
+                    </label>
+                    <input
+                      type="date"
+                      value={followUpDate}
+                      min={formatLocalDate(new Date())}
+                      onChange={(e) => setFollowUpDate(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs font-semibold border border-amber-300 bg-white rounded-lg"
+                      required={scheduleFollowUp}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1 flex items-center gap-1">
+                      <Clock className="w-3 h-3 text-amber-700" /> Exact Time
+                    </label>
+                    <input
+                      type="time"
+                      value={followUpTime}
+                      onChange={(e) => setFollowUpTime(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs font-semibold border border-amber-300 bg-white rounded-lg"
+                      required={scheduleFollowUp}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Footer Actions */}

@@ -11,6 +11,7 @@ import { ExportButton } from '../../../components/ui/export-button';
 import { ImportButton } from '../../../components/ui/import-button';
 import { OFFICIAL_SALES_ORDERS_EXPORT_COLUMNS } from '../../../lib/official-sales-export';
 import { OFDCallingModal } from '../../../components/operations/ofd-calling-modal';
+import { CourierRemarkModal } from '../../../components/operations/courier-remark-modal';
 import {
   Truck,
   PhoneCall,
@@ -37,6 +38,8 @@ import {
   AlertCircle,
   Calendar,
   UserCheck,
+  MessageSquarePlus,
+  BellRing,
 } from 'lucide-react';
 
 export default function OFDCallingPage() {
@@ -63,6 +66,7 @@ export default function OFDCallingPage() {
 
   // Modal & Drawer state
   const [callingShipment, setCallingShipment] = useState<any | null>(null);
+  const [remarkShipment, setRemarkShipment] = useState<any | null>(null);
   const [inspectingShipment, setInspectingShipment] = useState<any | null>(null);
 
   const fetchStats = async () => {
@@ -328,10 +332,61 @@ export default function OFDCallingPage() {
       ),
     },
     {
+      key: 'remarkFollowUp',
+      header: 'Remark & Follow-up',
+      render: (row: any) => {
+        const latestRemark = row.remarks?.[0];
+        const openFollowUp = row.remarks?.find(
+          (r: any) => r.followUpAt && r.status !== 'COMPLETED',
+        );
+        const isDue =
+          openFollowUp?.followUpAt &&
+          new Date(openFollowUp.followUpAt).getTime() <= Date.now();
+
+        return (
+          <div className="space-y-1 max-w-[220px]">
+            {latestRemark ? (
+              <p
+                className="text-xs text-slate-800 font-medium line-clamp-2"
+                title={latestRemark.remark}
+              >
+                {latestRemark.remark}
+              </p>
+            ) : row.ofdCallNotes ? (
+              <p className="text-xs text-slate-600 line-clamp-2" title={row.ofdCallNotes}>
+                {row.ofdCallNotes}
+              </p>
+            ) : (
+              <span className="text-[11px] text-slate-400 italic">No remark added</span>
+            )}
+
+            {openFollowUp?.followUpAt && (
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                  isDue
+                    ? 'bg-red-100 text-red-800 border-red-300 animate-pulse'
+                    : 'bg-amber-50 text-amber-900 border-amber-300'
+                }`}
+              >
+                <BellRing className="w-3 h-3" />
+                {new Date(openFollowUp.followUpAt).toLocaleString('en-IN', {
+                  day: '2-digit',
+                  month: 'short',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  hour12: true,
+                })}
+              </span>
+            )}
+          </div>
+        );
+      },
+    },
+    {
       key: 'actions',
       header: 'Actions',
       render: (row: any) => (
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
           <Button
             size="sm"
             onClick={() => setCallingShipment(row)}
@@ -339,6 +394,17 @@ export default function OFDCallingPage() {
           >
             <PhoneCall className="w-3.5 h-3.5" />
             <span>Call Client</span>
+          </Button>
+
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setRemarkShipment(row)}
+            className="border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 font-semibold text-xs flex items-center gap-1 cursor-pointer"
+            title="Add Call Remark or Schedule Live Follow-up Popup"
+          >
+            <MessageSquarePlus className="w-3.5 h-3.5 text-amber-700" />
+            <span>Remark</span>
           </Button>
 
           <Button
@@ -554,6 +620,13 @@ export default function OFDCallingPage() {
       </div>
 
       {/* Main Table */}
+      {successMsg && (
+        <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center gap-2 text-emerald-800 text-xs font-bold shadow-2xs">
+          <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+          <span>{successMsg}</span>
+        </div>
+      )}
+
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         {error && (
           <div className="p-4 bg-red-50 border-b border-red-200 flex items-center gap-2 text-red-700 text-sm">
@@ -576,7 +649,19 @@ export default function OFDCallingPage() {
         onClose={() => setCallingShipment(null)}
         shipment={callingShipment}
         onSuccess={() => {
-          setSuccessMsg('Call disposition logged and order status updated successfully!');
+          setSuccessMsg('Call disposition & follow-up logged successfully!');
+          refreshAll();
+          setTimeout(() => setSuccessMsg(null), 4000);
+        }}
+      />
+
+      {/* Courier Remark & Live Follow-up Modal */}
+      <CourierRemarkModal
+        isOpen={Boolean(remarkShipment)}
+        onClose={() => setRemarkShipment(null)}
+        shipment={remarkShipment}
+        onSuccess={() => {
+          setSuccessMsg('Client remark saved & live follow-up reminder scheduled!');
           refreshAll();
           setTimeout(() => setSuccessMsg(null), 4000);
         }}
@@ -598,17 +683,31 @@ export default function OFDCallingPage() {
                 <span className="text-xs text-slate-400 block font-medium">Current Call Status</span>
                 <div className="mt-1">{renderStatusBadge(inspectingShipment.ofdCallStatus)}</div>
               </div>
-              <Button
-                onClick={() => {
-                  const s = inspectingShipment;
-                  setInspectingShipment(null);
-                  setCallingShipment(s);
-                }}
-                className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center gap-1.5"
-              >
-                <PhoneCall className="w-4 h-4" />
-                <span>Call Customer Now</span>
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    const s = inspectingShipment;
+                    setInspectingShipment(null);
+                    setRemarkShipment(s);
+                  }}
+                  className="border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 font-semibold flex items-center gap-1.5"
+                >
+                  <MessageSquarePlus className="w-4 h-4 text-amber-700" />
+                  <span>Add Remark / Follow-up</span>
+                </Button>
+                <Button
+                  onClick={() => {
+                    const s = inspectingShipment;
+                    setInspectingShipment(null);
+                    setCallingShipment(s);
+                  }}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold flex items-center gap-1.5"
+                >
+                  <PhoneCall className="w-4 h-4" />
+                  <span>Call Customer Now</span>
+                </Button>
+              </div>
             </div>
 
             {/* Patient Card */}
@@ -708,6 +807,48 @@ export default function OFDCallingPage() {
                     <span className="font-extrabold text-emerald-800">
                       ₹{Number(inspectingShipment.codAmountCollected).toLocaleString('en-IN')}
                     </span>
+                  </div>
+                )}
+
+                {Array.isArray(inspectingShipment.remarks) && inspectingShipment.remarks.length > 0 && (
+                  <div className="pt-2 border-t border-slate-100 space-y-2">
+                    <span className="text-slate-500 font-semibold block">
+                      Saved Remarks &amp; Follow-up Timeline ({inspectingShipment.remarks.length})
+                    </span>
+                    {inspectingShipment.remarks.map((rm: any) => (
+                      <div key={rm.id} className="rounded-lg bg-slate-50 border border-slate-200 p-2.5 space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-bold text-slate-700">
+                            {rm.createdBy
+                              ? `${rm.createdBy.firstName} ${rm.createdBy.lastName}`
+                              : 'Staff'}
+                          </span>
+                          <span className="text-slate-400 font-mono">
+                            {new Date(rm.createdAt).toLocaleString('en-IN', {
+                              day: '2-digit',
+                              month: 'short',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              hour12: true,
+                            })}
+                          </span>
+                        </div>
+                        <p className="text-slate-800 font-medium">{rm.remark}</p>
+                        {rm.followUpAt && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">
+                            <BellRing className="w-3 h-3" />
+                            Follow-up: {new Date(rm.followUpAt).toLocaleString('en-IN', {
+                              day: '2-digit',
+                              month: 'short',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              hour12: true,
+                            })}
+                            {rm.status === 'COMPLETED' ? ' (Done)' : ''}
+                          </span>
+                        )}
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>

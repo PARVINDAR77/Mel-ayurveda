@@ -8,7 +8,13 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateShipmentDto } from './dto/create-shipment.dto';
 import { UpdateShipmentStatusDto } from './dto/update-shipment-status.dto';
-import { LogOFDCallDto, EscalateToRtoDto } from './dto/ofd-calling.dto';
+import {
+  LogOFDCallDto,
+  EscalateToRtoDto,
+  CreateShipmentRemarkDto,
+  CompleteShipmentRemarkDto,
+  SnoozeShipmentRemarkDto,
+} from './dto/ofd-calling.dto';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import {
   InventoryTxType,
@@ -17,6 +23,7 @@ import {
   PaymentStatus,
   ShipmentStatus,
   OFDCallStatus,
+  ShipmentRemarkStatus,
   NotificationType,
   RoleType,
   ReturnStatus,
@@ -632,6 +639,19 @@ export class DispatchService {
             take: 1,
             orderBy: { createdAt: 'desc' },
           },
+          remarks: {
+            take: 5,
+            orderBy: { createdAt: 'desc' },
+            include: {
+              createdBy: {
+                select: { id: true, employeeCode: true, firstName: true, lastName: true },
+              },
+            },
+          },
+          scanEvents: {
+            take: 3,
+            orderBy: { scanDateTime: 'desc' },
+          },
           ofdConfirmedBy: {
             select: { id: true, employeeCode: true, firstName: true, lastName: true },
           },
@@ -789,6 +809,32 @@ export class DispatchService {
         });
       }
 
+      // 4. Automatically record chronological ShipmentRemark if notes/remarks/followUpAt provided
+      const combinedRemarkText = [dto.customerRemarks?.trim(), dto.callNotes?.trim()]
+        .filter(Boolean)
+        .join(' — ');
+      const parsedFollowUpAt = dto.followUpAt ? new Date(dto.followUpAt) : null;
+      const validFollowUpAt =
+        parsedFollowUpAt && !Number.isNaN(parsedFollowUpAt.getTime()) ? parsedFollowUpAt : null;
+
+      if ((combinedRemarkText || validFollowUpAt) && user?.id && user.id !== 'system') {
+        await tx.shipmentRemark.create({
+          data: {
+            shipmentId: shipment.id,
+            createdById: user.id,
+            remark:
+              combinedRemarkText ||
+              `Scheduled callback follow-up (${dto.callOutcome.replace(/_/g, ' ')})`,
+            callOutcome: dto.callOutcome,
+            followUpAt: validFollowUpAt,
+            status: validFollowUpAt
+              ? ShipmentRemarkStatus.OPEN
+              : ShipmentRemarkStatus.COMPLETED,
+            completedAt: validFollowUpAt ? null : now,
+          },
+        });
+      }
+
       return updatedShipment;
     });
 
@@ -829,5 +875,406 @@ export class DispatchService {
       },
       user,
     );
+  }
+
+  // ==========================================
+  // COURIER TRACKING: REMARKS & SCHEDULED FOLLOW-UPS
+  // ==========================================
+
+  private getRemarkInclude() {
+    return {
+      createdBy: {
+        select: { id: true, employeeCode: true, firstName: true, lastName: true },
+      },
+      shipment: {
+        include: {
+          order: {
+            include: {
+              customer: {
+                select: {
+                  id: true,
+                  customerCode: true,
+                  fullName: true,
+                  phoneNumber: true,
+                  alternatePhone: true,
+                  city: true,
+                  state: true,
+                  address: true,
+                  pincode: true,
+                },
+              },
+              invoice: {
+                select: { id: true, invoiceNumber: true, grandTotal: true },
+              },
+            },
+          },
+        },
+      },
+    };
+  }
+
+  /**
+   * Adds a written client call remark and optional scheduled follow-up date & time for a shipment
+   */
+  async createShipmentRemark(
+    shipmentId: string,
+    dto: CreateShipmentRemarkDto,
+    user: AuthenticatedUser,
+  ) {
+    const shipment = await this.prisma.shipment.findUnique({
+      where: { id: shipmentId },
+      include: { order: { include: { customer: true } } },
+    });
+
+    if (!shipment) {
+      throw new NotFoundException(`Shipment with ID ${shipmentId} not found`);
+    }
+
+    const remarkText = (dto.remark || '').trim();
+    if (!remarkText) {
+      throw new BadRequestException('Remark text cannot be empty');
+    }
+
+    let followUpAt: Date | null = null;
+    if (dto.followUpAt) {
+      const parsed = new Date(dto.followUpAt);
+      if (Number.isNaN(parsed.getTime())) {
+        throw new BadRequestException('Invalid follow-up date/time format');
+      }
+      followUpAt = parsed;
+    }
+
+    const now = new Date();
+    const shouldLogCallAttempt = dto.logCallAttempt !== false;
+
+    const created = await this.prisma.$transaction(async (tx) => {
+      const remark = await tx.shipmentRemark.create({
+        data: {
+          shipmentId,
+          createdById: user.id,
+          remark: remarkText,
+          callOutcome: dto.callOutcome || (followUpAt ? 'CALLBACK_SCHEDULED' : 'REMARK_ADDED'),
+          followUpAt,
+          status: followUpAt ? ShipmentRemarkStatus.OPEN : ShipmentRemarkStatus.COMPLETED,
+          completedAt: followUpAt ? null : now,
+        },
+        include: this.getRemarkInclude(),
+      });
+
+      // Keep shipment latest remark summary & call count synchronized
+      await tx.shipment.update({
+        where: { id: shipmentId },
+        data: {
+          ofdCallNotes: remarkText,
+          ...(shouldLogCallAttempt
+            ? {
+                ofdCallAttempts: { increment: 1 },
+                ofdLastCalledAt: now,
+              }
+            : {}),
+        },
+      });
+
+      return remark;
+    });
+
+    this.logger.log(
+      `Courier remark added on AWB ${shipment.trackingAwb} by ${user.employeeCode}${followUpAt ? ` (Follow-up scheduled: ${followUpAt.toISOString()})` : ''}`,
+    );
+
+    return created;
+  }
+
+  /**
+   * Returns all chronological remarks for a specific shipment
+   */
+  async getShipmentRemarks(shipmentId: string) {
+    return this.prisma.shipmentRemark.findMany({
+      where: { shipmentId },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        createdBy: {
+          select: { id: true, employeeCode: true, firstName: true, lastName: true },
+        },
+      },
+    });
+  }
+
+  /**
+   * Lists courier remarks and scheduled follow-ups across shipments with tab filters & search
+   */
+  async getCourierRemarks(filter = 'ALL', search?: string, limit = 100) {
+    const now = new Date();
+    // IST (+05:30) day boundaries
+    const istOffsetMs = 5.5 * 60 * 60 * 1000;
+    const nowIst = new Date(now.getTime() + istOffsetMs);
+    const startOfTodayUtc = new Date(
+      Date.UTC(nowIst.getUTCFullYear(), nowIst.getUTCMonth(), nowIst.getUTCDate()) - istOffsetMs,
+    );
+    const endOfTodayUtc = new Date(startOfTodayUtc.getTime() + 24 * 60 * 60 * 1000 - 1);
+
+    const where: any = {};
+    const normalizedFilter = (filter || 'ALL').toUpperCase();
+
+    if (normalizedFilter === 'DUE') {
+      where.followUpAt = { lte: now };
+      where.status = { in: [ShipmentRemarkStatus.OPEN, ShipmentRemarkStatus.REMINDER_SENT] };
+    } else if (normalizedFilter === 'TODAY') {
+      where.followUpAt = { gte: startOfTodayUtc, lte: endOfTodayUtc };
+      where.status = { in: [ShipmentRemarkStatus.OPEN, ShipmentRemarkStatus.REMINDER_SENT] };
+    } else if (normalizedFilter === 'UPCOMING') {
+      where.followUpAt = { gt: now };
+      where.status = ShipmentRemarkStatus.OPEN;
+    } else if (normalizedFilter === 'OPEN_FOLLOWUPS') {
+      where.followUpAt = { not: null };
+      where.status = { in: [ShipmentRemarkStatus.OPEN, ShipmentRemarkStatus.REMINDER_SENT] };
+    } else if (normalizedFilter === 'REMARKS_ONLY') {
+      where.followUpAt = null;
+    } else if (normalizedFilter === 'COMPLETED') {
+      where.status = ShipmentRemarkStatus.COMPLETED;
+    }
+
+    if (search && search.trim()) {
+      const s = search.trim();
+      where.OR = [
+        { remark: { contains: s, mode: 'insensitive' } },
+        { shipment: { trackingAwb: { contains: s, mode: 'insensitive' } } },
+        { shipment: { order: { orderNumber: { contains: s, mode: 'insensitive' } } } },
+        { shipment: { order: { customer: { fullName: { contains: s, mode: 'insensitive' } } } } },
+        { shipment: { order: { customer: { phoneNumber: { contains: s } } } } },
+      ];
+    }
+
+    const orderBy =
+      normalizedFilter === 'DUE' || normalizedFilter === 'TODAY' || normalizedFilter === 'UPCOMING' || normalizedFilter === 'OPEN_FOLLOWUPS'
+        ? [{ followUpAt: 'asc' as const }, { createdAt: 'desc' as const }]
+        : [{ createdAt: 'desc' as const }];
+
+    const data = await this.prisma.shipmentRemark.findMany({
+      where,
+      take: Math.min(Number(limit) || 100, 200),
+      orderBy,
+      include: this.getRemarkInclude(),
+    });
+
+    return { data, total: data.length };
+  }
+
+  /**
+   * Returns all currently DUE / OVERDUE uncompleted courier follow-ups for live popup alerting
+   */
+  async getDueCourierRemarks() {
+    const now = new Date();
+    return this.prisma.shipmentRemark.findMany({
+      where: {
+        followUpAt: { lte: now },
+        status: { in: [ShipmentRemarkStatus.OPEN, ShipmentRemarkStatus.REMINDER_SENT] },
+      },
+      orderBy: { followUpAt: 'asc' },
+      take: 20,
+      include: this.getRemarkInclude(),
+    });
+  }
+
+  /**
+   * Summary KPI counters for Courier Tracking Dashboard & Remark/Follow-up page
+   */
+  async getCourierRemarkStats() {
+    const now = new Date();
+    const istOffsetMs = 5.5 * 60 * 60 * 1000;
+    const nowIst = new Date(now.getTime() + istOffsetMs);
+    const startOfTodayUtc = new Date(
+      Date.UTC(nowIst.getUTCFullYear(), nowIst.getUTCMonth(), nowIst.getUTCDate()) - istOffsetMs,
+    );
+    const endOfTodayUtc = new Date(startOfTodayUtc.getTime() + 24 * 60 * 60 * 1000 - 1);
+
+    const [
+      totalRemarks,
+      dueNowCount,
+      scheduledTodayCount,
+      upcomingCount,
+      openFollowUpsCount,
+      completedCount,
+    ] = await Promise.all([
+      this.prisma.shipmentRemark.count(),
+      this.prisma.shipmentRemark.count({
+        where: {
+          followUpAt: { lte: now },
+          status: { in: [ShipmentRemarkStatus.OPEN, ShipmentRemarkStatus.REMINDER_SENT] },
+        },
+      }),
+      this.prisma.shipmentRemark.count({
+        where: {
+          followUpAt: { gte: startOfTodayUtc, lte: endOfTodayUtc },
+          status: { in: [ShipmentRemarkStatus.OPEN, ShipmentRemarkStatus.REMINDER_SENT] },
+        },
+      }),
+      this.prisma.shipmentRemark.count({
+        where: {
+          followUpAt: { gt: now },
+          status: ShipmentRemarkStatus.OPEN,
+        },
+      }),
+      this.prisma.shipmentRemark.count({
+        where: {
+          followUpAt: { not: null },
+          status: { in: [ShipmentRemarkStatus.OPEN, ShipmentRemarkStatus.REMINDER_SENT] },
+        },
+      }),
+      this.prisma.shipmentRemark.count({
+        where: { status: ShipmentRemarkStatus.COMPLETED },
+      }),
+    ]);
+
+    return {
+      totalRemarks,
+      dueNowCount,
+      scheduledTodayCount,
+      upcomingCount,
+      openFollowUpsCount,
+      completedCount,
+    };
+  }
+
+  /**
+   * Marks a scheduled courier follow-up remark as completed
+   */
+  async completeCourierRemark(
+    remarkId: string,
+    dto: CompleteShipmentRemarkDto,
+    user: AuthenticatedUser,
+  ) {
+    const existing = await this.prisma.shipmentRemark.findUnique({
+      where: { id: remarkId },
+    });
+
+    if (!existing) {
+      throw new NotFoundException(`Courier remark ${remarkId} not found`);
+    }
+
+    const updatedRemarkText = dto?.resolutionNotes?.trim()
+      ? `${existing.remark} [Done by ${user.employeeCode}: ${dto.resolutionNotes.trim()}]`
+      : existing.remark;
+
+    return this.prisma.shipmentRemark.update({
+      where: { id: remarkId },
+      data: {
+        status: ShipmentRemarkStatus.COMPLETED,
+        completedAt: new Date(),
+        remark: updatedRemarkText,
+      },
+      include: this.getRemarkInclude(),
+    });
+  }
+
+  /**
+   * Snoozes or reschedules a courier follow-up reminder to a new exact date & time
+   */
+  async snoozeCourierRemark(
+    remarkId: string,
+    dto: SnoozeShipmentRemarkDto,
+    user: AuthenticatedUser,
+  ) {
+    const existing = await this.prisma.shipmentRemark.findUnique({
+      where: { id: remarkId },
+    });
+
+    if (!existing) {
+      throw new NotFoundException(`Courier remark ${remarkId} not found`);
+    }
+
+    let nextFollowUpAt: Date;
+    if (dto?.followUpAt) {
+      const parsed = new Date(dto.followUpAt);
+      if (Number.isNaN(parsed.getTime())) {
+        throw new BadRequestException('Invalid reschedule date/time');
+      }
+      nextFollowUpAt = parsed;
+    } else {
+      const minutes = Math.max(1, Math.min(Number(dto?.snoozeMinutes) || 15, 10080));
+      nextFollowUpAt = new Date(Date.now() + minutes * 60 * 1000);
+    }
+
+    this.logger.log(
+      `Courier follow-up ${remarkId} rescheduled to ${nextFollowUpAt.toISOString()} by ${user.employeeCode}`,
+    );
+
+    return this.prisma.shipmentRemark.update({
+      where: { id: remarkId },
+      data: {
+        followUpAt: nextFollowUpAt,
+        status: ShipmentRemarkStatus.OPEN,
+        reminderTriggeredAt: null,
+        completedAt: null,
+      },
+      include: this.getRemarkInclude(),
+    });
+  }
+
+  /**
+   * Background scheduler tick: dispatches live SSE notifications the moment any scheduled follow-up hits its exact time
+   */
+  async processDueCourierReminders(): Promise<number> {
+    const now = new Date();
+    const dueList = await this.prisma.shipmentRemark.findMany({
+      where: {
+        status: ShipmentRemarkStatus.OPEN,
+        followUpAt: { lte: now },
+        reminderTriggeredAt: null,
+      },
+      orderBy: { followUpAt: 'asc' },
+      take: 25,
+      include: this.getRemarkInclude(),
+    });
+
+    if (dueList.length === 0) return 0;
+
+    // Fetch active MANAGEMENT (Courier Tracking) and SUPER_ADMIN recipients once
+    const teamUsers = await this.prisma.user.findMany({
+      where: {
+        role: { in: [RoleType.MANAGEMENT, RoleType.SUPER_ADMIN] },
+        isActive: true,
+      },
+      select: { id: true },
+    });
+    const teamIds = teamUsers.map((u) => u.id);
+
+    let fired = 0;
+    for (const item of dueList) {
+      // Atomic claim prevents duplicate alerts across multi-node instances
+      const claimed = await this.prisma.shipmentRemark.updateMany({
+        where: {
+          id: item.id,
+          reminderTriggeredAt: null,
+          status: ShipmentRemarkStatus.OPEN,
+        },
+        data: {
+          status: ShipmentRemarkStatus.REMINDER_SENT,
+          reminderTriggeredAt: now,
+        },
+      });
+
+      if (claimed.count === 0) continue;
+
+      const customerName = item.shipment?.order?.customer?.fullName || 'Customer';
+      const phone = item.shipment?.order?.customer?.phoneNumber || '';
+      const orderNumber = item.shipment?.order?.orderNumber || '';
+      const awb = item.shipment?.trackingAwb || '';
+
+      const recipients = [...new Set([item.createdById, ...teamIds].filter(Boolean))];
+      try {
+        await this.notificationsService.dispatchToUsers(recipients, {
+          title: `⏰ Follow-Up Call Due: ${customerName} (${orderNumber || awb})`,
+          message: `${phone ? `Ph: ${phone} • ` : ''}AWB: ${awb} • Remark: ${item.remark}`,
+          type: NotificationType.URGENT,
+          link: '/management/follow-ups',
+        });
+        fired += 1;
+      } catch (err) {
+        this.logger.warn(`Failed dispatching live courier follow-up notification for ${item.id}: ${err}`);
+      }
+    }
+
+    return fired;
   }
 }

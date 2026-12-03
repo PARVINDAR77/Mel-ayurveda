@@ -7,6 +7,7 @@ import { DispatchController } from './dispatch.controller';
 import { DispatchService } from './dispatch.service';
 import { ReturnsController } from './returns.controller';
 import { ReturnsService } from './returns.service';
+import { CourierReminderScheduler } from './courier-reminder.scheduler';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { DelhiveryModule } from '../delhivery/delhivery.module';
@@ -24,6 +25,7 @@ import { DelhiveryModule } from '../delhivery/delhivery.module';
     InventoryService,
     DispatchService,
     ReturnsService,
+    CourierReminderScheduler,
   ],
   exports: [
     InvoicesService,

@@ -3,7 +3,13 @@ import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagg
 import { DispatchService } from './dispatch.service';
 import { CreateShipmentDto } from './dto/create-shipment.dto';
 import { UpdateShipmentStatusDto } from './dto/update-shipment-status.dto';
-import { LogOFDCallDto, EscalateToRtoDto } from './dto/ofd-calling.dto';
+import {
+  LogOFDCallDto,
+  EscalateToRtoDto,
+  CreateShipmentRemarkDto,
+  CompleteShipmentRemarkDto,
+  SnoozeShipmentRemarkDto,
+} from './dto/ofd-calling.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -139,5 +145,81 @@ export class DispatchController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.dispatchService.escalateToRto(id, dto, user);
+  }
+
+  // ==========================================
+  // COURIER TRACKING: REMARKS & SCHEDULED FOLLOW-UPS
+  // ==========================================
+
+  @Get('remarks')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'List courier tracking remarks and scheduled client follow-ups' })
+  @ApiResponse({ status: 200, description: 'Courier remarks list returned' })
+  async getCourierRemarks(
+    @Query('filter') filter?: string,
+    @Query('search') search?: string,
+    @Query('limit') limit?: number,
+  ) {
+    return this.dispatchService.getCourierRemarks(filter, search, Number(limit) || 100);
+  }
+
+  @Get('remarks/due')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'List currently due/overdue scheduled courier follow-up reminders for live popup' })
+  @ApiResponse({ status: 200, description: 'Due follow-up reminders returned' })
+  async getDueCourierRemarks() {
+    return this.dispatchService.getDueCourierRemarks();
+  }
+
+  @Get('remarks/stats')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'Summary counters for courier remarks and scheduled follow-ups' })
+  @ApiResponse({ status: 200, description: 'Courier remark statistics returned' })
+  async getCourierRemarkStats() {
+    return this.dispatchService.getCourierRemarkStats();
+  }
+
+  @Get('ofd/:id/remarks')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.SALESPERSON)
+  @ApiOperation({ summary: 'Get chronological remark & follow-up history for a shipment' })
+  @ApiResponse({ status: 200, description: 'Shipment remark history returned' })
+  async getShipmentRemarks(@Param('id') id: string) {
+    return this.dispatchService.getShipmentRemarks(id);
+  }
+
+  @Post('ofd/:id/remarks')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.SALESPERSON)
+  @ApiOperation({ summary: 'Add a written client call remark and optional scheduled follow-up popup reminder' })
+  @ApiResponse({ status: 201, description: 'Remark created and follow-up scheduled' })
+  async createShipmentRemark(
+    @Param('id') id: string,
+    @Body() dto: CreateShipmentRemarkDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.dispatchService.createShipmentRemark(id, dto, user);
+  }
+
+  @Patch('remarks/:remarkId/complete')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'Mark a scheduled courier follow-up reminder as completed' })
+  @ApiResponse({ status: 200, description: 'Remark marked completed' })
+  async completeCourierRemark(
+    @Param('remarkId') remarkId: string,
+    @Body() dto: CompleteShipmentRemarkDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.dispatchService.completeCourierRemark(remarkId, dto, user);
+  }
+
+  @Patch('remarks/:remarkId/snooze')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'Snooze or reschedule a courier follow-up reminder to a new date/time' })
+  @ApiResponse({ status: 200, description: 'Remark follow-up rescheduled' })
+  async snoozeCourierRemark(
+    @Param('remarkId') remarkId: string,
+    @Body() dto: SnoozeShipmentRemarkDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.dispatchService.snoozeCourierRemark(remarkId, dto, user);
   }
 }

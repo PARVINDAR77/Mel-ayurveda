@@ -9,6 +9,7 @@ import { Modal } from '../../../components/ui/modal';
 import { Drawer } from '../../../components/ui/drawer';
 import { ExportButton } from '../../../components/ui/export-button';
 import { ExcelColumnDef } from '../../../lib/export-excel';
+import { CourierRemarkModal } from '../../../components/operations/courier-remark-modal';
 import {
   RotateCcw,
   PhoneCall,
@@ -38,6 +39,7 @@ import {
   X,
   CreditCard,
   UserCheck,
+  MessageSquarePlus,
 } from 'lucide-react';
 
 export default function ReturnOrdersPage() {
@@ -71,6 +73,7 @@ export default function ReturnOrdersPage() {
 
   // Inspect Drawer state
   const [inspectingReturn, setInspectingReturn] = useState<any | null>(null);
+  const [remarkShipment, setRemarkShipment] = useState<any | null>(null);
 
   // Manual Initiate Modal state
   const [isInitiateModalOpen, setIsInitiateModalOpen] = useState(false);
@@ -872,6 +875,23 @@ export default function ReturnOrdersPage() {
                     </div>
 
                     <div className="shrink-0 flex flex-wrap items-center gap-2">
+                      {(item.shipment?.id || item.shipmentId) && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() =>
+                            setRemarkShipment({
+                              ...(item.shipment || { id: item.shipmentId, trackingAwb: item.order?.shipment?.trackingAwb || 'RTO' }),
+                              id: item.shipment?.id || item.shipmentId,
+                              order: item.order,
+                            })
+                          }
+                          icon={<MessageSquarePlus className="h-3.5 w-3.5 text-amber-700" />}
+                          className="border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 font-semibold"
+                        >
+                          Remark / Follow-up
+                        </Button>
+                      )}
                       {item.order?.status === 'DELIVERED' && (
                         <Button
                           variant="outline"
@@ -1625,6 +1645,17 @@ export default function ReturnOrdersPage() {
           </div>
         </form>
       </Modal>
+
+      {/* RTO Remark & Live Follow-Up Modal */}
+      <CourierRemarkModal
+        isOpen={Boolean(remarkShipment)}
+        onClose={() => setRemarkShipment(null)}
+        shipment={remarkShipment}
+        onSuccess={() => {
+          setSuccessMsg('RTO client remark saved & live follow-up reminder scheduled!');
+          refreshAll();
+        }}
+      />
     </div>
   );
 }

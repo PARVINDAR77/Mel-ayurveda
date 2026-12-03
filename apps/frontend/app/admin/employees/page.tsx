@@ -680,9 +680,10 @@ export default function EmployeesAdminPage() {
                 setFormData({
                   ...formData,
                   role: nextRole,
-                  extraPermissions: formData.extraPermissions.filter(
-                    (k) => !nextDefaults.includes(k),
-                  ),
+                  extraPermissions:
+                    nextRole === 'MANAGEMENT'
+                      ? []
+                      : formData.extraPermissions.filter((k) => !nextDefaults.includes(k)),
                 });
               }}
               className="block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
@@ -690,14 +691,40 @@ export default function EmployeesAdminPage() {
               <option value="SALESPERSON">Panel 02: Salesperson (Ayurvedic Tele-Sales • 0% Source Leak)</option>
               <option value="APPROVAL_OFFICER">Panel 03: Confirmation Team (Order Verification & Clearance)</option>
               <option value="BILLING_EXECUTIVE">Panel 04: Billing & Stock Executive (GST Tax Invoices & Stock • MEL-BIL-)</option>
-              <option value="MANAGEMENT">Panel 05: Courier Tracking (Dispatch Logistics, OFD & Returns)</option>
+              <option value="MANAGEMENT">Panel 05: Courier Tracking (Dashboard, Out for Delivery, NDR &amp; Re-attempts, RTO Orders, Remark &amp; Follow-up)</option>
               <option value="FOLLOWUP_EXECUTIVE">Panel 06: Resell Team (Patient Wellness, Care & Refills • MEL-FLW-)</option>
               <option value="SUPER_ADMIN">Panel 01: Admin Control (Executive Organization Control)</option>
             </select>
           </div>
 
           {/* Custom Additive Rights Picker */}
-          {formData.role !== 'SUPER_ADMIN' ? (
+          {formData.role === 'MANAGEMENT' ? (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 space-y-2.5">
+              <div className="text-xs font-black text-emerald-950 flex items-center gap-1.5">
+                <ShieldCheck className="h-4 w-4 text-emerald-700" />
+                Courier Tracking Panel Scope (Fixed 5 Sections Only)
+              </div>
+              <p className="text-[11px] text-emerald-800">
+                Accounts created in Panel 05: Courier Tracking strictly see only these 5 operational sections:
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  'Dashboard',
+                  'Out for Delivery',
+                  'NDR & Re-attempts',
+                  'RTO Orders',
+                  'Remark & Follow-up',
+                ].map((label) => (
+                  <span
+                    key={label}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white text-emerald-900 border border-emerald-300 text-[11px] font-bold shadow-2xs"
+                  >
+                    ✓ {label}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : formData.role !== 'SUPER_ADMIN' ? (
             <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -897,6 +924,32 @@ export default function EmployeesAdminPage() {
             </div>
 
             {/* Extra Rights Grid */}
+            {rightsEmployee.role === 'MANAGEMENT' ? (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-2 text-xs">
+                <div className="font-black text-emerald-950">
+                  Courier Tracking Panel is Locked to 5 Sections Only
+                </div>
+                <p className="text-emerald-800">
+                  This panel only shows Dashboard, Out for Delivery, NDR &amp; Re-attempts, RTO Orders, and Remark &amp; Follow-up. No other ERP modules are exposed.
+                </p>
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {[
+                    'Dashboard',
+                    'Out for Delivery',
+                    'NDR & Re-attempts',
+                    'RTO Orders',
+                    'Remark & Follow-up',
+                  ].map((label) => (
+                    <span
+                      key={label}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white text-emerald-900 border border-emerald-300 text-[11px] font-bold"
+                    >
+                      ✓ {label}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : (
             <div className="max-h-72 overflow-y-auto pr-1 space-y-3 border-t border-slate-100 pt-3">
               {PERMISSION_CATEGORIES.map((category) => {
                 const defaultKeys = ROLE_DEFAULT_PERMISSIONS[rightsEmployee.role as RoleType] || [];
@@ -953,6 +1006,7 @@ export default function EmployeesAdminPage() {
                 );
               })}
             </div>
+            )}
 
             <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
               <Button
