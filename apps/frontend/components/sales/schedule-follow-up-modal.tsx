@@ -42,10 +42,23 @@ export function ScheduleFollowUpModal({
 
   if (!lead) return null;
 
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const toLocalDateStr = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  const toLocalTimeStr = (d: Date) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+
+  const handleQuickMinutes = (mins: number, defaultNote: string) => {
+    const d = new Date(Date.now() + mins * 60 * 1000);
+    setScheduledDate(toLocalDateStr(d));
+    setScheduledTime(toLocalTimeStr(d));
+    if (!reminderNotes) {
+      setReminderNotes(defaultNote);
+    }
+  };
+
   const handleQuickPreset = (daysFromNow: number, timeStr: string, defaultNote: string) => {
     const d = new Date();
     d.setDate(d.getDate() + daysFromNow);
-    setScheduledDate(d.toISOString().slice(0, 10));
+    setScheduledDate(toLocalDateStr(d));
     setScheduledTime(timeStr);
     if (!reminderNotes) {
       setReminderNotes(defaultNote);
@@ -135,36 +148,50 @@ export function ScheduleFollowUpModal({
         {/* Quick Presets */}
         <div>
           <label className="font-bold text-slate-700 block mb-1.5">
-            Quick Callback Presets
+            Quick Callback Presets (Live Popup Alert)
           </label>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleQuickMinutes(15, 'Call back in 15 minutes')}
+              className="p-2 rounded-lg border border-amber-200 bg-amber-50/70 hover:bg-amber-100 text-amber-900 font-bold transition text-center cursor-pointer"
+            >
+              +15 min
+            </button>
+            <button
+              type="button"
+              onClick={() => handleQuickMinutes(30, 'Call back in 30 minutes')}
+              className="p-2 rounded-lg border border-amber-200 bg-amber-50/70 hover:bg-amber-100 text-amber-900 font-bold transition text-center cursor-pointer"
+            >
+              +30 min
+            </button>
+            <button
+              type="button"
+              onClick={() => handleQuickMinutes(60, 'Call back in 1 hour')}
+              className="p-2 rounded-lg border border-amber-200 bg-amber-50/70 hover:bg-amber-100 text-amber-900 font-bold transition text-center cursor-pointer"
+            >
+              +1 hour
+            </button>
             <button
               type="button"
               onClick={() => handleQuickPreset(1, '11:00', 'Follow up tomorrow morning')}
-              className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium transition text-center"
+              className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium transition text-center cursor-pointer"
             >
               Tomorrow 11 AM
             </button>
             <button
               type="button"
               onClick={() => handleQuickPreset(1, '16:00', 'Follow up tomorrow evening')}
-              className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium transition text-center"
+              className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium transition text-center cursor-pointer"
             >
               Tomorrow 4 PM
             </button>
             <button
               type="button"
               onClick={() => handleQuickPreset(2, '14:00', 'Follow up in 2 days')}
-              className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium transition text-center"
+              className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium transition text-center cursor-pointer"
             >
-              In 2 Days (2 PM)
-            </button>
-            <button
-              type="button"
-              onClick={() => handleQuickPreset(5, '11:00', 'Follow up after salary date')}
-              className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium transition text-center"
-            >
-              In 5 Days (Salary)
+              In 2 Days
             </button>
           </div>
         </div>

@@ -8,13 +8,13 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateCallLogDto } from './dto/create-call-log.dto';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
-import { CallOutcome, LeadStatus, RoleType, FollowUpStatus, PendingDecision } from '@prisma/client';
+import { CallOutcome, LeadStatus, RoleType, FollowUpStatus } from '@prisma/client';
 
 @Injectable()
 export class CallingService {
   private readonly logger = new Logger(CallingService.name);
 
-  // Outcome to Next Lead State mapping as specified in CALLING_WORKFLOW.md
+  // Outcome to Next Lead State mapping — strictly stays inside Sales pipeline (never auto-routes to Approval / Pending Review)
   private readonly outcomeStatusMap: Record<CallOutcome, LeadStatus> = {
     [CallOutcome.INTERESTED]: LeadStatus.INTERESTED,
     [CallOutcome.NOT_INTERESTED]: LeadStatus.NOT_INTERESTED,
@@ -22,23 +22,22 @@ export class CallingService {
     [CallOutcome.BUSY_CALL_LATER]: LeadStatus.FOLLOW_UP_REQUIRED,
     [CallOutcome.INVALID_NUMBER]: LeadStatus.INVALID_NUMBER,
     [CallOutcome.FOLLOW_UP_REQUIRED]: LeadStatus.FOLLOW_UP_REQUIRED,
-    [CallOutcome.PENDING_REVIEW]: LeadStatus.PENDING_REVIEW,
-    [CallOutcome.REJECTED]: LeadStatus.REJECTED,
+    [CallOutcome.PENDING_REVIEW]: LeadStatus.FOLLOW_UP_REQUIRED,
+    [CallOutcome.REJECTED]: LeadStatus.NOT_INTERESTED,
   };
 
   constructor(private readonly prisma: PrismaService) {}
 
   /**
    * Records an immutable call attempt.
-   * STRICT SECURITY RULES:
+   * STRICT SECURITY & ROUTING RULES:
    * 1. Anti-IDOR: Tele-salespersons can ONLY log calls for leads assigned to them.
    * 2. Immutability: Call logs are strictly APPEND-ONLY (no edit or delete allowed).
-   * 3. Automatic lead status transition & lastContactedAt timestamp update.
+   * 3. Automatic lead status transition & lastContactedAt timestamp update strictly by call outcome.
    * 4. Automatic completion of previous pending follow-ups for this lead.
-   * 5. Optional follow-up scheduling in the same atomic transaction.
-   * 6. Automatic routing:
-   *    - If submitForApproval: routes to Panel 04 Approval Officer queue (APPROVAL_REQUESTED).
-   *    - If pending / follow-up / not picked: routes to Panel 03 Pending Review queue (PENDING_REVIEW).
+   * 5. Optional exact-date/time follow-up scheduling in the same atomic transaction (triggers live reminder popup).
+   * 6. STRICT ISOLATION: Call logs NEVER auto-submit leads into Panel 03 Confirmation Team / Approval Queue
+   *    or Pending Review. Orders only enter Confirmation Team when booked via Create Order.
    */
   async createCallLog(dto: CreateCallLogDto, user: AuthenticatedUser) {
     const lead = await this.prisma.lead.findUnique({
@@ -59,26 +58,21 @@ export class CallingService {
       );
     }
 
-    let nextStatus = dto.submitForApproval
-      ? LeadStatus.APPROVAL_REQUESTED
-      : this.outcomeStatusMap[dto.callOutcome];
-
-    // Validate scheduled follow-up time if provided
+    // Validate scheduled follow-up time if provided (never invent a silent duplicate 24h follow-up)
     let scheduledDate: Date | null = null;
     if (dto.scheduledFollowUpTime) {
       scheduledDate = new Date(dto.scheduledFollowUpTime);
       if (isNaN(scheduledDate.getTime())) {
         throw new BadRequestException('Invalid scheduled follow-up date format');
       }
-    } else if (
-      dto.callOutcome === CallOutcome.BUSY_CALL_LATER ||
-      dto.callOutcome === CallOutcome.FOLLOW_UP_REQUIRED
-    ) {
-      // Set a default reminder 24 hours out if not provided
-      const defaultDate = new Date();
-      defaultDate.setDate(defaultDate.getDate() + 1);
-      scheduledDate = defaultDate;
     }
+
+    // Route lead strictly by Consultation Outcome (never force APPROVAL_REQUESTED from a call log)
+    const mappedStatus = this.outcomeStatusMap[dto.callOutcome] || LeadStatus.CONTACTED;
+    const nextStatus =
+      dto.callOutcome === CallOutcome.NO_ANSWER && scheduledDate
+        ? LeadStatus.FOLLOW_UP_REQUIRED
+        : mappedStatus;
 
     return this.prisma.$transaction(async (tx) => {
       // 1. Create immutable call log entry
@@ -119,9 +113,7 @@ export class CallingService {
             fromStatus: lead.status,
             toStatus: nextStatus,
             changedById: user.id,
-            reason: dto.submitForApproval
-              ? 'Deal confirmed on call - submitted directly to final approval queue'
-              : `Call outcome: ${dto.callOutcome}${dto.notes ? ` - ${dto.notes.slice(0, 100)}` : ''}`,
+            reason: `Call outcome: ${dto.callOutcome}${dto.notes ? ` - ${dto.notes.slice(0, 100)}` : ''}`,
           },
         });
       }
@@ -138,7 +130,7 @@ export class CallingService {
         },
       });
 
-      // 5. Schedule new follow-up if date is set
+      // 5. Schedule single exact-time follow-up if date/time was selected
       let newFollowUp = null;
       if (scheduledDate) {
         newFollowUp = await tx.followUp.create({
@@ -146,65 +138,17 @@ export class CallingService {
             leadId: lead.id,
             assignedToId: lead.assignedToId || user.id,
             scheduledTime: scheduledDate,
-            reminderNotes: dto.followUpNotes || dto.notes || `Callback scheduled after ${dto.callOutcome}`,
+            reminderNotes:
+              dto.followUpNotes?.trim() ||
+              dto.notes?.trim() ||
+              `Callback scheduled (${dto.callOutcome.replace(/_/g, ' ')})`,
             status: FollowUpStatus.SCHEDULED,
           },
         });
       }
 
-      // 6. WORKFLOW ROUTING LOGIC:
-      if (dto.submitForApproval) {
-        // Create ApprovalRequest if not exists
-        const existingReq = await tx.approvalRequest.findFirst({
-          where: { leadId: lead.id, decision: null },
-        });
-        if (!existingReq) {
-          await tx.approvalRequest.create({
-            data: {
-              leadId: lead.id,
-            },
-          });
-        }
-
-        // Close any pending review
-        const activePending = await tx.pendingReview.findFirst({
-          where: { leadId: lead.id, decision: null },
-        });
-        if (activePending) {
-          await tx.pendingReview.update({
-            where: { id: activePending.id },
-            data: {
-              decision: PendingDecision.APPROVE,
-              reviewerNotes: dto.notes || 'Approved directly from sales consultation call',
-              decidedAt: new Date(),
-              claimedById: user.id,
-            },
-          });
-        }
-      } else if (
-        dto.callOutcome === CallOutcome.PENDING_REVIEW ||
-        dto.callOutcome === CallOutcome.FOLLOW_UP_REQUIRED ||
-        dto.callOutcome === CallOutcome.BUSY_CALL_LATER ||
-        dto.callOutcome === CallOutcome.NO_ANSWER
-      ) {
-        // Automatically create PendingReview record so it appears in Panel 03 Pending Review queue
-        const existingPending = await tx.pendingReview.findFirst({
-          where: { leadId: lead.id, decision: null },
-        });
-        if (!existingPending) {
-          await tx.pendingReview.create({
-            data: {
-              leadId: lead.id,
-              submittedById: user.id,
-              reason: `Call outcome: ${dto.callOutcome}`,
-              salesNotes: dto.notes || 'Pending follow-up / triage review',
-            },
-          });
-        }
-      }
-
       this.logger.log(
-        `Call logged for lead ${lead.leadCode} by ${user.employeeCode}. Outcome: ${dto.callOutcome}. Next Status: ${nextStatus}`,
+        `Call logged for lead ${lead.leadCode} by ${user.employeeCode}. Outcome: ${dto.callOutcome}. Next Status: ${nextStatus}${scheduledDate ? ` | Follow-up: ${scheduledDate.toISOString()}` : ''}`,
       );
 
       return {

@@ -287,8 +287,9 @@ model FollowUp {
   assignedToId    String         @db.Uuid
   scheduledTime   DateTime       @db.Timestamptz
   status          FollowUpStatus @default(SCHEDULED)
-  reminderNotes   String?        @db.VarChar(500)
-  completedAt     DateTime?      @db.Timestamptz
+  reminderNotes       String?        @db.VarChar(500)
+  reminderTriggeredAt DateTime?      @db.Timestamptz
+  completedAt         DateTime?      @db.Timestamptz
   createdAt       DateTime       @default(now()) @db.Timestamptz
   updatedAt       DateTime       @updatedAt @db.Timestamptz
 
@@ -855,8 +856,9 @@ model CustomerFollowUp {
   scheduledTime     DateTime               @default(now()) @db.Timestamptz
   status            CustomerFollowUpStatus @default(PENDING)
   campaignObjective String                 @db.VarChar(255)
-  adminDirectives   String?                @db.Text
-  completedAt       DateTime?              @db.Timestamptz
+  adminDirectives     String?                @db.Text
+  reminderTriggeredAt DateTime?              @db.Timestamptz
+  completedAt         DateTime?              @db.Timestamptz
   createdAt         DateTime               @default(now()) @db.Timestamptz
   updatedAt         DateTime               @updatedAt @db.Timestamptz
 

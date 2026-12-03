@@ -264,6 +264,38 @@ export class NotificationsService {
       }
     }
 
+    if (user && user.role === RoleType.SALESPERSON && this.prisma.followUp?.count) {
+      const dueSalesFollowUps = await this.prisma.followUp.count({
+        where: {
+          assignedToId: userId,
+          status: { in: ['SCHEDULED', 'OVERDUE'] as any },
+          scheduledTime: { lte: new Date() },
+        },
+      });
+      if (dueSalesFollowUps > 0) {
+        byPath['/sales/follow-ups'] = Math.max(
+          byPath['/sales/follow-ups'] || 0,
+          dueSalesFollowUps,
+        );
+      }
+    }
+
+    if (user && user.role === RoleType.FOLLOWUP_EXECUTIVE && this.prisma.customerFollowUp?.count) {
+      const dueCareFollowUps = await this.prisma.customerFollowUp.count({
+        where: {
+          assignedToId: userId,
+          status: { in: ['PENDING', 'RESCHEDULED'] as any },
+          scheduledTime: { lte: new Date() },
+        },
+      });
+      if (dueCareFollowUps > 0) {
+        byPath['/sales/customer-care'] = Math.max(
+          byPath['/sales/customer-care'] || 0,
+          dueCareFollowUps,
+        );
+      }
+    }
+
     const totalUnread = Object.values(byPath).reduce((a, b) => a + b, 0);
 
     return {

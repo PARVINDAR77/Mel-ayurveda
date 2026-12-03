@@ -7,6 +7,7 @@ import { apiClient, getErrorMessage } from '../../../lib/api-client';
 import { DataTable, Column } from '../../../components/ui/data-table';
 import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
+import { Modal } from '../../../components/ui/modal';
 import { ExportButton } from '../../../components/ui/export-button';
 import { ExcelColumnDef } from '../../../lib/export-excel';
 import {
@@ -50,6 +51,49 @@ function FollowUpsAgendaContent() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  // Reschedule modal state
+  const [rescheduleItem, setRescheduleItem] = useState<any | null>(null);
+  const [rescheduleDate, setRescheduleDate] = useState('');
+  const [rescheduleTime, setRescheduleTime] = useState('');
+  const [isRescheduling, setIsRescheduling] = useState(false);
+
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const toLocalDateStr = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  const toLocalTimeStr = (d: Date) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+
+  const openReschedule = (item: any) => {
+    const dt = item.scheduledTime
+      ? new Date(Math.max(Date.now() + 15 * 60 * 1000, new Date(item.scheduledTime).getTime()))
+      : new Date(Date.now() + 30 * 60 * 1000);
+    setRescheduleDate(toLocalDateStr(dt));
+    setRescheduleTime(toLocalTimeStr(dt));
+    setRescheduleItem(item);
+  };
+
+  const handleSaveReschedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rescheduleItem || !rescheduleDate || !rescheduleTime) return;
+    const parsed = new Date(`${rescheduleDate}T${rescheduleTime}:00`);
+    if (Number.isNaN(parsed.getTime())) {
+      setError('Invalid reschedule date/time.');
+      return;
+    }
+    try {
+      setIsRescheduling(true);
+      await apiClient.patch(`/follow-ups/${rescheduleItem.id}/snooze`, {
+        scheduledTime: parsed.toISOString(),
+      });
+      setRescheduleItem(null);
+      setSuccessMsg('Follow-up rescheduled! Live reminder popup will trigger at the new exact time.');
+      fetchFollowUps();
+      setTimeout(() => setSuccessMsg(null), 4000);
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsRescheduling(false);
+    }
+  };
 
   // Sync tab if query param changes
   useEffect(() => {
@@ -244,16 +288,28 @@ function FollowUpsAgendaContent() {
           </Link>
 
           {item.status !== 'COMPLETED' && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => handleComplete(item.id)}
-              icon={<CheckCircle2 className="h-3 w-3 text-emerald-600" />}
-              className="text-xs px-2.5 py-1 text-slate-700 hover:text-emerald-700 cursor-pointer"
-              title="Mark follow-up completed / recovered"
-            >
-              Done
-            </Button>
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => openReschedule(item)}
+                icon={<Clock className="h-3 w-3 text-amber-600" />}
+                className="text-xs px-2.5 py-1 text-slate-700 hover:text-amber-700 cursor-pointer"
+                title="Reschedule callback date & time"
+              >
+                Reschedule
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => handleComplete(item.id)}
+                icon={<CheckCircle2 className="h-3 w-3 text-emerald-600" />}
+                className="text-xs px-2.5 py-1 text-slate-700 hover:text-emerald-700 cursor-pointer"
+                title="Mark follow-up completed / recovered"
+              >
+                Done
+              </Button>
+            </>
           )}
         </div>
       ),
@@ -518,6 +574,76 @@ function FollowUpsAgendaContent() {
             : 'No follow-ups found in this agenda view.'
         }
       />
+
+      {/* Reschedule Follow-Up Modal */}
+      <Modal
+        isOpen={Boolean(rescheduleItem)}
+        onClose={() => setRescheduleItem(null)}
+        title="Reschedule Live Follow-Up Popup"
+        description={`Set a new callback date & time for ${rescheduleItem?.lead?.customerName || 'Client'}`}
+        maxWidth="md"
+      >
+        <form onSubmit={handleSaveReschedule} className="space-y-4 py-1">
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              { label: '+15 min', mins: 15 },
+              { label: '+30 min', mins: 30 },
+              { label: '+1 hour', mins: 60 },
+              { label: '+2 hours', mins: 120 },
+            ].map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => {
+                  const dt = new Date(Date.now() + p.mins * 60 * 1000);
+                  setRescheduleDate(toLocalDateStr(dt));
+                  setRescheduleTime(toLocalTimeStr(dt));
+                }}
+                className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-300 text-xs font-bold text-amber-900 hover:bg-amber-100 cursor-pointer"
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Date</label>
+              <input
+                type="date"
+                value={rescheduleDate}
+                min={toLocalDateStr(new Date())}
+                onChange={(e) => setRescheduleDate(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-semibold"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Exact Time</label>
+              <input
+                type="time"
+                value={rescheduleTime}
+                onChange={(e) => setRescheduleTime(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-semibold"
+                required
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+            <Button type="button" variant="outline" onClick={() => setRescheduleItem(null)}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              isLoading={isRescheduling}
+              className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold"
+            >
+              Update Live Reminder
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

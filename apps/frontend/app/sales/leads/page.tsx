@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, Suspense } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { apiClient, getErrorMessage } from '../../../lib/api-client';
 import { DataTable, Column } from '../../../components/ui/data-table';
 import { Badge } from '../../../components/ui/badge';
@@ -25,11 +26,33 @@ import {
   CalendarClock,
 } from 'lucide-react';
 
-export default function MyAssignedLeadsPage() {
+function MyAssignedLeadsContent() {
+  const searchParams = useSearchParams();
+  const initialStatusParam = (searchParams.get('status') || 'ALL').toUpperCase();
+
+  const normalizeStatusTab = (raw: string) => {
+    if (raw === 'NEW_LEAD' || raw === 'NEW' || raw === 'ASSIGNED') return 'FRESH';
+    if (raw === 'FOLLOW_UP' || raw === 'FOLLOW_UP_REQUIRED') return 'FOLLOW_UP_REQUIRED';
+    if (raw === 'INTERESTED') return 'INTERESTED';
+    if (raw === 'CONTACTED') return 'CONTACTED';
+    if (raw === 'NOT_INTERESTED' || raw === 'REJECTED') return 'NOT_INTERESTED';
+    if (raw === 'INVALID_NUMBER') return 'INVALID_NUMBER';
+    if (['APPROVAL_REQUESTED', 'APPROVED', 'CONVERTED', 'PENDING_REVIEW'].includes(raw)) return 'CONVERTED_APPROVAL';
+    return 'ALL';
+  };
+
   const [leads, setLeads] = useState<any[]>([]);
+  const [statusTab, setStatusTab] = useState<string>(() => normalizeStatusTab(initialStatusParam));
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    const param = searchParams.get('status');
+    if (param) {
+      setStatusTab(normalizeStatusTab(param.toUpperCase()));
+    }
+  }, [searchParams]);
 
   // Modals state
   const [isCreateLeadOpen, setIsCreateLeadOpen] = useState(false);
@@ -42,7 +65,7 @@ export default function MyAssignedLeadsPage() {
     try {
       setIsLoading(true);
       setError(null);
-      const res = await apiClient.get('/leads?limit=100');
+      const res = await apiClient.get('/leads?limit=200');
       setLeads(res.data?.data || []);
     } catch (err: any) {
       setError(getErrorMessage(err));
@@ -50,6 +73,37 @@ export default function MyAssignedLeadsPage() {
       setIsLoading(false);
     }
   };
+
+  const statusCounts = useMemo(() => {
+    return {
+      ALL: leads.length,
+      FRESH: leads.filter((l) => ['NEW', 'ASSIGNED'].includes(l.status)).length,
+      FOLLOW_UP_REQUIRED: leads.filter((l) => l.status === 'FOLLOW_UP_REQUIRED').length,
+      INTERESTED: leads.filter((l) => l.status === 'INTERESTED').length,
+      CONTACTED: leads.filter((l) => l.status === 'CONTACTED').length,
+      NOT_INTERESTED: leads.filter((l) => ['NOT_INTERESTED', 'REJECTED'].includes(l.status)).length,
+      INVALID_NUMBER: leads.filter((l) => l.status === 'INVALID_NUMBER').length,
+      CONVERTED_APPROVAL: leads.filter((l) =>
+        ['APPROVAL_REQUESTED', 'APPROVED', 'CONVERTED', 'PENDING_REVIEW'].includes(l.status),
+      ).length,
+    };
+  }, [leads]);
+
+  const filteredLeads = useMemo(() => {
+    if (statusTab === 'ALL') return leads;
+    if (statusTab === 'FRESH') return leads.filter((l) => ['NEW', 'ASSIGNED'].includes(l.status));
+    if (statusTab === 'FOLLOW_UP_REQUIRED') return leads.filter((l) => l.status === 'FOLLOW_UP_REQUIRED');
+    if (statusTab === 'INTERESTED') return leads.filter((l) => l.status === 'INTERESTED');
+    if (statusTab === 'CONTACTED') return leads.filter((l) => l.status === 'CONTACTED');
+    if (statusTab === 'NOT_INTERESTED') return leads.filter((l) => ['NOT_INTERESTED', 'REJECTED'].includes(l.status));
+    if (statusTab === 'INVALID_NUMBER') return leads.filter((l) => l.status === 'INVALID_NUMBER');
+    if (statusTab === 'CONVERTED_APPROVAL') {
+      return leads.filter((l) =>
+        ['APPROVAL_REQUESTED', 'APPROVED', 'CONVERTED', 'PENDING_REVIEW'].includes(l.status),
+      );
+    }
+    return leads;
+  }, [leads, statusTab]);
 
   useEffect(() => {
     fetchLeads();
@@ -290,14 +344,44 @@ export default function MyAssignedLeadsPage() {
         </div>
       )}
 
+      {/* Outcome / Status Section Filter Tabs */}
+      <div className="bg-white rounded-xl border border-slate-200 p-2.5 shadow-2xs flex flex-wrap items-center gap-1.5">
+        {[
+          { id: 'ALL', label: 'All Leads', count: statusCounts.ALL },
+          { id: 'FRESH', label: 'Fresh / Assigned', count: statusCounts.FRESH },
+          { id: 'FOLLOW_UP_REQUIRED', label: 'Follow-Up Required', count: statusCounts.FOLLOW_UP_REQUIRED },
+          { id: 'INTERESTED', label: 'Interested', count: statusCounts.INTERESTED },
+          { id: 'CONTACTED', label: 'No Answer / Contacted', count: statusCounts.CONTACTED },
+          { id: 'NOT_INTERESTED', label: 'Not Interested', count: statusCounts.NOT_INTERESTED },
+          { id: 'INVALID_NUMBER', label: 'Invalid Number', count: statusCounts.INVALID_NUMBER },
+          { id: 'CONVERTED_APPROVAL', label: 'In Confirmation / Converted', count: statusCounts.CONVERTED_APPROVAL },
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setStatusTab(tab.id)}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+              statusTab === tab.id
+                ? 'bg-emerald-800 text-white shadow-2xs'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            <span>{tab.label}</span>
+            <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-black/15">
+              {tab.count}
+            </span>
+          </button>
+        ))}
+      </div>
+
       {/* Leads Table */}
       <DataTable
         columns={columns}
-        data={leads}
+        data={filteredLeads}
         searchKey="customerName"
         searchPlaceholder="Search assigned customer leads by name or phone..."
         isLoading={isLoading}
-        emptyMessage="No assigned leads in your portfolio."
+        emptyMessage="No assigned leads found in this status section."
         exportConfig={{
           fileName: 'Melayurveda_Sales_Leads',
           sheetName: 'Assigned Leads',
@@ -334,5 +418,13 @@ export default function MyAssignedLeadsPage() {
         onScheduled={handleFollowUpScheduled}
       />
     </div>
+  );
+}
+
+export default function MyAssignedLeadsPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Loading assigned leads...</div>}>
+      <MyAssignedLeadsContent />
+    </Suspense>
   );
 }

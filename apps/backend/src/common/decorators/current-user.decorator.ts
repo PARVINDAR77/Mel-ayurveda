@@ -7,6 +7,7 @@ export interface AuthenticatedUser {
   firstName: string;
   lastName: string;
   role: string;
+  extraPermissions?: string[];
   isActive: boolean;
   sessionId?: string;
 }

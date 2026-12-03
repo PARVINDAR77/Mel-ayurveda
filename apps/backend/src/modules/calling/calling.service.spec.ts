@@ -43,6 +43,14 @@ describe('CallingService Unit Tests', () => {
         updateMany: jest.fn(),
         create: jest.fn(),
       },
+      pendingReview: {
+        findFirst: jest.fn(),
+        create: jest.fn(),
+      },
+      approvalRequest: {
+        findFirst: jest.fn(),
+        create: jest.fn(),
+      },
       $transaction: jest.fn((callback) => callback(prisma)),
     };
 
@@ -113,5 +121,45 @@ describe('CallingService Unit Tests', () => {
     expect(prisma.callLog.create).toHaveBeenCalled();
     expect(prisma.lead.update).toHaveBeenCalled();
     expect(prisma.leadStatusHistory.create).toHaveBeenCalled();
+    expect(prisma.pendingReview.create).not.toHaveBeenCalled();
+    expect(prisma.approvalRequest.create).not.toHaveBeenCalled();
+  });
+
+  it('should route FOLLOW_UP_REQUIRED to follow-up agenda without creating PendingReview or ApprovalRequest', async () => {
+    const scheduledIso = '2026-12-03T12:30:00.000Z';
+    prisma.lead.findUnique.mockResolvedValue(mockLead);
+    prisma.callLog.create.mockResolvedValue({
+      id: 'log-2',
+      leadId: mockLead.id,
+      callerId: mockUserSales.id,
+      callOutcome: CallOutcome.FOLLOW_UP_REQUIRED,
+      durationSeconds: 0,
+    });
+    prisma.followUp.create.mockResolvedValue({
+      id: 'fu-1',
+      leadId: mockLead.id,
+      scheduledTime: new Date(scheduledIso),
+    });
+
+    const result = await service.createCallLog(
+      {
+        leadId: mockLead.id,
+        callOutcome: CallOutcome.FOLLOW_UP_REQUIRED,
+        notes: 'Client asked to call back at 6 PM',
+        scheduledFollowUpTime: scheduledIso,
+        followUpNotes: 'Call back at 6 PM sharp',
+      },
+      mockUserSales,
+    );
+
+    expect(result.newStatus).toBe(LeadStatus.FOLLOW_UP_REQUIRED);
+    expect(prisma.callLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ durationSeconds: 0 }),
+      }),
+    );
+    expect(prisma.followUp.create).toHaveBeenCalledTimes(1);
+    expect(prisma.pendingReview.create).not.toHaveBeenCalled();
+    expect(prisma.approvalRequest.create).not.toHaveBeenCalled();
   });
 });

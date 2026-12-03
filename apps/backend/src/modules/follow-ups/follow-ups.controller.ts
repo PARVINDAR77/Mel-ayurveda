@@ -51,6 +51,21 @@ export class FollowUpsController {
     return this.followUpsService.getMyFollowUps(query, user);
   }
 
+  @Get('due')
+  @Roles(
+    RoleType.SALESPERSON,
+    RoleType.FOLLOWUP_EXECUTIVE,
+    RoleType.SUPER_ADMIN,
+    RoleType.MANAGEMENT,
+  )
+  @ApiOperation({
+    summary: 'List currently due/overdue follow-up reminders for live in-app popup alerting',
+  })
+  @ApiResponse({ status: 200, description: 'Due follow-ups returned' })
+  async getDueFollowUps(@CurrentUser() user: AuthenticatedUser) {
+    return this.followUpsService.getDueFollowUps(user);
+  }
+
   @Get('all')
   @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
   @ApiOperation({ summary: 'List all scheduled sales callbacks across all consultants for management oversight' })
@@ -111,5 +126,31 @@ export class FollowUpsController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.followUpsService.rescheduleFollowUp(id, dto, user);
+  }
+
+  @Patch(':id/snooze')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.SALESPERSON, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'Snooze a sales follow-up reminder by minutes or to an exact date/time' })
+  @ApiResponse({ status: 200, description: 'Follow-up snoozed' })
+  async snoozeFollowUp(
+    @Param('id') id: string,
+    @Body('snoozeMinutes') snoozeMinutes: number | undefined,
+    @Body('scheduledTime') scheduledTime: string | undefined,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.followUpsService.snoozeFollowUp(id, snoozeMinutes, scheduledTime, user);
+  }
+
+  @Patch('customer/:id/snooze')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.SALESPERSON, RoleType.FOLLOWUP_EXECUTIVE)
+  @ApiOperation({ summary: 'Snooze a Resell Team (CustomerFollowUp) reminder by minutes or exact date/time' })
+  @ApiResponse({ status: 200, description: 'Customer follow-up snoozed' })
+  async snoozeCustomerFollowUp(
+    @Param('id') id: string,
+    @Body('snoozeMinutes') snoozeMinutes: number | undefined,
+    @Body('scheduledTime') scheduledTime: string | undefined,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.followUpsService.snoozeCustomerFollowUp(id, snoozeMinutes, scheduledTime, user);
   }
 }
