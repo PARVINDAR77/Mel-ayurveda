@@ -228,20 +228,45 @@ function SalesOrdersContent() {
         const hasRectification =
           o.notes &&
           (o.notes.includes('RECTIFICATION') || o.notes.includes('AMENDMENT'));
+        const notesStr: string = o.notes || '';
+        const instructionsStr: string = o.shipment?.delhiveryInstructions || '';
+        const billingCancelLine = notesStr
+          .split('\n')
+          .find((l: string) => l.includes('[BILLING CANCELLED'));
+        const delhiveryCancelLine = notesStr
+          .split('\n')
+          .find((l: string) => l.includes('[DELHIVERY CANCELLED]'));
+        const genericCancelMatch = notesStr.match(/\[Cancelled:\s*([^\]]+)\]/i);
+
+        const isBillingCancelled =
+          Boolean(billingCancelLine) ||
+          instructionsStr.toLowerCase().startsWith('cancelled by billing');
         const isDelhiveryCancelled =
+          !isBillingCancelled &&
+          (Boolean(delhiveryCancelLine) ||
+            (o.shipment?.status === 'CANCELLED' &&
+              !genericCancelMatch &&
+              instructionsStr.toLowerCase().includes('delhivery')));
+        const isCancelled =
+          o.status === 'CANCELLED' ||
           o.shipment?.status === 'CANCELLED' ||
-          Boolean(o.notes?.includes('[DELHIVERY CANCELLED]'));
-        const isCancelled = o.status === 'CANCELLED' || isDelhiveryCancelled;
-        const cancelReason =
-          o.shipment?.delhiveryInstructions ||
-          (o.notes?.includes('[DELHIVERY CANCELLED]')
-            ? o.notes
-                .split('\n')
-                .find((l: string) => l.includes('[DELHIVERY CANCELLED]'))
-                ?.replace('[DELHIVERY CANCELLED]', '')
-                .trim()
-            : null) ||
-          'Cancelled on Delhivery portal';
+          isBillingCancelled ||
+          isDelhiveryCancelled;
+
+        const cancelReason = billingCancelLine
+          ? billingCancelLine.includes(']:')
+            ? billingCancelLine.slice(billingCancelLine.indexOf(']:') + 2).trim()
+            : billingCancelLine.trim()
+          : instructionsStr ||
+            (delhiveryCancelLine
+              ? delhiveryCancelLine.replace('[DELHIVERY CANCELLED]', '').trim()
+              : null) ||
+            genericCancelMatch?.[1]?.trim() ||
+            (isBillingCancelled
+              ? 'Cancelled at Billing Desk'
+              : isDelhiveryCancelled
+              ? 'Cancelled on Delhivery portal'
+              : 'Order cancelled');
 
         return (
           <div className="space-y-1.5">
@@ -257,7 +282,9 @@ function SalesOrdersContent() {
                     : 'info'
                 }
               >
-                {isDelhiveryCancelled
+                {isBillingCancelled
+                  ? 'CANCELLED BY BILLING'
+                  : isDelhiveryCancelled
                   ? 'CANCELLED ON DELHIVERY'
                   : o.status === 'DRAFT' && hasRectification
                   ? 'RECTIFICATION REQUIRED'
@@ -271,12 +298,18 @@ function SalesOrdersContent() {
               )}
             </div>
 
-            {/* Delhivery Cancellation Alert Callout */}
+            {/* Billing / Delhivery Cancellation Alert Callout */}
             {isCancelled && (
               <div className="rounded-lg border border-red-200 bg-red-50/90 p-2 text-[11px] text-red-900 font-medium max-w-xs space-y-0.5">
                 <div className="flex items-center gap-1 font-extrabold text-red-800 text-[10px] uppercase">
                   <XCircle className="h-3 w-3 text-red-600 shrink-0" />
-                  <span>{isDelhiveryCancelled ? 'Cancelled on Delhivery' : 'Order Cancelled'}</span>
+                  <span>
+                    {isBillingCancelled
+                      ? 'Cancelled by Billing Desk'
+                      : isDelhiveryCancelled
+                      ? 'Cancelled on Delhivery'
+                      : 'Order Cancelled'}
+                  </span>
                   {o.shipment?.trackingAwb && (
                     <span className="font-mono text-[10px] text-red-500 line-through ml-1">
                       {o.shipment.trackingAwb}
@@ -284,7 +317,7 @@ function SalesOrdersContent() {
                   )}
                 </div>
                 <p className="text-[10px] text-red-800 leading-snug line-clamp-2" title={cancelReason}>
-                  {cancelReason}
+                  Remark: {cancelReason}
                 </p>
               </div>
             )}
@@ -636,6 +669,29 @@ function SalesOrdersContent() {
                 </div>
               </div>
             </div>
+
+            {/* Cancellation Banner inside Drawer */}
+            {(orderDetail.status === 'CANCELLED' || orderDetail.shipment?.status === 'CANCELLED') && (
+              <div className="rounded-xl border border-red-200 bg-red-50 p-3.5 space-y-1">
+                <div className="flex items-center gap-1.5 text-xs font-black uppercase text-red-800">
+                  <XCircle className="h-4 w-4 text-red-600 shrink-0" />
+                  <span>
+                    {orderDetail.notes?.includes('[BILLING CANCELLED') ||
+                    orderDetail.shipment?.delhiveryInstructions?.toLowerCase().startsWith('cancelled by billing')
+                      ? 'Order Cancelled by Billing Desk'
+                      : 'Order Cancelled'}
+                  </span>
+                </div>
+                <p className="text-xs text-red-900 font-semibold">
+                  Reason / Remark:{' '}
+                  {orderDetail.shipment?.delhiveryInstructions ||
+                    orderDetail.notes
+                      ?.split('\n')
+                      .find((l: string) => l.includes('CANCELLED') || l.includes('Cancelled:')) ||
+                    'Cancelled prior to dispatch'}
+                </p>
+              </div>
+            )}
 
             {/* Approver Directives & Timeline */}
             <div>

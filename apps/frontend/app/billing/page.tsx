@@ -52,7 +52,85 @@ import {
   History,
   SlidersHorizontal,
   Calendar,
+  XCircle,
+  Ban,
 } from 'lucide-react';
+
+const BILLING_CANCEL_PRESETS = [
+  'Customer called to cancel order',
+  'Wrong address / non-serviceable pincode',
+  'Duplicate order created',
+  'Wrong product / quantity / price',
+  'Payment / COD refusal by customer',
+  'Out of stock / packing issue',
+];
+
+const PRE_PICKUP_SHIPMENT_STATUSES = ['MANIFESTED', 'NOT_PICKED'];
+
+function extractBillingCancelInfo(order: any, shipment?: any) {
+  const shp = shipment || order?.shipment;
+  const isCancelled = order?.status === 'CANCELLED' || shp?.status === 'CANCELLED';
+  const notes: string = order?.notes || '';
+  const instructions: string = shp?.delhiveryInstructions || '';
+
+  const billingLine = notes
+    .split('\n')
+    .find((l) => l.includes('[BILLING CANCELLED'));
+  const delhiveryLine = notes
+    .split('\n')
+    .find((l) => l.includes('[DELHIVERY CANCELLED]'));
+  const genericCancelMatch = notes.match(/\[Cancelled:\s*([^\]]+)\]/i);
+
+  const isBillingCancelled =
+    Boolean(billingLine) || instructions.toLowerCase().startsWith('cancelled by billing');
+  const isDelhiveryCancelled =
+    !isBillingCancelled &&
+    (Boolean(delhiveryLine) ||
+      (shp?.status === 'CANCELLED' &&
+        !genericCancelMatch &&
+        instructions.toLowerCase().includes('delhivery')));
+
+  let reason = '';
+  if (billingLine) {
+    const idx = billingLine.indexOf(']:');
+    reason = idx >= 0 ? billingLine.slice(idx + 2).trim() : billingLine.trim();
+  } else if (instructions) {
+    reason = instructions;
+  } else if (delhiveryLine) {
+    reason = delhiveryLine.replace('[DELHIVERY CANCELLED]', '').trim();
+  } else if (genericCancelMatch?.[1]) {
+    reason = genericCancelMatch[1].trim();
+  } else if (isBillingCancelled) {
+    reason = 'Cancelled at Billing Desk';
+  } else if (isDelhiveryCancelled) {
+    reason = 'Cancelled on Delhivery portal';
+  } else {
+    reason = 'Order Cancelled';
+  }
+
+  return {
+    isCancelled,
+    isBillingCancelled,
+    isDelhiveryCancelled,
+    badgeLabel: isBillingCancelled
+      ? 'CANCELLED BY BILLING'
+      : isDelhiveryCancelled
+      ? 'CANCELLED ON DELHIVERY'
+      : 'ORDER CANCELLED',
+    reason,
+  };
+}
+
+function canCancelOrderFromBilling(order: any, shipment?: any): boolean {
+  if (!order) return false;
+  const shp = shipment || order.shipment;
+  if (order.status === 'CANCELLED' || shp?.status === 'CANCELLED') return false;
+  if (order.status === 'DELIVERED' || order.status === 'RETURNED') return false;
+  if (shp) {
+    return PRE_PICKUP_SHIPMENT_STATUSES.includes(shp.status);
+  }
+  return order.status !== 'SHIPPED';
+}
 
 function BillingWorkspaceContent() {
   const router = useRouter();
@@ -104,6 +182,97 @@ function BillingWorkspaceContent() {
   const [invoices, setInvoices] = useState<any[]>([]);
   const [invoiceSearch, setInvoiceSearch] = useState('');
   const [invoiceDateFilter, setInvoiceDateFilter] = useState('');
+  const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<'ALL' | 'ACTIVE' | 'CANCELLED'>('ALL');
+
+  // Billing Order Cancel Modal (supports single order from Queue/History or Bulk Cancel)
+  const [cancelTargets, setCancelTargets] = useState<
+    Array<{
+      orderId: string;
+      orderNumber: string;
+      invoiceNumber?: string | null;
+      trackingAwb?: string | null;
+      customerName?: string;
+      grandTotal?: number;
+      source: 'QUEUE' | 'HISTORY';
+    }>
+  >([]);
+  const [cancelReason, setCancelReason] = useState('');
+  const [isCancellingOrder, setIsCancellingOrder] = useState(false);
+
+  const openBillingCancelModal = (
+    targets: Array<{
+      orderId: string;
+      orderNumber: string;
+      invoiceNumber?: string | null;
+      trackingAwb?: string | null;
+      customerName?: string;
+      grandTotal?: number;
+      source: 'QUEUE' | 'HISTORY';
+    }>,
+  ) => {
+    if (targets.length === 0) return;
+    setCancelTargets(targets);
+    setCancelReason('');
+    setError(null);
+  };
+
+  const handleConfirmBillingCancel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = cancelReason.trim();
+    if (trimmed.length < 3) {
+      setError('Please enter a valid cancellation reason / remark (at least 3 characters).');
+      return;
+    }
+    if (cancelTargets.length === 0) return;
+
+    setIsCancellingOrder(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(
+        cancelTargets,
+        (target) =>
+          apiClient.post(`/invoices/orders/${target.orderId}/cancel`, {
+            reason: trimmed,
+          }),
+        3,
+      );
+
+      if (res.succeeded === 0 && res.errors.length > 0) {
+        setError(res.errors[0] || 'Failed to cancel order.');
+        return;
+      }
+
+      const anyAwb = cancelTargets.some((t) => Boolean(t.trackingAwb));
+      if (cancelTargets.length === 1 && res.succeeded === 1) {
+        const t = cancelTargets[0];
+        setSuccessMsg(
+          `Order ${t.orderNumber} cancelled from Billing Desk.${anyAwb ? ` Delhivery AWB ${t.trackingAwb} cancelled & label voided.` : ''} Warehouse stock restored & Salesperson notified. Remark: "${trimmed}"`,
+        );
+      } else {
+        setSuccessMsg(
+          `Cancelled ${res.succeeded} of ${cancelTargets.length} order(s) from Billing Desk${res.failed > 0 ? ` (${res.failed} failed: ${res.errors[0] || 'check status'})` : ''}. Labels voided, warehouse stock restored & Salespersons notified.`,
+        );
+      }
+
+      const cancelledOrderIds = new Set(cancelTargets.map((t) => t.orderId));
+      setCancelTargets([]);
+      setCancelReason('');
+      setSelectedQueueIds((prev) => prev.filter((id) => !cancelledOrderIds.has(id)));
+      setSelectedInvoiceIds([]);
+
+      // Close invoice drawer if the currently inspected invoice was just cancelled
+      if (invoiceDetail?.orderId && cancelledOrderIds.has(invoiceDetail.orderId)) {
+        setSelectedInvoiceId(null);
+        setInvoiceDetail(null);
+      }
+
+      await Promise.all([fetchBillingQueue(), fetchInvoices(), fetchStock(), fetchStats()]);
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsCancellingOrder(false);
+    }
+  };
   const [isLoadingInvoices, setIsLoadingInvoices] = useState(false);
 
   // Bill Generation Modal State + Super Admin GST (+/-) Override
@@ -740,16 +909,38 @@ function BillingWorkspaceContent() {
     {
       key: 'actions',
       header: 'Billing Operations',
-      className: 'text-right whitespace-nowrap w-[170px]',
+      className: 'text-right whitespace-nowrap w-[245px]',
       render: (order) => (
-        <Button
-          size="sm"
-          onClick={() => openBillingModalForOrder(order)}
-          className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-xs px-3.5 py-1.5 rounded-xl shadow-sm inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
-        >
-          <FileText className="h-3.5 w-3.5" />
-          <span>Create Bill & Dispatch</span>
-        </Button>
+        <div className="flex items-center justify-end gap-1.5">
+          <Button
+            size="sm"
+            onClick={() => openBillingModalForOrder(order)}
+            className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-xs px-3 py-1.5 rounded-xl shadow-sm inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+          >
+            <FileText className="h-3.5 w-3.5" />
+            <span>Create Bill</span>
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() =>
+              openBillingCancelModal([
+                {
+                  orderId: order.id,
+                  orderNumber: order.orderNumber,
+                  customerName: order.customer?.fullName,
+                  grandTotal: Number(order.totalAmount || 0),
+                  source: 'QUEUE',
+                },
+              ])
+            }
+            className="border-red-200 bg-red-50/70 text-red-700 hover:bg-red-100 hover:border-red-300 font-bold text-xs px-2.5 py-1.5 rounded-xl inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition"
+            title="Cancel order from Billing Queue with mandatory reason"
+          >
+            <XCircle className="h-3.5 w-3.5" />
+            <span>Cancel</span>
+          </Button>
+        </div>
       ),
     },
   ];
@@ -915,6 +1106,18 @@ function BillingWorkspaceContent() {
   const filteredInvoices = useMemo(() => {
     let result = invoices;
 
+    if (invoiceStatusFilter === 'ACTIVE') {
+      result = result.filter(
+        (inv: any) =>
+          inv.order?.status !== 'CANCELLED' && inv.order?.shipment?.status !== 'CANCELLED',
+      );
+    } else if (invoiceStatusFilter === 'CANCELLED') {
+      result = result.filter(
+        (inv: any) =>
+          inv.order?.status === 'CANCELLED' || inv.order?.shipment?.status === 'CANCELLED',
+      );
+    }
+
     if (invoiceDateFilter) {
       result = result.filter((inv: any) => isSameDay(inv.issuedAt || inv.createdAt, invoiceDateFilter));
     }
@@ -928,6 +1131,8 @@ function BillingWorkspaceContent() {
         const phone = (inv.order?.customer?.phoneNumber || '').toLowerCase();
         const city = (inv.order?.customer?.city || '').toLowerCase();
         const state = (inv.order?.customer?.state || '').toLowerCase();
+        const awb = (inv.order?.shipment?.trackingAwb || '').toLowerCase();
+        const notes = (inv.order?.notes || '').toLowerCase();
         const matchesDate = matchesDateText(inv.issuedAt, q) || matchesDateText(inv.createdAt, q);
 
         return (
@@ -937,13 +1142,43 @@ function BillingWorkspaceContent() {
           phone.includes(q) ||
           city.includes(q) ||
           state.includes(q) ||
+          awb.includes(q) ||
+          notes.includes(q) ||
           matchesDate
         );
       });
     }
 
     return result;
-  }, [invoices, invoiceSearch, invoiceDateFilter]);
+  }, [invoices, invoiceSearch, invoiceDateFilter, invoiceStatusFilter]);
+
+  const activeInvoicesCount = useMemo(
+    () =>
+      invoices.filter(
+        (inv: any) =>
+          inv.order?.status !== 'CANCELLED' && inv.order?.shipment?.status !== 'CANCELLED',
+      ).length,
+    [invoices],
+  );
+
+  const cancelledInvoicesCount = useMemo(
+    () =>
+      invoices.filter(
+        (inv: any) =>
+          inv.order?.status === 'CANCELLED' || inv.order?.shipment?.status === 'CANCELLED',
+      ).length,
+    [invoices],
+  );
+
+  const cancellableSelectedInvoices = useMemo(
+    () =>
+      filteredInvoices.filter(
+        (inv: any) =>
+          selectedInvoiceIds.includes(inv.id) &&
+          canCancelOrderFromBilling(inv.order, inv.order?.shipment),
+      ),
+    [filteredInvoices, selectedInvoiceIds],
+  );
 
   const invoiceColumns: Column<any>[] = [
     {
@@ -1048,26 +1283,24 @@ function BillingWorkspaceContent() {
       className: 'whitespace-nowrap w-[195px]',
       render: (inv) => {
         const shp = inv.order?.shipment;
-        const isCancelled = inv.order?.status === 'CANCELLED' || shp?.status === 'CANCELLED';
+        const cancelInfo = extractBillingCancelInfo(inv.order, shp);
 
-        if (isCancelled) {
-          const reason =
-            shp?.delhiveryInstructions ||
-            (inv.order?.notes?.includes('[DELHIVERY CANCELLED]')
-              ? 'Cancelled on Delhivery'
-              : 'Order Cancelled');
+        if (cancelInfo.isCancelled) {
           return (
             <div className="space-y-0.5">
               <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-red-800 bg-red-100 px-2 py-0.5 rounded border border-red-300 whitespace-nowrap">
-                ✕ CANCELLED ON DELHIVERY
+                ✕ {cancelInfo.badgeLabel}
               </span>
               {shp?.trackingAwb && (
                 <span className="block text-[10px] font-mono text-slate-400 line-through">
                   AWB# {shp.trackingAwb}
                 </span>
               )}
-              <span className="block text-[10px] text-red-700 font-semibold max-w-[190px] truncate" title={reason}>
-                {reason}
+              <span
+                className="block text-[10px] text-red-700 font-semibold max-w-[205px] truncate"
+                title={cancelInfo.reason}
+              >
+                Remark: {cancelInfo.reason}
               </span>
             </div>
           );
@@ -1104,16 +1337,17 @@ function BillingWorkspaceContent() {
     {
       key: 'actions',
       header: 'Bill & Label',
-      className: 'text-right whitespace-nowrap w-[175px]',
+      className: 'text-right whitespace-nowrap w-[245px]',
       render: (inv) => {
-        const isCancelled =
-          inv.order?.status === 'CANCELLED' || inv.order?.shipment?.status === 'CANCELLED';
+        const shp = inv.order?.shipment;
+        const cancelInfo = extractBillingCancelInfo(inv.order, shp);
+        const canCancel = canCancelOrderFromBilling(inv.order, shp);
         return (
           <div className="flex items-center justify-end gap-1.5">
-            {isCancelled ? (
+            {cancelInfo.isCancelled ? (
               <span
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-50 text-red-700 border border-red-200 text-[11px] font-bold whitespace-nowrap cursor-not-allowed"
-                title="Order cancelled on Delhivery — Do not pack or print shipping label"
+                title={`Order cancelled (${cancelInfo.reason}) — Do not pack or print shipping label`}
               >
                 Label Voided
               </span>
@@ -1137,6 +1371,30 @@ function BillingWorkspaceContent() {
               <Eye className="h-3.5 w-3.5" />
               <span>Bill</span>
             </Button>
+            {canCancel && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  openBillingCancelModal([
+                    {
+                      orderId: inv.orderId || inv.order?.id,
+                      orderNumber: inv.order?.orderNumber || inv.invoiceNumber,
+                      invoiceNumber: inv.invoiceNumber,
+                      trackingAwb: shp?.trackingAwb || null,
+                      customerName: inv.order?.customer?.fullName,
+                      grandTotal: Number(inv.grandTotal || 0),
+                      source: 'HISTORY',
+                    },
+                  ])
+                }
+                className="border-red-200 bg-red-50/70 text-red-700 hover:bg-red-100 hover:border-red-300 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs"
+                title="Cancel pre-pickup order, void Delhivery AWB & record remark"
+              >
+                <XCircle className="h-3.5 w-3.5" />
+                <span>Cancel</span>
+              </Button>
+            )}
           </div>
         );
       },
@@ -1187,7 +1445,21 @@ function BillingWorkspaceContent() {
     { header: 'Total GST (₹)', accessor: (inv: any) => Number(inv.totalTax || 0) },
     { header: 'Grand Total (₹)', accessor: (inv: any) => Number(inv.grandTotal || 0) },
     { header: 'Payment Mode', accessor: (inv: any) => inv.order?.paymentMode || 'COD' },
-    { header: 'Status', accessor: 'status' },
+    { header: 'Delhivery AWB', accessor: (inv: any) => inv.order?.shipment?.trackingAwb || 'Not Manifested' },
+    {
+      header: 'Order Status',
+      accessor: (inv: any) => {
+        const info = extractBillingCancelInfo(inv.order, inv.order?.shipment);
+        return info.isCancelled ? info.badgeLabel : inv.order?.status || 'ACTIVE';
+      },
+    },
+    {
+      header: 'Cancellation Reason / Remark',
+      accessor: (inv: any) => {
+        const info = extractBillingCancelInfo(inv.order, inv.order?.shipment);
+        return info.isCancelled ? info.reason : '';
+      },
+    },
   ];
 
   return (
@@ -1472,18 +1744,40 @@ function BillingWorkspaceContent() {
                 </div>
               </div>
 
-              {/* Right: Bulk Bill + Auto-Label & Export */}
+              {/* Right: Bulk Bill + Auto-Label, Bulk Cancel & Export */}
               <div className="flex flex-wrap items-center gap-2 justify-end shrink-0">
                 {selectedQueueIds.length > 0 && (
-                  <Button
-                    size="sm"
-                    onClick={handleBulkBillAndGenerateLabels}
-                    isLoading={isBulkBilling}
-                    className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-xs shadow-sm"
-                    icon={<Printer className="h-3.5 w-3.5" />}
-                  >
-                    Bill &amp; Generate Delhivery Labels ({selectedQueueIds.length})
-                  </Button>
+                  <>
+                    <Button
+                      size="sm"
+                      onClick={handleBulkBillAndGenerateLabels}
+                      isLoading={isBulkBilling}
+                      className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-xs shadow-sm"
+                      icon={<Printer className="h-3.5 w-3.5" />}
+                    >
+                      Bill &amp; Generate Delhivery Labels ({selectedQueueIds.length})
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const targets = filteredBillingQueue
+                          .filter((o: any) => selectedQueueIds.includes(o.id))
+                          .map((o: any) => ({
+                            orderId: o.id,
+                            orderNumber: o.orderNumber,
+                            customerName: o.customer?.fullName,
+                            grandTotal: Number(o.totalAmount || 0),
+                            source: 'QUEUE' as const,
+                          }));
+                        openBillingCancelModal(targets);
+                      }}
+                      className="border-red-300 bg-red-50 text-red-700 hover:bg-red-100 font-bold text-xs shadow-2xs"
+                      icon={<XCircle className="h-3.5 w-3.5" />}
+                    >
+                      Cancel Selected ({selectedQueueIds.length})
+                    </Button>
+                  </>
                 )}
                 {filteredBillingQueue.length > 0 && (
                   <Button
@@ -1746,9 +2040,46 @@ function BillingWorkspaceContent() {
                     Yesterday
                   </button>
                 </div>
+
+                {/* Status Filter Pills: All / Active / Cancelled */}
+                <div className="flex items-center gap-1 border-l border-slate-200 pl-2">
+                  <button
+                    type="button"
+                    onClick={() => setInvoiceStatusFilter('ALL')}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition cursor-pointer ${
+                      invoiceStatusFilter === 'ALL'
+                        ? 'bg-slate-900 text-white shadow-xs'
+                        : 'bg-white text-slate-600 hover:text-slate-900 border border-slate-200'
+                    }`}
+                  >
+                    All ({invoices.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInvoiceStatusFilter('ACTIVE')}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition cursor-pointer ${
+                      invoiceStatusFilter === 'ACTIVE'
+                        ? 'bg-emerald-700 text-white shadow-xs'
+                        : 'bg-white text-emerald-800 hover:bg-emerald-50 border border-emerald-200'
+                    }`}
+                  >
+                    Active ({activeInvoicesCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInvoiceStatusFilter('CANCELLED')}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition cursor-pointer ${
+                      invoiceStatusFilter === 'CANCELLED'
+                        ? 'bg-red-700 text-white shadow-xs'
+                        : 'bg-white text-red-700 hover:bg-red-50 border border-red-200'
+                    }`}
+                  >
+                    Cancelled ({cancelledInvoicesCount})
+                  </button>
+                </div>
               </div>
 
-              {/* Right: Live Sync, Batch 4-Up A4 Label Print & Export */}
+              {/* Right: Live Sync, Batch 4-Up A4 Label Print, Bulk Cancel & Export */}
               <div className="flex flex-wrap items-center gap-2 justify-end shrink-0">
                 <Button
                   size="sm"
@@ -1762,15 +2093,40 @@ function BillingWorkspaceContent() {
                   Sync Delhivery Status
                 </Button>
                 {selectedInvoiceIds.length > 0 && (
-                  <Button
-                    size="sm"
-                    onClick={() => handlePrintBatchLabelsFromHistory()}
-                    isLoading={isLoadingBatchLabels}
-                    className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-xs shadow-sm"
-                    icon={<Printer className="h-3.5 w-3.5" />}
-                  >
-                    Print 4-Up A4 Labels ({selectedInvoiceIds.length})
-                  </Button>
+                  <>
+                    <Button
+                      size="sm"
+                      onClick={() => handlePrintBatchLabelsFromHistory()}
+                      isLoading={isLoadingBatchLabels}
+                      className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-xs shadow-sm"
+                      icon={<Printer className="h-3.5 w-3.5" />}
+                    >
+                      Print 4-Up A4 Labels ({selectedInvoiceIds.length})
+                    </Button>
+                    {cancellableSelectedInvoices.length > 0 && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          openBillingCancelModal(
+                            cancellableSelectedInvoices.map((inv: any) => ({
+                              orderId: inv.orderId || inv.order?.id,
+                              orderNumber: inv.order?.orderNumber || inv.invoiceNumber,
+                              invoiceNumber: inv.invoiceNumber,
+                              trackingAwb: inv.order?.shipment?.trackingAwb || null,
+                              customerName: inv.order?.customer?.fullName,
+                              grandTotal: Number(inv.grandTotal || 0),
+                              source: 'HISTORY' as const,
+                            })),
+                          )
+                        }
+                        className="border-red-300 bg-red-50 text-red-700 hover:bg-red-100 font-bold text-xs shadow-2xs"
+                        icon={<XCircle className="h-3.5 w-3.5" />}
+                      >
+                        Cancel Selected ({cancellableSelectedInvoices.length})
+                      </Button>
+                    )}
+                  </>
                 )}
                 {filteredInvoices.length > 0 && (
                   <Button
@@ -2425,79 +2781,290 @@ function BillingWorkspaceContent() {
           <div className="py-20 text-center text-xs text-slate-400">Loading bill &amp; Delhivery label...</div>
         ) : !invoiceDetail ? (
           <div className="py-20 text-center text-xs text-slate-400">Invoice document not found</div>
-        ) : (
-          <div className="p-2 sm:p-4 bg-slate-50 min-h-full space-y-3">
-            {/* Switch between Delhivery Shipping Label & GST Tax Invoice */}
-            <div className="no-print flex flex-wrap items-center justify-between gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-2xs">
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setDrawerDocTab('LABEL')}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
-                    drawerDocTab === 'LABEL'
-                      ? 'bg-emerald-800 text-white shadow-xs'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-                >
-                  <Truck className="h-3.5 w-3.5" />
-                  <span>Delhivery Shipping Label</span>
-                  {invoiceDetail.order?.shipment?.trackingAwb && (
-                    <span className="font-mono text-[10px] bg-black/20 px-1.5 py-0.5 rounded">
-                      {invoiceDetail.order.shipment.trackingAwb}
-                    </span>
+        ) : (() => {
+          const detailCancelInfo = extractBillingCancelInfo(
+            invoiceDetail.order,
+            invoiceDetail.order?.shipment,
+          );
+          const detailCanCancel = canCancelOrderFromBilling(
+            invoiceDetail.order,
+            invoiceDetail.order?.shipment,
+          );
+          const effectiveDocTab = detailCancelInfo.isCancelled ? 'INVOICE' : drawerDocTab;
+
+          return (
+            <div className="p-2 sm:p-4 bg-slate-50 min-h-full space-y-3">
+              {/* VOID / CANCELLED ORDER WATERMARK BANNER */}
+              {detailCancelInfo.isCancelled && (
+                <div className="no-print rounded-2xl border-2 border-red-300 bg-red-50 p-3.5 flex items-start gap-3 shadow-xs">
+                  <div className="h-9 w-9 rounded-xl bg-red-100 border border-red-200 flex items-center justify-center shrink-0">
+                    <Ban className="h-5 w-5 text-red-700" />
+                  </div>
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-black uppercase tracking-wider text-red-900">
+                        {detailCancelInfo.badgeLabel} — SHIPPING LABEL VOIDED
+                      </span>
+                      {invoiceDetail.order?.shipment?.trackingAwb && (
+                        <span className="text-[11px] font-mono text-red-600 line-through">
+                          AWB# {invoiceDetail.order.shipment.trackingAwb}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-red-800 font-semibold">
+                      Cancellation Remark: <span className="font-bold">{detailCancelInfo.reason}</span>
+                    </p>
+                    <p className="text-[11px] text-red-700">
+                      Do not pack or hand over this parcel to Delhivery. Warehouse stock has been restored.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Switch between Delhivery Shipping Label & GST Tax Invoice */}
+              <div className="no-print flex flex-wrap items-center justify-between gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-2xs">
+                <div className="flex items-center gap-1.5">
+                  {!detailCancelInfo.isCancelled && (
+                    <button
+                      type="button"
+                      onClick={() => setDrawerDocTab('LABEL')}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                        effectiveDocTab === 'LABEL'
+                          ? 'bg-emerald-800 text-white shadow-xs'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      <Truck className="h-3.5 w-3.5" />
+                      <span>Delhivery Shipping Label</span>
+                      {invoiceDetail.order?.shipment?.trackingAwb && (
+                        <span className="font-mono text-[10px] bg-black/20 px-1.5 py-0.5 rounded">
+                          {invoiceDetail.order.shipment.trackingAwb}
+                        </span>
+                      )}
+                    </button>
                   )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDrawerDocTab('INVOICE')}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
-                    drawerDocTab === 'INVOICE'
-                      ? 'bg-emerald-800 text-white shadow-xs'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-                >
-                  <FileText className="h-3.5 w-3.5" />
-                  <span>Official GST Tax Invoice</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setDrawerDocTab('INVOICE')}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                      effectiveDocTab === 'INVOICE'
+                        ? 'bg-emerald-800 text-white shadow-xs'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    <span>Official GST Tax Invoice</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {!detailCancelInfo.isCancelled && !invoiceDetail.order?.shipment?.trackingAwb && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      isLoading={retryingOrderId === invoiceDetail.orderId}
+                      onClick={() => handleRetryDelhiveryManifest(invoiceDetail.orderId, invoiceDetail.id)}
+                      className="text-xs font-bold text-amber-900 border-amber-300 bg-amber-50 hover:bg-amber-100"
+                    >
+                      Connect &amp; Fetch Live Delhivery AWB
+                    </Button>
+                  )}
+                  {detailCanCancel && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        openBillingCancelModal([
+                          {
+                            orderId: invoiceDetail.orderId || invoiceDetail.order?.id,
+                            orderNumber: invoiceDetail.order?.orderNumber || invoiceDetail.invoiceNumber,
+                            invoiceNumber: invoiceDetail.invoiceNumber,
+                            trackingAwb: invoiceDetail.order?.shipment?.trackingAwb || null,
+                            customerName: invoiceDetail.order?.customer?.fullName,
+                            grandTotal: Number(invoiceDetail.grandTotal || 0),
+                            source: 'HISTORY',
+                          },
+                        ])
+                      }
+                      className="text-xs font-bold text-red-700 border-red-200 bg-red-50 hover:bg-red-100"
+                      icon={<XCircle className="h-3.5 w-3.5" />}
+                    >
+                      Cancel Order
+                    </Button>
+                  )}
+                </div>
               </div>
 
-              {!invoiceDetail.order?.shipment?.trackingAwb && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  isLoading={retryingOrderId === invoiceDetail.orderId}
-                  onClick={() => handleRetryDelhiveryManifest(invoiceDetail.orderId, invoiceDetail.id)}
-                  className="text-xs font-bold text-amber-900 border-amber-300 bg-amber-50 hover:bg-amber-100"
-                >
-                  Connect &amp; Fetch Live Delhivery AWB
-                </Button>
+              {effectiveDocTab === 'LABEL' ? (
+                <DelhiveryShippingLabelDocument
+                  labels={[invoiceToDelhiveryLabelRecord(invoiceDetail)]}
+                  sellerConfig={sellerConfig}
+                  officialPdfUrl={invoiceDetail.order?.shipment?.labelPdfUrl || null}
+                  onClose={() => {
+                    setSelectedInvoiceId(null);
+                    setInvoiceDetail(null);
+                  }}
+                  showToolbar={true}
+                />
+              ) : (
+                <TaxInvoiceDocument
+                  invoice={invoiceDetail}
+                  onClose={() => {
+                    setSelectedInvoiceId(null);
+                    setInvoiceDetail(null);
+                  }}
+                  showToolbar={true}
+                />
               )}
             </div>
+          );
+        })()}
+      </Drawer>
 
-            {drawerDocTab === 'LABEL' ? (
-              <DelhiveryShippingLabelDocument
-                labels={[invoiceToDelhiveryLabelRecord(invoiceDetail)]}
-                sellerConfig={sellerConfig}
-                officialPdfUrl={invoiceDetail.order?.shipment?.labelPdfUrl || null}
-                onClose={() => {
-                  setSelectedInvoiceId(null);
-                  setInvoiceDetail(null);
-                }}
-                showToolbar={true}
-              />
+      {/* BILLING ORDER CANCELLATION & MANDATORY REMARK MODAL (SINGLE & BULK) */}
+      <Modal
+        isOpen={cancelTargets.length > 0}
+        onClose={() => {
+          if (!isCancellingOrder) {
+            setCancelTargets([]);
+            setCancelReason('');
+          }
+        }}
+        title={
+          cancelTargets.length === 1
+            ? `Cancel Order ${cancelTargets[0].orderNumber}`
+            : `Cancel ${cancelTargets.length} Selected Orders`
+        }
+        description="Add a clear cancellation reason/remark. Pre-pickup Delhivery AWB labels will be cancelled automatically, warehouse stock restored, and the assigned Salesperson notified."
+      >
+        <form onSubmit={handleConfirmBillingCancel} className="space-y-4 text-xs">
+          {/* Affected Order Summary */}
+          <div className="rounded-xl border border-red-200 bg-red-50/70 p-3.5 space-y-2">
+            {cancelTargets.length === 1 ? (
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono font-black text-red-950 text-sm">
+                    {cancelTargets[0].orderNumber}
+                  </span>
+                  {cancelTargets[0].invoiceNumber && (
+                    <span className="font-mono text-[11px] font-bold bg-white text-red-900 px-2 py-0.5 rounded border border-red-200">
+                      Bill: {cancelTargets[0].invoiceNumber}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-red-900">
+                  <span>
+                    Patient: <strong>{cancelTargets[0].customerName || 'Customer'}</strong>
+                  </span>
+                  {typeof cancelTargets[0].grandTotal === 'number' && cancelTargets[0].grandTotal > 0 && (
+                    <span className="font-mono font-bold">
+                      ₹{cancelTargets[0].grandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                    </span>
+                  )}
+                </div>
+                {cancelTargets[0].trackingAwb && (
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-red-800 bg-white/80 px-2.5 py-1.5 rounded-lg border border-red-200">
+                    <Truck className="h-3.5 w-3.5 text-red-600 shrink-0" />
+                    <span>
+                      Live Delhivery AWB <strong className="font-mono">{cancelTargets[0].trackingAwb}</strong> will be cancelled automatically &amp; shipping label voided.
+                    </span>
+                  </div>
+                )}
+              </div>
             ) : (
-              <TaxInvoiceDocument
-                invoice={invoiceDetail}
-                onClose={() => {
-                  setSelectedInvoiceId(null);
-                  setInvoiceDetail(null);
-                }}
-                showToolbar={true}
-              />
+              <div className="space-y-1.5">
+                <p className="font-bold text-red-900">
+                  You are about to cancel <strong>{cancelTargets.length} orders</strong> from the Billing Desk:
+                </p>
+                <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                  {cancelTargets.map((t) => (
+                    <span
+                      key={t.orderId}
+                      className="font-mono text-[10px] font-bold bg-white text-red-900 px-2 py-0.5 rounded border border-red-200"
+                    >
+                      {t.orderNumber}
+                      {t.trackingAwb ? ` • AWB ${t.trackingAwb}` : ''}
+                    </span>
+                  ))}
+                </div>
+              </div>
             )}
           </div>
-        )}
-      </Drawer>
+
+          {/* 1-Click Quick Reason Chips */}
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600">
+              Quick Cancellation Reasons (Click to Fill)
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {BILLING_CANCEL_PRESETS.map((preset) => {
+                const isSelected = cancelReason.trim() === preset;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setCancelReason(preset)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition cursor-pointer ${
+                      isSelected
+                        ? 'bg-red-700 text-white border-red-700 shadow-2xs'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-red-50 hover:text-red-800 hover:border-red-200'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Mandatory Remark / Reason Input */}
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-700">
+              Cancellation Reason / Remark <span className="text-red-600">*</span>
+            </label>
+            <textarea
+              rows={3}
+              required
+              minLength={3}
+              maxLength={500}
+              value={cancelReason}
+              onChange={(e) => setCancelReason(e.target.value)}
+              placeholder="Explain why this order is being cancelled (e.g., Customer called to cancel before pickup, wrong address, duplicate bill)..."
+              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-red-600 focus:border-red-600"
+            />
+            <p className="text-[11px] text-slate-500">
+              This remark will be saved on the order audit trail and shown immediately in Billing History &amp; the Salesperson&apos;s panel.
+            </p>
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isCancellingOrder}
+              onClick={() => {
+                setCancelTargets([]);
+                setCancelReason('');
+              }}
+            >
+              Keep Order
+            </Button>
+            <Button
+              type="submit"
+              size="sm"
+              isLoading={isCancellingOrder}
+              disabled={cancelReason.trim().length < 3 || isCancellingOrder}
+              className="bg-red-700 hover:bg-red-800 text-white font-bold shadow-sm"
+              icon={<XCircle className="h-3.5 w-3.5" />}
+            >
+              {cancelTargets.length === 1
+                ? 'Confirm Cancellation & Void Label'
+                : `Confirm Cancel (${cancelTargets.length} Orders)`}
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
       {/* BATCH 4-UP A4 DELHIVERY SHIPPING LABELS DRAWER */}
       <Drawer

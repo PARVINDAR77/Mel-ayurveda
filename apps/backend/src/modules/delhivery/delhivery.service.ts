@@ -1002,7 +1002,112 @@ export class DelhiveryService {
     return { shipmentId: shipment.id, waybill: shipment.trackingAwb, delhiveryResponse: res };
   }
 
-  async cancelShipment(shipmentId: string, user: AuthenticatedUser) {
+  /**
+   * Cancels a pre-pickup live Delhivery waybill on Delhivery B2C API (/api/p/edit cancellation=true).
+   * Used by Billing Desk cancellation so live AWBs are cancelled immediately on one.delhivery.com
+   * before pickup, while blocking cancellation if Delhivery reports the parcel was already picked up.
+   */
+  async cancelPrePickupWaybillOnDelhivery(trackingAwb: string): Promise<{
+    attempted: boolean;
+    delhiveryCancelled: boolean;
+    alreadyCancelled?: boolean;
+    message: string;
+    response?: any;
+  }> {
+    const cleanAwb = (trackingAwb || '').trim();
+    if (!cleanAwb || !/^\d{10,20}$/.test(cleanAwb)) {
+      return {
+        attempted: false,
+        delhiveryCancelled: false,
+        message: 'Local/non-Delhivery AWB voided in ERP.',
+      };
+    }
+
+    const config = await this.getOrCreateConfig();
+    const activeToken =
+      config.environment === 'production' ? config.productionApiToken : config.stagingApiToken;
+    if (!config.isActive || !activeToken?.trim()) {
+      return {
+        attempted: false,
+        delhiveryCancelled: false,
+        message: 'Delhivery live API token not active; order & label cancelled locally in ERP.',
+      };
+    }
+
+    try {
+      const { creds } = await this.getActiveCredentials();
+      const res = await this.delhiveryClient.cancelShipment(creds, cleanAwb);
+
+      const errText = String(
+        res?.error || res?.remark || res?.rmk || res?.message || '',
+      ).trim();
+      const lower = errText.toLowerCase();
+
+      if (res && res.status === false) {
+        if (lower.includes('already') && lower.includes('cancel')) {
+          return {
+            attempted: true,
+            delhiveryCancelled: true,
+            alreadyCancelled: true,
+            message: 'AWB was already cancelled on Delhivery portal.',
+            response: res,
+          };
+        }
+        if (
+          lower.includes('picked') ||
+          lower.includes('transit') ||
+          lower.includes('dispatch') ||
+          lower.includes('delivered') ||
+          lower.includes('rto') ||
+          lower.includes('cannot be cancel') ||
+          lower.includes('not allowed')
+        ) {
+          throw new BadRequestException(
+            `Cannot cancel from Billing Desk: Delhivery reports AWB ${cleanAwb} is already picked up or in transit (${errText}). Please sync tracking or handle via Courier Tracking RTO.`,
+          );
+        }
+        throw new BadRequestException(
+          `Delhivery rejected cancellation for AWB ${cleanAwb}: ${errText || 'Unknown Delhivery API error'}`,
+        );
+      }
+
+      return {
+        attempted: true,
+        delhiveryCancelled: true,
+        message: `Live Delhivery AWB ${cleanAwb} cancelled via Delhivery API.`,
+        response: res,
+      };
+    } catch (err: any) {
+      if (err instanceof BadRequestException) {
+        throw err;
+      }
+      const msg = String(err?.message || err || '');
+      const lower = msg.toLowerCase();
+      if (lower.includes('already') && lower.includes('cancel')) {
+        return {
+          attempted: true,
+          delhiveryCancelled: true,
+          alreadyCancelled: true,
+          message: 'AWB was already cancelled on Delhivery portal.',
+        };
+      }
+      if (
+        lower.includes('picked') ||
+        lower.includes('transit') ||
+        lower.includes('dispatch') ||
+        lower.includes('delivered')
+      ) {
+        throw new BadRequestException(
+          `Cannot cancel from Billing Desk: Delhivery reports AWB ${cleanAwb} has already left the warehouse (${msg}).`,
+        );
+      }
+      throw new BadRequestException(
+        `Could not cancel live Delhivery AWB ${cleanAwb} on Delhivery (${msg}). Please check Delhivery connectivity or retry.`,
+      );
+    }
+  }
+
+  async cancelShipment(shipmentId: string, user: AuthenticatedUser, reason?: string) {
     const shipment = await this.prisma.shipment.findUnique({
       where: { id: shipmentId },
       include: {
@@ -1032,6 +1137,14 @@ export class DelhiveryService {
     const isPrePickup =
       shipment.status === ShipmentStatus.MANIFESTED ||
       shipment.status === ShipmentStatus.NOT_PICKED;
+    const cleanReason = reason?.trim();
+    const instructionsText = isPrePickup
+      ? cleanReason
+        ? `Cancelled pre-pickup (${user.employeeCode}): ${cleanReason}`
+        : 'Cancelled pre-pickup via Delhivery API'
+      : cleanReason
+      ? `Cancelled in-transit to RTO (${user.employeeCode}): ${cleanReason}`
+      : 'Cancelled in-transit (converting to RTO)';
 
     await this.prisma.$transaction(async (tx) => {
       await tx.shipment.update({
@@ -1039,14 +1152,14 @@ export class DelhiveryService {
         data: {
           status: isPrePickup ? ShipmentStatus.CANCELLED : ShipmentStatus.RTO_IN_TRANSIT,
           delhiveryRawStatus: isPrePickup ? 'Cancelled' : 'RTO Initiated',
-          delhiveryInstructions: isPrePickup
-            ? 'Cancelled pre-pickup via Delhivery API'
-            : 'Cancelled in-transit (converting to RTO)',
+          delhiveryInstructions: instructionsText,
         },
       });
 
       if (isPrePickup) {
-        const cancelNote = `[DELHIVERY CANCELLED] AWB ${shipment.trackingAwb} cancelled pre-pickup via Delhivery API by ${user.employeeCode}. Removed from dispatch & stock restored.`;
+        const cancelNote = cleanReason
+          ? `[DELHIVERY CANCELLED] AWB ${shipment.trackingAwb} cancelled pre-pickup by ${user.employeeCode} — Reason: ${cleanReason}`
+          : `[DELHIVERY CANCELLED] AWB ${shipment.trackingAwb} cancelled pre-pickup via Delhivery API by ${user.employeeCode}. Removed from dispatch & stock restored.`;
         const existingNotes = shipment.order.notes || '';
         const nextNotes = existingNotes.includes(cancelNote)
           ? existingNotes
@@ -1084,7 +1197,7 @@ export class DelhiveryService {
                   type: InventoryTxType.ORDER_CANCELLED,
                   quantity: item.quantity,
                   balanceAfter: newAvailable,
-                  notes: `Pre-pickup Delhivery shipment ${shipment.trackingAwb} cancelled for Order ${shipment.order.orderNumber}`,
+                  notes: `Pre-pickup Delhivery shipment ${shipment.trackingAwb} cancelled for Order ${shipment.order.orderNumber}${cleanReason ? ` (${cleanReason})` : ''}`,
                 },
               });
             }
@@ -1098,7 +1211,7 @@ export class DelhiveryService {
           action: 'DELHIVERY_SHIPMENT_CANCELLED',
           entityType: 'Shipment',
           entityId: shipment.id,
-          newState: { waybill: shipment.trackingAwb, isPrePickup, response: res },
+          newState: { waybill: shipment.trackingAwb, isPrePickup, reason: cleanReason || null, response: res },
         },
       });
     });
@@ -1107,7 +1220,7 @@ export class DelhiveryService {
       await this.notifyOrderCancelledOnDelhivery(
         shipment.order,
         shipment.trackingAwb,
-        'Cancelled pre-pickup via Delhivery API',
+        cleanReason || 'Cancelled pre-pickup via Delhivery API',
       );
     }
 
@@ -1115,6 +1228,7 @@ export class DelhiveryService {
       cancelled: true,
       waybill: shipment.trackingAwb,
       newStatus: isPrePickup ? ShipmentStatus.CANCELLED : ShipmentStatus.RTO_IN_TRANSIT,
+      reason: cleanReason || null,
       delhiveryResponse: res,
     };
   }

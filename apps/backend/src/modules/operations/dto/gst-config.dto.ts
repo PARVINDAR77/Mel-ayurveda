@@ -1,4 +1,15 @@
-import { IsBoolean, IsEnum, IsNumber, IsOptional, IsString, Max, Min } from 'class-validator';
+import {
+  IsBoolean,
+  IsEnum,
+  IsNotEmpty,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+} from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { GstCalculationMode } from '@prisma/client';
@@ -67,4 +78,16 @@ export class GenerateInvoiceWithGstDto {
   @IsOptional()
   @IsBoolean()
   roundOffEnabled?: boolean;
+}
+
+export class CancelBillingOrderDto {
+  @ApiProperty({
+    description: 'Mandatory cancellation reason / remark explaining why the order is cancelled at the Billing Desk',
+    example: 'Customer called to cancel order before dispatch',
+  })
+  @IsString()
+  @IsNotEmpty({ message: 'Cancellation reason / remark is required.' })
+  @MinLength(3, { message: 'Please provide a valid cancellation remark (at least 3 characters).' })
+  @MaxLength(500)
+  reason!: string;
 }

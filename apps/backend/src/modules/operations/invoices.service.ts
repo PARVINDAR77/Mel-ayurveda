@@ -17,6 +17,7 @@ import {
   NotificationType,
   InventoryTxType,
   GstCalculationMode,
+  ShipmentStatus,
 } from '@prisma/client';
 import { GenerateInvoiceWithGstDto, UpdateGstConfigDto } from './dto/gst-config.dto';
 import {
@@ -1005,6 +1006,261 @@ export class InvoicesService {
   }
 
   /**
+   * Billing Desk Order Cancellation (Queue OR Billed/Manifested Pre-Pickup) with mandatory remark:
+   * - Validates pre-pickup state (blocks if courier already picked up / in-transit / delivered)
+   * - Automatically cancels live Delhivery AWB pre-pickup when present
+   * - Marks Order & Shipment CANCELLED, records [BILLING CANCELLED by <EMP_CODE>]: <reason>
+   * - Idempotently restores reserved warehouse stock back to available
+   * - Notifies the exact Salesperson who booked the order + Super Admin & Management
+   */
+  async cancelOrderFromBilling(
+    orderId: string,
+    reason: string,
+    user: AuthenticatedUser,
+  ) {
+    const cleanReason = (reason || '').trim();
+    if (cleanReason.length < 3) {
+      throw new BadRequestException(
+        'Please provide a cancellation reason / remark (at least 3 characters).',
+      );
+    }
+
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      include: {
+        items: { include: { product: { select: { id: true, name: true, sku: true } } } },
+        customer: {
+          include: {
+            convertedFrom: { select: { id: true, assignedToId: true } },
+          },
+        },
+        invoice: true,
+        shipment: true,
+      },
+    });
+
+    if (!order) {
+      throw new NotFoundException(`Order with ID ${orderId} not found`);
+    }
+
+    if (
+      order.status === OrderStatus.CANCELLED ||
+      order.shipment?.status === ShipmentStatus.CANCELLED
+    ) {
+      throw new BadRequestException(`Order ${order.orderNumber} is already cancelled.`);
+    }
+
+    if (order.status === OrderStatus.DELIVERED || order.status === OrderStatus.RETURNED) {
+      throw new BadRequestException(
+        `Cannot cancel Order ${order.orderNumber} from Billing Desk because it is already ${order.status}.`,
+      );
+    }
+
+    const prePickupStatuses: ShipmentStatus[] = [
+      ShipmentStatus.MANIFESTED,
+      ShipmentStatus.NOT_PICKED,
+    ];
+
+    if (order.shipment) {
+      if (!prePickupStatuses.includes(order.shipment.status)) {
+        throw new BadRequestException(
+          `Cannot cancel Order ${order.orderNumber} from Billing Desk because consignment ${order.shipment.trackingAwb} is already ${order.shipment.status.replace(/_/g, ' ')}. Please manage it from Courier Tracking / RTO.`,
+        );
+      }
+    } else if (order.status === OrderStatus.SHIPPED) {
+      throw new BadRequestException(
+        `Cannot cancel Order ${order.orderNumber} because it is already marked SHIPPED without a pre-pickup shipment record.`,
+      );
+    }
+
+    // Cancel live Delhivery AWB pre-pickup first so ERP & one.delhivery.com stay 100% synchronized
+    let delhiveryResult: {
+      attempted: boolean;
+      delhiveryCancelled: boolean;
+      alreadyCancelled?: boolean;
+      message: string;
+      response?: any;
+    } = {
+      attempted: false,
+      delhiveryCancelled: false,
+      message: 'No Delhivery shipment manifested for this order.',
+    };
+
+    const isDelhiveryShipment =
+      Boolean(order.shipment?.trackingAwb) &&
+      (!order.shipment?.courierPartner ||
+        order.shipment.courierPartner.toLowerCase().includes('delhivery'));
+
+    if (order.shipment?.trackingAwb && isDelhiveryShipment && this.delhiveryService) {
+      delhiveryResult = await this.delhiveryService.cancelPrePickupWaybillOnDelhivery(
+        order.shipment.trackingAwb,
+      );
+    }
+
+    const cancelRemarkLine = `[BILLING CANCELLED by ${user.employeeCode}]: ${cleanReason}`;
+    const existingNotes = order.notes || '';
+    const nextNotes = existingNotes.includes(cancelRemarkLine)
+      ? existingNotes
+      : [existingNotes, cancelRemarkLine].filter(Boolean).join('\n');
+
+    const { cancelledOrder, restockedItems } = await this.prisma.$transaction(async (tx) => {
+      // 1. Mark Shipment CANCELLED & store Billing remark when shipment exists
+      if (order.shipment) {
+        await tx.shipment.update({
+          where: { id: order.shipment.id },
+          data: {
+            status: ShipmentStatus.CANCELLED,
+            delhiveryRawStatus: 'Cancelled',
+            delhiveryInstructions: `Cancelled by Billing (${user.employeeCode}): ${cleanReason}`,
+          },
+        });
+      }
+
+      // 2. Mark Order CANCELLED & persist structured remark in notes
+      const updatedOrder = await tx.order.update({
+        where: { id: order.id },
+        data: {
+          status: OrderStatus.CANCELLED,
+          notes: nextNotes,
+        },
+      });
+
+      // 3. Idempotent Warehouse Stock Restoration (never double-restocks on repeat/prior cancellations)
+      const restocked: Array<{ productId: string; productName: string; quantity: number }> = [];
+      if (order.status !== OrderStatus.DRAFT && Array.isArray(order.items)) {
+        for (const item of order.items) {
+          const inv = await tx.inventory.findUnique({
+            where: { productId: item.productId },
+          });
+          if (!inv) continue;
+
+          const alreadyRestocked = await tx.inventoryTransaction.findFirst({
+            where: {
+              inventoryId: inv.id,
+              type: InventoryTxType.ORDER_CANCELLED,
+              notes: { contains: order.orderNumber },
+            },
+          });
+
+          if (!alreadyRestocked) {
+            const newAvailable = inv.availableQuantity + item.quantity;
+            const newReserved = Math.max(0, inv.reservedQuantity - item.quantity);
+
+            await tx.inventory.update({
+              where: { id: inv.id },
+              data: {
+                availableQuantity: newAvailable,
+                reservedQuantity: newReserved,
+              },
+            });
+
+            await tx.inventoryTransaction.create({
+              data: {
+                inventoryId: inv.id,
+                type: InventoryTxType.ORDER_CANCELLED,
+                quantity: item.quantity,
+                balanceAfter: newAvailable,
+                notes: `Billing cancelled Order ${order.orderNumber} (${user.employeeCode}): ${cleanReason}`,
+              },
+            });
+
+            restocked.push({
+              productId: item.productId,
+              productName: item.product?.name || item.productId,
+              quantity: item.quantity,
+            });
+          }
+        }
+      }
+
+      // 4. Immutable Audit Log
+      await tx.auditLog.create({
+        data: {
+          userId: user.id,
+          action: 'BILLING_ORDER_CANCELLED',
+          entityType: 'Order',
+          entityId: order.id,
+          oldState: {
+            orderStatus: order.status,
+            shipmentStatus: order.shipment?.status || null,
+            invoiceNumber: order.invoice?.invoiceNumber || null,
+            trackingAwb: order.shipment?.trackingAwb || null,
+          },
+          newState: {
+            orderNumber: order.orderNumber,
+            orderStatus: OrderStatus.CANCELLED,
+            shipmentStatus: order.shipment ? ShipmentStatus.CANCELLED : null,
+            invoiceNumber: order.invoice?.invoiceNumber || null,
+            trackingAwb: order.shipment?.trackingAwb || null,
+            reason: cleanReason,
+            cancelledBy: user.employeeCode,
+            delhiveryCancelled: delhiveryResult.delhiveryCancelled,
+            delhiveryMessage: delhiveryResult.message,
+            restockedItems: restocked,
+          },
+        },
+      });
+
+      return { cancelledOrder: updatedOrder, restockedItems: restocked };
+    });
+
+    // 5. Real-time notifications to exact Salesperson + Admin / Courier Tracking
+    try {
+      const clientName = order.customer?.fullName || 'Customer';
+      const awbSuffix = order.shipment?.trackingAwb
+        ? ` (AWB: ${order.shipment.trackingAwb})`
+        : '';
+
+      const salesUserIds = new Set<string>();
+      if (order.createdById) salesUserIds.add(order.createdById);
+      if (order.customer?.convertedFrom?.assignedToId) {
+        salesUserIds.add(order.customer.convertedFrom.assignedToId);
+      }
+
+      for (const salesUserId of salesUserIds) {
+        await this.notificationsService.createNotification({
+          userId: salesUserId,
+          title: `❌ Order ${order.orderNumber} Cancelled by Billing`,
+          message: `Order for ${clientName}${awbSuffix} was cancelled at Billing Desk (${user.employeeCode}). Reason: ${cleanReason}. Label voided & warehouse stock restored.`,
+          type: NotificationType.WARNING,
+          link: `/sales/orders?status=CANCELLED`,
+        });
+      }
+
+      await this.notificationsService.dispatchToRole(
+        [RoleType.SUPER_ADMIN, RoleType.MANAGEMENT],
+        {
+          title: `❌ Billing Cancelled Order: ${order.orderNumber}`,
+          message: `${clientName}${awbSuffix} cancelled by ${user.employeeCode}. Reason: ${cleanReason}. Removed from Dispatch & stock restored.`,
+          type: NotificationType.WARNING,
+          link: `/billing?tab=history`,
+        },
+      );
+    } catch (notifErr) {
+      this.logger.warn(
+        `Failed dispatching billing cancellation alerts for ${order.orderNumber}: ${notifErr}`,
+      );
+    }
+
+    this.logger.log(
+      `Order ${order.orderNumber} cancelled from Billing Desk by ${user.employeeCode} (Delhivery cancelled: ${delhiveryResult.delhiveryCancelled}, Restocked SKUs: ${restockedItems.length}). Reason: ${cleanReason}`,
+    );
+
+    return {
+      cancelled: true,
+      orderId: cancelledOrder.id,
+      orderNumber: order.orderNumber,
+      invoiceNumber: order.invoice?.invoiceNumber || null,
+      trackingAwb: order.shipment?.trackingAwb || null,
+      reason: cleanReason,
+      cancelledBy: user.employeeCode,
+      delhiveryCancelled: delhiveryResult.delhiveryCancelled,
+      delhiveryMessage: delhiveryResult.message,
+      restockedItems,
+    };
+  }
+
+  /**
    * KPI metrics for the Billing Workspace
    */
   async getBillingStats() {
@@ -1017,6 +1273,7 @@ export class InvoicesService {
       totalInvoicedRevenue,
       lowStockAlerts,
       totalInvoicesCount,
+      cancelledInvoicesCount,
       totalInventoryCount,
       gstConfig,
     ] = await Promise.all([
@@ -1029,9 +1286,13 @@ export class InvoicesService {
       this.prisma.invoice.count({
         where: {
           issuedAt: { gte: today },
+          order: { status: { not: OrderStatus.CANCELLED } },
         },
       }),
       this.prisma.invoice.aggregate({
+        where: {
+          order: { status: { not: OrderStatus.CANCELLED } },
+        },
         _sum: { grandTotal: true, totalTax: true },
       }),
       this.prisma.inventory.count({
@@ -1040,6 +1301,11 @@ export class InvoicesService {
         },
       }),
       this.prisma.invoice.count(),
+      this.prisma.invoice.count({
+        where: {
+          order: { status: OrderStatus.CANCELLED },
+        },
+      }),
       this.prisma.inventory.count(),
       this.getGstConfig(),
     ]);
@@ -1051,6 +1317,7 @@ export class InvoicesService {
       totalCollectedGst: Number(totalInvoicedRevenue._sum.totalTax || 0),
       lowStockAlerts,
       totalInvoicesCount,
+      cancelledInvoicesCount,
       totalInventoryCount,
       gstConfig,
     };

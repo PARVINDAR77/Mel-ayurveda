@@ -1,7 +1,11 @@
 import { Body, Controller, Get, Patch, Post, Put, Param, Query, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { InvoicesService } from './invoices.service';
-import { GenerateInvoiceWithGstDto, UpdateGstConfigDto } from './dto/gst-config.dto';
+import {
+  CancelBillingOrderDto,
+  GenerateInvoiceWithGstDto,
+  UpdateGstConfigDto,
+} from './dto/gst-config.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -124,6 +128,21 @@ export class InvoicesController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.invoicesService.recalculateInvoiceGst(id, dto, user);
+  }
+
+  @Post('orders/:orderId/cancel')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.BILLING_EXECUTIVE)
+  @ApiOperation({
+    summary:
+      'Billing Desk: Cancel a pre-pickup order (Queue or Billed/Manifested) with mandatory remark, live Delhivery AWB cancellation & stock restoration',
+  })
+  @ApiResponse({ status: 201, description: 'Order cancelled, Delhivery AWB voided, and warehouse stock restored' })
+  async cancelOrderFromBilling(
+    @Param('orderId') orderId: string,
+    @Body() dto: CancelBillingOrderDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.invoicesService.cancelOrderFromBilling(orderId, dto.reason, user);
   }
 
   @Get()

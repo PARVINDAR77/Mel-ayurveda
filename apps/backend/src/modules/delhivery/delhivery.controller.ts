@@ -169,8 +169,9 @@ export class DelhiveryController {
   async cancelShipment(
     @Param('shipmentId') shipmentId: string,
     @CurrentUser() user: AuthenticatedUser,
+    @Body('reason') reason?: string,
   ) {
-    return this.delhiveryService.cancelShipment(shipmentId, user);
+    return this.delhiveryService.cancelShipment(shipmentId, user, reason);
   }
 
   // Step 6: Live Tracking Sync, Webhook Diagnostics & Timeline
