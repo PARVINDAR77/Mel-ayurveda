@@ -18,7 +18,6 @@ import {
   AlertCircle,
   ArrowRight,
   TrendingUp,
-  Flame,
   PhoneForwarded,
   Truck,
   ExternalLink,
@@ -32,8 +31,6 @@ export default function SalesDashboardPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-
-  const DAILY_CALL_QUOTA = 30;
 
   const fetchData = async () => {
     try {
@@ -58,9 +55,6 @@ export default function SalesDashboardPage() {
   useEffect(() => {
     fetchData();
   }, []);
-
-  const callsToday = data?.todayActivity?.callsLoggedToday ?? 0;
-  const quotaPercent = Math.min(100, Math.round((callsToday / DAILY_CALL_QUOTA) * 100));
 
   return (
     <div className="space-y-6">
@@ -121,42 +115,6 @@ export default function SalesDashboardPage() {
           </button>
         </div>
       )}
-
-      {/* Daily Calling Target Quota Card */}
-      <div className="rounded-2xl border border-forest-200 bg-gradient-to-r from-forest-900 to-forest-800 p-6 text-white shadow-md">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Flame className="h-5 w-5 text-amber-400" />
-              <span className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                Daily Consultation Quota
-              </span>
-            </div>
-            <h3 className="text-xl font-bold text-white">
-              {callsToday} / {DAILY_CALL_QUOTA} Consultations Completed Today
-            </h3>
-            <p className="text-xs text-slate-300">
-              {callsToday >= DAILY_CALL_QUOTA
-                ? 'Target achieved! Outstanding consistency.'
-                : `${DAILY_CALL_QUOTA - callsToday} calls remaining to meet your daily target.`}
-            </p>
-          </div>
-
-          <div className="flex items-center gap-4">
-            <div className="text-right">
-              <span className="text-3xl font-black text-amber-400">{quotaPercent}%</span>
-              <span className="block text-[10px] uppercase font-bold text-slate-300">Target Progress</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="mt-4 h-3 w-full overflow-hidden rounded-full bg-forest-950/60 p-0.5">
-          <div
-            className="h-full rounded-full bg-gradient-to-r from-amber-400 to-emerald-400 transition-all duration-500 shadow-sm"
-            style={{ width: `${quotaPercent}%` }}
-          />
-        </div>
-      </div>
 
       {/* StatCards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
