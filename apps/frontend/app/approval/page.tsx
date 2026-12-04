@@ -163,66 +163,8 @@ export default function ApprovalDashboardPage() {
         />
       </div>
 
-      {/* Main Grid: Disease Categories & Pending Approval Queue */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left Column: Disease Categories & Treatment Distribution */}
-        <Card className="lg:col-span-1">
-          <CardHeader>
-            <CardTitle>Disease Categories</CardTitle>
-            <CardDescription>
-              Top requested Ayurvedic treatment indications
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {isLoading ? (
-              <div className="py-6 text-center text-xs text-slate-400">Loading categories...</div>
-            ) : !data?.diseaseCategories || data.diseaseCategories.length === 0 ? (
-              <div className="py-6 text-center text-xs text-slate-400">No categories recorded</div>
-            ) : (
-              data.diseaseCategories.map((cat: any) => (
-                <div key={cat.id} className="flex items-center justify-between py-2 border-b border-slate-100 text-xs">
-                  <div>
-                    <span className="font-semibold text-slate-800">{cat.name}</span>
-                    <span className="block text-[10px] text-slate-400">
-                      {cat.productsCount} formulations registered
-                    </span>
-                  </div>
-                  <Badge variant="slate" className="font-mono text-[10px]">
-                    {cat.code || 'MEL'}
-                  </Badge>
-                </div>
-              ))
-            )}
-
-            {/* Decisions Summary */}
-            <div className="pt-3 border-t border-slate-100 space-y-2">
-              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                Today&apos;s Review Breakdown
-              </p>
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-emerald-700 font-semibold">Approved for Conversion</span>
-                <span className="font-mono font-bold text-emerald-800">
-                  {data?.todayActivity?.approvedToday ?? 0}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-red-700 font-semibold">Rejected Commercials</span>
-                <span className="font-mono font-bold text-red-800">
-                  {data?.todayActivity?.rejectedToday ?? 0}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-blue-700 font-semibold">Sent Back to Reviewer</span>
-                <span className="font-mono font-bold text-blue-800">
-                  {data?.todayActivity?.sendBackToday ?? 0}
-                </span>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Right Column: Pending Sign-Off Preview Table */}
-        <Card className="lg:col-span-2">
+      {/* Pending Sign-Off Preview Table */}
+      <Card>
           <CardHeader>
             <div className="flex items-center justify-between">
               <div>
@@ -309,7 +251,6 @@ export default function ApprovalDashboardPage() {
             </div>
           </CardContent>
         </Card>
-      </div>
     </div>
   );
 }
