@@ -1,31 +1,47 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { apiClient, getErrorMessage } from '../../lib/api-client';
 import { StatCard } from '../../components/ui/stat-card';
-import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '../../components/ui/card';
+import { Card, CardHeader, CardTitle, CardContent } from '../../components/ui/card';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
+import { ExportButton } from '../../components/ui/export-button';
+import { BulkActionBar } from '../../components/ui/bulk-action-bar';
+import { useBulkSelection, runBulkBatch } from '../../hooks/use-bulk-selection';
+import { ExcelColumnDef } from '../../lib/export-excel';
+import { PendingSheetImportModal } from '../../components/approval/pending-sheet-import-modal';
+import { resolvePendingSheetCellValue } from '../../lib/pending-sheet-utils';
 import {
   CheckCircle2,
-  XCircle,
-  RotateCcw,
   RefreshCw,
   AlertCircle,
   ArrowRight,
-  TrendingUp,
   Package,
   FileCheck,
+  UploadCloud,
+  FileSpreadsheet,
+  Search,
+  Table2,
+  List,
+  X,
 } from 'lucide-react';
 
 export default function ApprovalDashboardPage() {
   const [data, setData] = useState<any>(null);
   const [queue, setQueue] = useState<any[]>([]);
+  const [activeSheetHeaders, setActiveSheetHeaders] = useState<string[]>([]);
+  const [activeSheetFileName, setActiveSheetFileName] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'SHEET' | 'STANDARD'>('SHEET');
+  const [sheetSearch, setSheetSearch] = useState('');
+  const [isImportOpen, setIsImportOpen] = useState(false);
+
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
+  const [isBulkApproving, setIsBulkApproving] = useState(false);
 
   const fetchDashboard = async () => {
     try {
@@ -33,11 +49,15 @@ export default function ApprovalDashboardPage() {
       setError(null);
       const [analyticsRes, queueRes] = await Promise.all([
         apiClient.get('/analytics/dashboard/approval'),
-        apiClient.get('/approvals/queue?limit=5'),
+        apiClient.get('/approvals/queue?limit=150'),
       ]);
 
       setData(analyticsRes.data);
-      setQueue(queueRes.data?.data || queueRes.data || []);
+      const rows = queueRes.data?.data || queueRes.data || [];
+      const meta = queueRes.data?.meta || {};
+      setQueue(rows);
+      setActiveSheetHeaders(Array.isArray(meta.activeSheetHeaders) ? meta.activeSheetHeaders : []);
+      setActiveSheetFileName(meta.activeSheetFileName || null);
     } catch (err: any) {
       setError(getErrorMessage(err));
     } finally {
@@ -54,7 +74,7 @@ export default function ApprovalDashboardPage() {
         decisionReason: 'CLINICAL_VERIFIED_PRICING_CLEARED',
         officerNotes: 'Medically cross-verified and commercially approved for order fulfillment',
       });
-      setSuccessMsg(`Lead ${req.lead?.leadCode || req.leadId?.slice(0, 8)} approved and cleared successfully!`);
+      setSuccessMsg(`Lead ${req.lead?.leadCode || req.leadId?.slice(0, 8)} approved and moved to Billing Queue!`);
       fetchDashboard();
     } catch (err: any) {
       setError(getErrorMessage(err));
@@ -66,6 +86,101 @@ export default function ApprovalDashboardPage() {
   useEffect(() => {
     fetchDashboard();
   }, []);
+
+  const useExcelSheetView = activeSheetHeaders.length > 0 && viewMode === 'SHEET';
+
+  const filteredQueue = useMemo(() => {
+    if (!sheetSearch.trim()) return queue;
+    const q = sheetSearch.trim().toLowerCase();
+    return queue.filter((req: any, idx: number) => {
+      if (
+        (req.lead?.leadCode || '').toLowerCase().includes(q) ||
+        (req.lead?.customerName || '').toLowerCase().includes(q) ||
+        (req.lead?.phoneNumber || '').toLowerCase().includes(q) ||
+        (req.lead?.productInterest || '').toLowerCase().includes(q)
+      ) {
+        return true;
+      }
+      if (useExcelSheetView) {
+        return activeSheetHeaders.some((header, colIdx) =>
+          resolvePendingSheetCellValue(req, header, colIdx, activeSheetHeaders, idx)
+            .toLowerCase()
+            .includes(q),
+        );
+      }
+      return false;
+    });
+  }, [queue, sheetSearch, useExcelSheetView, activeSheetHeaders]);
+
+  const {
+    selectedIds,
+    selectedItems,
+    isAllSelected,
+    isIndeterminate,
+    toggleOne,
+    toggleAll,
+    selectAll,
+    clearSelection,
+  } = useBulkSelection(filteredQueue);
+
+  const handleBulkApprove = async () => {
+    if (selectedItems.length === 0) return;
+    if (!window.confirm(`Approve ${selectedItems.length} selected Pending Sheet row(s) and unlock for Billing?`)) {
+      return;
+    }
+    setIsBulkApproving(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(selectedItems, async (req: any) => {
+        if (!req.officerId) {
+          await apiClient.patch(`/approvals/${req.id}/claim`, {}).catch(() => {});
+        }
+        return apiClient.post(`/approvals/${req.id}/decide`, {
+          decision: 'APPROVE',
+          decisionReason: 'CLINICAL_VERIFIED_PRICING_CLEARED',
+          officerNotes: 'Bulk verified and approved from Pending Sheet.',
+        });
+      });
+      setSuccessMsg(
+        `Bulk approved ${res.succeeded} row(s) into Billing Queue${res.failed ? ` (${res.failed} failed)` : ''}.`,
+      );
+      clearSelection();
+      fetchDashboard();
+    } finally {
+      setIsBulkApproving(false);
+    }
+  };
+
+  const exportColumns: ExcelColumnDef[] = useMemo(() => {
+    if (useExcelSheetView) {
+      return activeSheetHeaders.map((header, colIdx) => ({
+        header,
+        accessor: (req: any) => {
+          const rowIdx = filteredQueue.indexOf(req);
+          const val = resolvePendingSheetCellValue(
+            req,
+            header,
+            colIdx,
+            activeSheetHeaders,
+            rowIdx >= 0 ? rowIdx : 0,
+          );
+          return val === '—' ? '' : val;
+        },
+      }));
+    }
+    return [
+      { header: 'Lead Code', accessor: (req: any) => req.lead?.leadCode || '' },
+      { header: 'Customer Name', accessor: (req: any) => req.lead?.customerName || '' },
+      { header: 'Mobile', accessor: (req: any) => req.lead?.phoneNumber || '' },
+      { header: 'Medicine / Product Inquiry', accessor: (req: any) => req.lead?.productInterest || '' },
+      { header: 'Priority', accessor: (req: any) => req.lead?.priority || 'NORMAL' },
+      {
+        header: 'Forwarded',
+        accessor: (req: any) =>
+          req.createdAt ? new Date(req.createdAt).toLocaleString('en-IN') : '',
+      },
+    ];
+  }, [useExcelSheetView, activeSheetHeaders, filteredQueue]);
 
   return (
     <div className="space-y-6">
@@ -86,7 +201,7 @@ export default function ApprovalDashboardPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
             size="sm"
@@ -95,6 +210,15 @@ export default function ApprovalDashboardPage() {
             icon={<RefreshCw className="h-3.5 w-3.5" />}
           >
             Refresh
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setIsImportOpen(true)}
+            icon={<UploadCloud className="h-3.5 w-3.5 text-teal-700" />}
+            className="border-teal-300 bg-teal-50/70 text-teal-900 hover:bg-teal-100 font-bold"
+          >
+            + Import Excel Sheet
           </Button>
           <Link href="/approval/queue">
             <Button
@@ -154,66 +278,225 @@ export default function ApprovalDashboardPage() {
         />
       </div>
 
-      {/* Pending Sign-Off Preview Table */}
+      {/* Pending Sheet Table (ACTION Pinned First + Dynamic Excel Sheet Headers) */}
       <Card>
-          <CardHeader>
-            <div className="flex items-center justify-between">
-              <div>
-                <CardTitle>Pending Sheet</CardTitle>
+        <CardHeader className="space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle>Pending Sheet</CardTitle>
+              {activeSheetFileName && activeSheetHeaders.length > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 border border-teal-200 px-2.5 py-0.5 text-[11px] font-bold text-teal-900">
+                  <FileSpreadsheet className="h-3 w-3 text-teal-700" />
+                  <span>{activeSheetFileName}</span>
+                  <span className="text-teal-600">&bull; {activeSheetHeaders.length} cols</span>
+                </span>
+              )}
+              <span className="rounded-full bg-slate-100 border border-slate-200 px-2 py-0.5 text-[11px] font-mono font-bold text-slate-700">
+                {filteredQueue.length} row{filteredQueue.length === 1 ? '' : 's'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Quick Search */}
+              <div className="relative min-w-[200px]">
+                <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2" />
+                <input
+                  type="text"
+                  value={sheetSearch}
+                  onChange={(e) => setSheetSearch(e.target.value)}
+                  placeholder="Search sheet data..."
+                  className="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                />
+                {sheetSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setSheetSearch('')}
+                    className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
+
+              {/* View Mode Toggle when Excel headers exist */}
+              {activeSheetHeaders.length > 0 && (
+                <div className="flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('SHEET')}
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-bold transition cursor-pointer ${
+                      viewMode === 'SHEET'
+                        ? 'bg-emerald-800 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Table2 className="h-3 w-3" />
+                    Excel Columns
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('STANDARD')}
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-bold transition cursor-pointer ${
+                      viewMode === 'STANDARD'
+                        ? 'bg-emerald-800 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <List className="h-3 w-3" />
+                    Standard
+                  </button>
+                </div>
+              )}
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setIsImportOpen(true)}
+                icon={<UploadCloud className="h-3.5 w-3.5 text-teal-700" />}
+                className="border-teal-300 bg-teal-50/70 text-teal-900 hover:bg-teal-100 font-bold"
+              >
+                Import Excel
+              </Button>
+
+              <ExportButton
+                data={selectedItems.length > 0 ? selectedItems : filteredQueue}
+                columns={exportColumns}
+                fileName={
+                  selectedItems.length > 0
+                    ? 'Melayurveda_Pending_Sheet_Selected'
+                    : 'Melayurveda_Pending_Sheet'
+                }
+                sheetName="Pending Sheet"
+                label={selectedItems.length > 0 ? `Export Selected` : 'Export Excel'}
+              />
+
               <Link href="/approval/queue">
                 <Button variant="primary" size="sm" icon={<ArrowRight className="h-3.5 w-3.5" />}>
                   Full Approval Queue
                 </Button>
               </Link>
             </div>
-          </CardHeader>
-          <CardContent>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase tracking-wider">
-                  <tr>
-                    <th className="px-3 py-3">Lead Code</th>
-                    <th className="px-3 py-3">Customer Name</th>
-                    <th className="px-3 py-3">Medicine / Product Inquiry</th>
-                    <th className="px-3 py-3">Priority</th>
-                    <th className="px-3 py-3">Forwarded</th>
-                    <th className="px-3 py-3 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-slate-700">
-                  {isLoading ? (
-                    <tr>
-                      <td colSpan={6} className="py-8 text-center text-slate-400">
-                        Loading verification queue...
-                      </td>
-                    </tr>
-                  ) : queue.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className="py-8 text-center text-slate-400">
-                        Zero pending approvals! All product verification dossiers signed off.
-                      </td>
-                    </tr>
+          </div>
+
+          {selectedIds.length > 0 && (
+            <BulkActionBar
+              selectedCount={selectedIds.length}
+              totalSelectableCount={filteredQueue.length}
+              onSelectAll={selectAll}
+              itemLabel="row"
+              onClear={clearSelection}
+              exportConfig={{
+                data: selectedItems,
+                columns: exportColumns,
+                fileName: 'Melayurveda_Pending_Sheet_Selected',
+                sheetName: 'Pending Sheet',
+              }}
+            >
+              <button
+                type="button"
+                disabled={isBulkApproving}
+                onClick={handleBulkApprove}
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1.5 text-[11px] font-bold transition disabled:opacity-50 cursor-pointer"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                {isBulkApproving ? 'Approving...' : `Approve Selected (${selectedIds.length})`}
+              </button>
+            </BulkActionBar>
+          )}
+        </CardHeader>
+
+        <CardContent>
+          <div className="overflow-x-auto rounded-xl border border-slate-200/80">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold uppercase tracking-wider">
+                <tr>
+                  {/* Checkbox + ACTION pinned FIRST on the far left */}
+                  <th className="px-3 py-3 w-10 text-center sticky left-0 z-20 bg-slate-50">
+                    <input
+                      type="checkbox"
+                      checked={isAllSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = isIndeterminate;
+                      }}
+                      onChange={toggleAll}
+                      className="h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 cursor-pointer"
+                      aria-label="Select all rows"
+                    />
+                  </th>
+                  <th className="px-3 py-3 sticky left-10 z-20 bg-emerald-50/90 text-emerald-950 border-r border-slate-200 whitespace-nowrap">
+                    Action
+                  </th>
+
+                  {useExcelSheetView ? (
+                    activeSheetHeaders.map((header, idx) => (
+                      <th key={`${header}-${idx}`} className="px-3 py-3 whitespace-nowrap">
+                        {header}
+                      </th>
+                    ))
                   ) : (
-                    queue.map((req: any) => (
-                      <tr key={req.id} className="hover:bg-slate-50/70 transition">
-                        <td className="px-3 py-2.5 font-mono font-bold text-slate-900">
-                          {req.lead?.leadCode || req.leadId?.slice(0, 8)}
+                    <>
+                      <th className="px-3 py-3 whitespace-nowrap">Lead Code</th>
+                      <th className="px-3 py-3 whitespace-nowrap">Customer Name</th>
+                      <th className="px-3 py-3 whitespace-nowrap">Medicine / Product Inquiry</th>
+                      <th className="px-3 py-3 whitespace-nowrap">Priority</th>
+                      <th className="px-3 py-3 whitespace-nowrap">Forwarded</th>
+                    </>
+                  )}
+                </tr>
+              </thead>
+
+              <tbody className="divide-y divide-slate-100 text-slate-700">
+                {isLoading ? (
+                  <tr>
+                    <td
+                      colSpan={useExcelSheetView ? activeSheetHeaders.length + 2 : 7}
+                      className="py-10 text-center text-slate-400"
+                    >
+                      Loading pending sheet...
+                    </td>
+                  </tr>
+                ) : filteredQueue.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={useExcelSheetView ? activeSheetHeaders.length + 2 : 7}
+                      className="py-10 text-center text-slate-400"
+                    >
+                      {sheetSearch
+                        ? 'No matching rows found in Pending Sheet.'
+                        : 'Zero pending rows! Click "Import Excel" to upload an Excel sheet or wait for new Sales deals.'}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredQueue.map((req: any, rowIdx: number) => {
+                    const isChecked = selectedIds.includes(req.id);
+                    return (
+                      <tr
+                        key={req.id}
+                        className={`transition ${
+                          isChecked ? 'bg-emerald-50/60' : 'hover:bg-slate-50/70'
+                        }`}
+                      >
+                        {/* Checkbox (Sticky Far Left) */}
+                        <td
+                          className={`px-3 py-2.5 text-center sticky left-0 z-10 ${
+                            isChecked ? 'bg-emerald-50' : 'bg-white'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => toggleOne(req.id)}
+                            className="h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 cursor-pointer"
+                          />
                         </td>
-                        <td className="px-3 py-2.5 font-semibold text-slate-900">
-                          {req.lead?.customerName || 'Customer'}
-                        </td>
-                        <td className="px-3 py-2.5 text-slate-600">
-                          {req.lead?.productInterest || 'Ayurvedic Product'}
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <Badge variant="priority">{req.lead?.priority || 'NORMAL'}</Badge>
-                        </td>
-                        <td className="px-3 py-2.5 font-mono text-[11px] text-slate-500">
-                          {new Date(req.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                        </td>
-                        <td className="px-3 py-2.5 text-right">
-                          <div className="flex items-center justify-end gap-1.5">
+
+                        {/* ACTION Column FIRST (Sticky Next to Checkbox) */}
+                        <td
+                          className={`px-3 py-2.5 sticky left-10 z-10 border-r border-slate-200 whitespace-nowrap ${
+                            isChecked ? 'bg-emerald-50' : 'bg-white'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5">
                             <Button
                               variant="primary"
                               size="sm"
@@ -226,19 +509,76 @@ export default function ApprovalDashboardPage() {
                             </Button>
                             <Link href="/approval/queue">
                               <Button variant="outline" size="sm" className="text-xs px-2 py-1 h-7">
-                                Verify & Sign
+                                Verify &amp; Sign
                               </Button>
                             </Link>
                           </div>
                         </td>
+
+                        {/* Dynamic Excel Columns OR Default CRM Columns */}
+                        {useExcelSheetView ? (
+                          activeSheetHeaders.map((header, colIdx) => {
+                            const cellVal = resolvePendingSheetCellValue(
+                              req,
+                              header,
+                              colIdx,
+                              activeSheetHeaders,
+                              rowIdx,
+                            );
+                            return (
+                              <td
+                                key={`${req.id}-${colIdx}`}
+                                className="px-3 py-2.5 whitespace-nowrap max-w-[260px] truncate text-slate-800"
+                                title={cellVal}
+                              >
+                                {cellVal}
+                              </td>
+                            );
+                          })
+                        ) : (
+                          <>
+                            <td className="px-3 py-2.5 font-mono font-bold text-slate-900 whitespace-nowrap">
+                              {req.lead?.leadCode || req.leadId?.slice(0, 8)}
+                            </td>
+                            <td className="px-3 py-2.5 font-semibold text-slate-900 whitespace-nowrap">
+                              {req.lead?.customerName || 'Customer'}
+                            </td>
+                            <td className="px-3 py-2.5 text-slate-600">
+                              {req.lead?.productInterest || 'Ayurvedic Product'}
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              <Badge variant="priority">{req.lead?.priority || 'NORMAL'}</Badge>
+                            </td>
+                            <td className="px-3 py-2.5 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                              {new Date(req.createdAt).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </td>
+                          </>
+                        )}
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </CardContent>
-        </Card>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Dynamic Excel Sheet Import Modal */}
+      <PendingSheetImportModal
+        isOpen={isImportOpen}
+        onClose={() => setIsImportOpen(false)}
+        onSuccess={(result) => {
+          setSuccessMsg(
+            `Imported ${result.importedCount} row(s) from "${result.fileName}" with ${result.headers.length} dynamic Excel columns into Pending Sheet!`,
+          );
+          setViewMode('SHEET');
+          fetchDashboard();
+        }}
+      />
     </div>
   );
 }

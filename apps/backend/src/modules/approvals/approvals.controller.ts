@@ -14,6 +14,7 @@ import { DecideApprovalDto } from './dto/decide-approval.dto';
 import { ApprovalQueueQueryDto, ApprovalQueueFilter } from './dto/approval-queue-query.dto';
 import { SubmitApprovalDto } from './dto/submit-approval.dto';
 import { ClientCancelFollowupDto } from './dto/client-cancel-followup.dto';
+import { ImportPendingSheetDto } from './dto/import-pending-sheet.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -36,6 +37,20 @@ export class ApprovalsController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.approvalsService.submitApproval(dto, user);
+  }
+
+  @Post('import-sheet')
+  @Roles(RoleType.APPROVAL_OFFICER, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({
+    summary:
+      'Import an Excel/CSV sheet into Pending Sheet preserving exact Excel column headers & cell values',
+  })
+  @ApiResponse({ status: 201, description: 'Excel sheet imported into Pending Sheet queue' })
+  async importPendingSheet(
+    @Body() dto: ImportPendingSheetDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.approvalsService.importPendingSheet(dto, user);
   }
 
   @Get('queue')

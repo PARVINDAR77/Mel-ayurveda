@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { apiClient, getErrorMessage } from '../../../lib/api-client';
 import { DataTable, Column } from '../../../components/ui/data-table';
 import { Badge } from '../../../components/ui/badge';
@@ -10,6 +10,8 @@ import { Drawer } from '../../../components/ui/drawer';
 import { EditOrderModal } from '../../../components/orders/edit-order-modal';
 import { DecideOrderModal } from '../../../components/orders/decide-order-modal';
 import { ApprovalCancellationModal } from '../../../components/approval/approval-cancellation-modal';
+import { PendingSheetImportModal } from '../../../components/approval/pending-sheet-import-modal';
+import { resolvePendingSheetCellValue } from '../../../lib/pending-sheet-utils';
 import { ExportButton } from '../../../components/ui/export-button';
 import { runBulkBatch } from '../../../hooks/use-bulk-selection';
 import { ExcelColumnDef } from '../../../lib/export-excel';
@@ -36,10 +38,18 @@ import {
   MapPin,
   Tag,
   Receipt,
+  UploadCloud,
+  Table2,
+  List,
+  FileSpreadsheet,
 } from 'lucide-react';
 
 export default function ApprovalQueuePage() {
   const [queue, setQueue] = useState<any[]>([]);
+  const [activeSheetHeaders, setActiveSheetHeaders] = useState<string[]>([]);
+  const [activeSheetFileName, setActiveSheetFileName] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'SHEET' | 'STANDARD'>('SHEET');
+  const [isImportOpen, setIsImportOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -119,11 +129,15 @@ export default function ApprovalQueuePage() {
       setIsLoading(true);
       setError(null);
       const params = new URLSearchParams();
+      params.append('limit', '150');
       if (filter) params.append('filter', filter);
       if (search.trim()) params.append('search', search.trim());
 
       const res = await apiClient.get(`/approvals/queue?${params.toString()}`);
       setQueue(res.data?.data || res.data || []);
+      const meta = res.data?.meta || {};
+      setActiveSheetHeaders(Array.isArray(meta.activeSheetHeaders) ? meta.activeSheetHeaders : []);
+      setActiveSheetFileName(meta.activeSheetFileName || null);
     } catch (err: any) {
       setError(getErrorMessage(err));
     } finally {
@@ -239,7 +253,75 @@ export default function ApprovalQueuePage() {
     }
   };
 
-  const columns: Column<any>[] = [
+  const actionColumn: Column<any> = {
+    key: 'actions',
+    header: 'Action',
+    className: 'whitespace-nowrap w-[250px]',
+    render: (item) => {
+      return (
+        <div className="flex items-center gap-1 whitespace-nowrap shrink-0">
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => handleQuickApprove(item)}
+            isLoading={isDeciding}
+            className="bg-emerald-700 hover:bg-emerald-800 text-white font-medium text-[11px] px-2.5 py-1 h-7 whitespace-nowrap shrink-0"
+            icon={<CheckCircle2 className="h-3 w-3" />}
+          >
+            Approve
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => openDossier(item.id)}
+            icon={<Eye className="h-3 w-3" />}
+            className="text-[11px] px-2 py-1 h-7 whitespace-nowrap shrink-0"
+            title="Inspect Clinical Dossier"
+          >
+            Dossier
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setCancellingItem(item)}
+            icon={<RotateCcw className="h-3 w-3 text-amber-600" />}
+            className="text-[11px] px-2 py-1 h-7 whitespace-nowrap shrink-0 border-amber-300 text-amber-800 hover:bg-amber-50 cursor-pointer font-medium"
+            title="Client cancelled during verification call - Route follow-up to sales"
+          >
+            Cancel
+          </Button>
+
+          {!item.officerId ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => handleClaim(item.id)}
+              isLoading={isClaiming === item.id}
+              icon={<Lock className="h-3 w-3" />}
+              className="text-[11px] px-2 py-1 h-7 whitespace-nowrap shrink-0"
+            >
+              Claim
+            </Button>
+          ) : (
+            <Button
+              variant="gold"
+              size="sm"
+              onClick={() => openDecideModal(item)}
+              icon={<ShieldCheck className="h-3 w-3" />}
+              className="text-[11px] px-2 py-1 h-7 whitespace-nowrap shrink-0"
+            >
+              Sign-Off
+            </Button>
+          )}
+        </div>
+      );
+    },
+  };
+
+  const standardColumns: Column<any>[] = [
+    actionColumn,
     {
       key: 'leadCode',
       header: 'Lead Code / Type',
@@ -427,87 +509,66 @@ export default function ApprovalQueuePage() {
         );
       },
     },
-    {
-      key: 'actions',
-      header: 'Actions',
-      className: 'text-right whitespace-nowrap w-[240px]',
+  ];
+
+  const useExcelSheetView = activeSheetHeaders.length > 0 && viewMode === 'SHEET';
+
+  const columns: Column<any>[] = useMemo(() => {
+    if (!useExcelSheetView) return standardColumns;
+    const dynamicCols: Column<any>[] = activeSheetHeaders.map((header, colIdx) => ({
+      key: `sheet_col_${colIdx}`,
+      header,
+      className: 'whitespace-nowrap max-w-[260px]',
       render: (item) => {
+        const rowIdx = queue.indexOf(item);
+        const val = resolvePendingSheetCellValue(
+          item,
+          header,
+          colIdx,
+          activeSheetHeaders,
+          rowIdx >= 0 ? rowIdx : 0,
+        );
         return (
-          <div className="flex items-center justify-end gap-1 whitespace-nowrap shrink-0">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => openDossier(item.id)}
-              icon={<Eye className="h-3 w-3" />}
-              className="text-[11px] px-2 py-1 h-7 whitespace-nowrap shrink-0"
-              title="Inspect Clinical Dossier"
-            >
-              Dossier
-            </Button>
-
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setCancellingItem(item)}
-              icon={<RotateCcw className="h-3 w-3 text-amber-600" />}
-              className="text-[11px] px-2 py-1 h-7 whitespace-nowrap shrink-0 border-amber-300 text-amber-800 hover:bg-amber-50 cursor-pointer font-medium"
-              title="Client cancelled during verification call - Route follow-up to sales"
-            >
-              Cancel Deal
-            </Button>
-
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => handleQuickApprove(item)}
-              isLoading={isDeciding}
-              className="bg-emerald-700 hover:bg-emerald-800 text-white font-medium text-[11px] px-2.5 py-1 h-7 whitespace-nowrap shrink-0"
-              icon={<CheckCircle2 className="h-3 w-3" />}
-            >
-              Approve
-            </Button>
-
-            {!item.officerId ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => handleClaim(item.id)}
-                isLoading={isClaiming === item.id}
-                icon={<Lock className="h-3 w-3" />}
-                className="text-[11px] px-2 py-1 h-7 whitespace-nowrap shrink-0"
-              >
-                Claim
-              </Button>
-            ) : (
-              <Button
-                variant="gold"
-                size="sm"
-                onClick={() => openDecideModal(item)}
-                icon={<ShieldCheck className="h-3 w-3" />}
-                className="text-[11px] px-2 py-1 h-7 whitespace-nowrap shrink-0"
-              >
-                Sign-Off
-              </Button>
-            )}
-          </div>
+          <span className="block truncate max-w-[240px] text-slate-800" title={val}>
+            {val}
+          </span>
         );
       },
-    },
-  ];
+    }));
+    return [actionColumn, ...dynamicCols];
+  }, [useExcelSheetView, activeSheetHeaders, queue, isDeciding, isClaiming]);
 
-  const approvalQueueExportColumns: ExcelColumnDef[] = [
-    { header: 'Order Reference', accessor: (it: any) => it.order?.orderNumber || 'PENDING' },
-    { header: 'Patient Name', accessor: (it: any) => it.order?.customer?.fullName || it.lead?.customerName || '' },
-    { header: 'Contact Phone', accessor: (it: any) => it.order?.customer?.phoneNumber || it.lead?.phoneNumber || '' },
-    { header: 'City', accessor: (it: any) => it.order?.customer?.city || it.lead?.city || '' },
-    { header: 'State', accessor: (it: any) => it.order?.customer?.state || it.lead?.state || '' },
-    { header: 'Prescribed Items', accessor: (it: any) => it.order?.items?.map((p: any) => `${p.product?.name || 'Item'} (x${p.quantity})`).join(', ') || it.lead?.productInterest || '' },
-    { header: 'Order Value (₹)', accessor: (it: any) => Number(it.order?.grandTotal || it.order?.totalAmount || 0) },
-    { header: 'Payment Method', accessor: (it: any) => it.order?.paymentMethod || it.order?.paymentMode || 'COD' },
-    { header: 'Queue Status', accessor: 'status' },
-    { header: 'Claimed By', accessor: (it: any) => it.claimedByUser?.fullName || 'Unclaimed FIFO' },
-    { header: 'Submitted Date', accessor: (it: any) => it.createdAt ? new Date(it.createdAt).toLocaleString('en-IN') : '' },
-  ];
+  const approvalQueueExportColumns: ExcelColumnDef[] = useMemo(() => {
+    if (useExcelSheetView) {
+      return activeSheetHeaders.map((header, colIdx) => ({
+        header,
+        accessor: (it: any) => {
+          const rowIdx = queue.indexOf(it);
+          const val = resolvePendingSheetCellValue(
+            it,
+            header,
+            colIdx,
+            activeSheetHeaders,
+            rowIdx >= 0 ? rowIdx : 0,
+          );
+          return val === '—' ? '' : val;
+        },
+      }));
+    }
+    return [
+      { header: 'Order Reference', accessor: (it: any) => it.order?.orderNumber || 'PENDING' },
+      { header: 'Patient Name', accessor: (it: any) => it.order?.customer?.fullName || it.lead?.customerName || '' },
+      { header: 'Contact Phone', accessor: (it: any) => it.order?.customer?.phoneNumber || it.lead?.phoneNumber || '' },
+      { header: 'City', accessor: (it: any) => it.order?.customer?.city || it.lead?.city || '' },
+      { header: 'State', accessor: (it: any) => it.order?.customer?.state || it.lead?.state || '' },
+      { header: 'Prescribed Items', accessor: (it: any) => it.order?.items?.map((p: any) => `${p.product?.name || 'Item'} (x${p.quantity})`).join(', ') || it.lead?.productInterest || '' },
+      { header: 'Order Value (₹)', accessor: (it: any) => Number(it.order?.grandTotal || it.order?.totalAmount || 0) },
+      { header: 'Payment Method', accessor: (it: any) => it.order?.paymentMethod || it.order?.paymentMode || 'COD' },
+      { header: 'Queue Status', accessor: 'status' },
+      { header: 'Claimed By', accessor: (it: any) => it.claimedByUser?.fullName || 'Unclaimed FIFO' },
+      { header: 'Submitted Date', accessor: (it: any) => it.createdAt ? new Date(it.createdAt).toLocaleString('en-IN') : '' },
+    ];
+  }, [useExcelSheetView, activeSheetHeaders, queue]);
 
   return (
     <div className="space-y-6">
@@ -528,7 +589,16 @@ export default function ApprovalQueuePage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setIsImportOpen(true)}
+            icon={<UploadCloud className="h-3.5 w-3.5 text-teal-700" />}
+            className="border-teal-300 bg-teal-50/70 text-teal-900 hover:bg-teal-100 font-bold"
+          >
+            + Import Excel Sheet
+          </Button>
           <ExportButton
             data={queue}
             columns={approvalQueueExportColumns}
@@ -600,18 +670,57 @@ export default function ApprovalQueuePage() {
           </button>
         </div>
 
-        <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
-          <input
-            type="text"
-            placeholder="Search customer, phone, lead code..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full sm:w-64 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:border-forest-600 focus:outline-none focus:ring-1 focus:ring-forest-600"
-          />
-          <Button type="submit" variant="secondary" size="sm">
-            Search
-          </Button>
-        </form>
+        <div className="flex flex-wrap items-center gap-2">
+          {activeSheetHeaders.length > 0 && (
+            <div className="flex items-center gap-2">
+              {activeSheetFileName && (
+                <span className="hidden md:inline-flex items-center gap-1 rounded-full bg-teal-50 border border-teal-200 px-2.5 py-1 text-[11px] font-bold text-teal-900">
+                  <FileSpreadsheet className="h-3 w-3 text-teal-700" />
+                  <span>{activeSheetFileName}</span>
+                </span>
+              )}
+              <div className="flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('SHEET')}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-bold transition cursor-pointer ${
+                    viewMode === 'SHEET'
+                      ? 'bg-emerald-800 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Table2 className="h-3 w-3" />
+                  Excel Columns ({activeSheetHeaders.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('STANDARD')}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-bold transition cursor-pointer ${
+                    viewMode === 'STANDARD'
+                      ? 'bg-emerald-800 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <List className="h-3 w-3" />
+                  Standard
+                </button>
+              </div>
+            </div>
+          )}
+
+          <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
+            <input
+              type="text"
+              placeholder="Search customer, phone, lead code..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-full sm:w-64 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800 placeholder-slate-400 focus:border-forest-600 focus:outline-none focus:ring-1 focus:ring-forest-600"
+            />
+            <Button type="submit" variant="secondary" size="sm">
+              Search
+            </Button>
+          </form>
+        </div>
       </div>
 
       {/* Main Table */}
@@ -1219,6 +1328,19 @@ export default function ApprovalQueuePage() {
           setSuccessMsg('Deal cancelled in verification. Follow-up routed to salesperson successfully!');
           fetchQueue();
           setTimeout(() => setSuccessMsg(null), 4000);
+        }}
+      />
+
+      {/* Dynamic Excel Sheet Import Modal */}
+      <PendingSheetImportModal
+        isOpen={isImportOpen}
+        onClose={() => setIsImportOpen(false)}
+        onSuccess={(result) => {
+          setSuccessMsg(
+            `Imported ${result.importedCount} row(s) from "${result.fileName}" with ${result.headers.length} dynamic Excel columns!`,
+          );
+          setViewMode('SHEET');
+          fetchQueue();
         }}
       />
     </div>
