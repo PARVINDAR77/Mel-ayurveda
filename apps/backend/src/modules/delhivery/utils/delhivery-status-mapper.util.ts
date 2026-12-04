@@ -71,6 +71,51 @@ export function isAfterNinePmIst(date: Date = new Date()): boolean {
 }
 
 /**
+ * Delhivery status / NSL codes that definitively indicate a pre-pickup seller/portal cancellation.
+ * - DTUP-210: "Seller cancelled the order"
+ * - X-PNP: "Shipment not received from client" (Delhivery One pre-pickup/bulk cancel -> public tracker shows "Cancelled / Order cancelled by the seller")
+ */
+export const DELHIVERY_SELLER_CANCEL_CODES = ['DTUP-210', 'X-PNP'] as const;
+
+export function isDelhiverySellerCancelCode(code?: string | null): boolean {
+  const norm = (code || '').trim().toUpperCase();
+  return (DELHIVERY_SELLER_CANCEL_CODES as readonly string[]).includes(norm);
+}
+
+/**
+ * Formats Delhivery raw cancellation remarks into a clean, business-readable cancellation reason for ERP logs & UI.
+ */
+export function formatDelhiveryCancellationReason(params: {
+  statusCode?: string | null;
+  nslCode?: string | null;
+  instructions?: string | null;
+  status?: string | null;
+}): string {
+  const stCode = (params.statusCode || '').trim().toUpperCase();
+  const nsl = (params.nslCode || '').trim().toUpperCase();
+  const rawInstr = (params.instructions || '').trim();
+  const normInstr = rawInstr.toLowerCase();
+
+  if (
+    stCode === 'X-PNP' ||
+    nsl === 'X-PNP' ||
+    normInstr.includes('shipment not received from client')
+  ) {
+    return 'Seller cancelled the order on Delhivery (X-PNP)';
+  }
+
+  if (rawInstr) {
+    return rawInstr;
+  }
+
+  if (stCode === 'DTUP-210' || nsl === 'DTUP-210') {
+    return 'Seller cancelled the order';
+  }
+
+  return params.status?.trim() || 'Cancelled on Delhivery portal';
+}
+
+/**
  * Translates Delhivery's composite `(StatusType, Status, NSLCode, attemptCount)` tuple
  * into deterministic Melayurveda ERP state transitions.
  *
@@ -97,19 +142,34 @@ export function mapDelhiveryCompositeStatus(params: {
 
   // 0. SELLER / PRE-PICKUP CANCELLATION ON ONE.DELHIVERY.COM
   // Delhivery marks portal-cancelled pre-pickup AWBs as:
-  //   StatusType: "UD", Status: "Not Picked", StatusCode: "DTUP-210", Instructions: "Seller cancelled the order"
-  // or StatusType: "CN", Status: "Cancelled" / "Canceled"
+  //   - StatusType: "UD", Status: "Not Picked", StatusCode: "DTUP-210", Instructions: "Seller cancelled the order"
+  //   - StatusType: "UD", Status: "Not Picked", StatusCode: "X-PNP", Instructions: "Shipment not received from client"
+  //     (Delhivery's public tracker displays X-PNP as "Cancelled" / "Order cancelled by the seller")
+  //   - StatusType: "CN", Status: "Cancelled" / "Canceled"
+  const isCancelCode = isDelhiverySellerCancelCode(stCode) || isDelhiverySellerCancelCode(nsl);
+
+  const isCancelInstruction =
+    normInstructions.includes('seller cancelled') ||
+    normInstructions.includes('seller canceled') ||
+    normInstructions.includes('order cancelled') ||
+    normInstructions.includes('order canceled') ||
+    normInstructions.includes('cancelled by seller') ||
+    normInstructions.includes('canceled by seller') ||
+    normInstructions.includes('cancelled by the seller') ||
+    normInstructions.includes('canceled by the seller') ||
+    normInstructions.includes('cancelled by client') ||
+    normInstructions.includes('canceled by client') ||
+    normInstructions.includes('shipment cancelled') ||
+    normInstructions.includes('shipment canceled') ||
+    normInstructions.includes('pickup cancelled') ||
+    normInstructions.includes('pickup canceled') ||
+    (normStatus === 'not picked' &&
+      normInstructions.includes('shipment not received from client'));
+
   const isSellerOrPortalCancelled =
-    stCode === 'DTUP-210' ||
-    nsl === 'DTUP-210' ||
-    ((normStatus === 'not picked' || normStatus === 'manifested') &&
-      (normInstructions.includes('seller cancelled') ||
-        normInstructions.includes('seller canceled') ||
-        normInstructions.includes('order cancelled') ||
-        normInstructions.includes('order canceled') ||
-        normInstructions.includes('cancelled by seller') ||
-        normInstructions.includes('cancelled by client') ||
-        normInstructions.includes('shipment cancelled'))) ||
+    isCancelCode ||
+    ((normStatus === 'not picked' || normStatus === 'manifested' || normStatus === 'pending') &&
+      isCancelInstruction) ||
     (stType !== 'PP' &&
       stType !== 'PU' &&
       stType !== 'CN' &&

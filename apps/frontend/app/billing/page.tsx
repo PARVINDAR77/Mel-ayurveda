@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { apiClient, getErrorMessage } from '../../lib/api-client';
 import { useAuth } from '../../context/auth-context';
@@ -54,6 +54,7 @@ import {
   Calendar,
   XCircle,
   Ban,
+  Radio,
 } from 'lucide-react';
 
 const BILLING_CANCEL_PRESETS = [
@@ -81,19 +82,29 @@ function extractBillingCancelInfo(order: any, shipment?: any) {
     .find((l) => l.includes('[DELHIVERY CANCELLED]'));
   const genericCancelMatch = notes.match(/\[Cancelled:\s*([^\]]+)\]/i);
 
+  const nslCode = String(shp?.delhiveryNslCode || '').trim().toUpperCase();
   const isBillingCancelled =
     Boolean(billingLine) || instructions.toLowerCase().startsWith('cancelled by billing');
   const isDelhiveryCancelled =
     !isBillingCancelled &&
     (Boolean(delhiveryLine) ||
+      nslCode === 'X-PNP' ||
+      nslCode === 'DTUP-210' ||
       (shp?.status === 'CANCELLED' &&
         !genericCancelMatch &&
-        instructions.toLowerCase().includes('delhivery')));
+        (instructions.toLowerCase().includes('delhivery') ||
+          instructions.toLowerCase().includes('seller cancelled') ||
+          instructions.toLowerCase().includes('shipment not received from client'))));
 
   let reason = '';
   if (billingLine) {
     const idx = billingLine.indexOf(']:');
     reason = idx >= 0 ? billingLine.slice(idx + 2).trim() : billingLine.trim();
+  } else if (
+    instructions.toLowerCase().includes('shipment not received from client') ||
+    nslCode === 'X-PNP'
+  ) {
+    reason = 'Seller cancelled the order on Delhivery (X-PNP)';
   } else if (instructions) {
     reason = instructions;
   } else if (delhiveryLine) {
@@ -338,6 +349,8 @@ function BillingWorkspaceContent() {
   };
   const [isLoadingBatchLabels, setIsLoadingBatchLabels] = useState(false);
   const [isSyncingDelhivery, setIsSyncingDelhivery] = useState(false);
+  const [delhiveryWebhookLive, setDelhiveryWebhookLive] = useState<boolean>(true);
+  const lastAutoSyncAtRef = useRef<number>(0);
   const [retryingOrderId, setRetryingOrderId] = useState<string | null>(null);
   const [sellerConfig, setSellerConfig] = useState<DelhiveryLabelSellerConfig | undefined>(undefined);
   const [batchLabelDrawer, setBatchLabelDrawer] = useState<{
@@ -454,8 +467,12 @@ function BillingWorkspaceContent() {
       setError(null);
       const res = await apiClient.post('/delhivery/sync-tracking', {});
       const updated = res.data?.updated ?? 0;
+      const cancelledCount = res.data?.cancelledCount ?? 0;
+      lastAutoSyncAtRef.current = Date.now();
       setSuccessMsg(
-        `Delhivery live tracking synced (${updated} consignment(s) checked). Any portal-cancelled orders are now marked CANCELLED and stock restored.`,
+        cancelledCount > 0
+          ? `Delhivery live tracking synced (${updated} checked — ${cancelledCount} portal-cancelled order(s) updated & stock restored).`
+          : `Delhivery live tracking synced (${updated} consignment(s) checked). All active statuses & cancellations are up to date.`,
       );
       refreshAll();
     } catch (err: any) {
@@ -465,11 +482,30 @@ function BillingWorkspaceContent() {
     }
   };
 
+  const triggerSilentDelhiverySync = useCallback(async (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastAutoSyncAtRef.current < 45_000) return;
+    lastAutoSyncAtRef.current = now;
+    try {
+      const res = await apiClient.post('/delhivery/sync-tracking', {});
+      if ((res.data?.cancelledCount ?? 0) > 0 || (res.data?.updated ?? 0) > 0) {
+        fetchStats();
+        fetchInvoices();
+        fetchStock();
+      }
+    } catch {
+      // Quiet background reconciliation — never interrupt user workflow
+    }
+  }, []);
+
   const fetchDelhiverySellerConfig = async () => {
     try {
       const res = await apiClient.get('/delhivery/config');
       const cfg = res.data?.config || res.data;
       if (cfg) {
+        if (cfg.webhookTelemetry) {
+          setDelhiveryWebhookLive(Boolean(cfg.webhookTelemetry.webhookActive));
+        }
         setSellerConfig({
           sellerName: cfg.sellerName || 'MELAYURVEDA (INDIA) PRIVATE LIMITED',
           sellerAddress: cfg.sellerAddress || 'Shop 441, Maruti Plaza, Krishna Nagar, Ahmedabad, Gujarat 382345',
@@ -495,8 +531,34 @@ function BillingWorkspaceContent() {
   useEffect(() => {
     if (activeTab === 'QUEUE') fetchBillingQueue();
     if (activeTab === 'STOCK') fetchStock();
-    if (activeTab === 'INVOICES') fetchInvoices();
-  }, [activeTab]);
+    if (activeTab === 'INVOICES') {
+      fetchInvoices();
+      triggerSilentDelhiverySync();
+    }
+  }, [activeTab, triggerSilentDelhiverySync]);
+
+  // Real-time SSE auto-refresh when Delhivery Scan Push webhook cancels/updates an order, plus tab-focus reconciliation
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleLiveOrderSync = () => {
+      fetchStats();
+      fetchInvoices();
+      fetchBillingQueue();
+      fetchStock();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && activeTab === 'INVOICES') {
+        fetchInvoices();
+        triggerSilentDelhiverySync();
+      }
+    };
+    window.addEventListener('melayurveda:order-status-updated', handleLiveOrderSync);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('melayurveda:order-status-updated', handleLiveOrderSync);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [activeTab, triggerSilentDelhiverySync]);
 
   const openBillingModalForOrder = (order: any) => {
     setSelectedOrderForBilling(order);
@@ -1206,13 +1268,13 @@ function BillingWorkspaceContent() {
     {
       key: 'invoiceNumber',
       header: 'GST Invoice #',
-      className: 'whitespace-nowrap w-[130px]',
+      className: 'whitespace-nowrap w-[122px]',
       render: (inv) => (
         <div className="space-y-1">
-          <span className="font-mono text-xs font-black text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 whitespace-nowrap inline-block shadow-2xs">
+          <span className="font-mono text-[11px] font-black text-slate-900 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200 whitespace-nowrap inline-block shadow-2xs">
             {inv.invoiceNumber}
           </span>
-          <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-600">
+          <div className="flex items-center gap-1 text-[10px] font-semibold text-slate-600">
             <Calendar className="h-3 w-3 text-emerald-700 shrink-0" />
             <span>
               {new Date(inv.issuedAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
@@ -1224,9 +1286,9 @@ function BillingWorkspaceContent() {
     {
       key: 'orderNumber',
       header: 'Order Code',
-      className: 'whitespace-nowrap w-[110px]',
+      className: 'whitespace-nowrap w-[112px]',
       render: (inv) => (
-        <span className="font-mono text-xs font-bold text-slate-800 bg-slate-50 px-2 py-0.5 rounded border border-slate-200">
+        <span className="font-mono text-[11px] font-bold text-slate-800 bg-slate-50 px-1.5 py-0.5 rounded border border-slate-200">
           {inv.order?.orderNumber || 'N/A'}
         </span>
       ),
@@ -1234,11 +1296,11 @@ function BillingWorkspaceContent() {
     {
       key: 'customer',
       header: 'Customer Details',
-      className: 'min-w-[140px]',
+      className: 'min-w-[125px] max-w-[160px]',
       render: (inv) => (
         <div>
-          <span className="font-bold text-xs text-slate-900 block">{inv.order?.customer?.fullName || 'N/A'}</span>
-          <div className="flex items-center gap-1.5 text-[11px] text-slate-600 font-mono mt-0.5">
+          <span className="font-bold text-xs text-slate-900 block truncate">{inv.order?.customer?.fullName || 'N/A'}</span>
+          <div className="flex items-center gap-1 text-[11px] text-slate-600 font-mono mt-0.5 whitespace-nowrap">
             {inv.order?.customer?.phoneNumber && <span>📞 {inv.order.customer.phoneNumber}</span>}
           </div>
           <span className="text-[10px] text-slate-500 block truncate mt-0.5">
@@ -1250,11 +1312,11 @@ function BillingWorkspaceContent() {
     {
       key: 'taxBifurcation',
       header: 'GST Breakdown',
-      className: 'whitespace-nowrap w-[130px]',
+      className: 'whitespace-nowrap w-[128px]',
       render: (inv) => {
         const isIntra = Number(inv.igstAmount) === 0;
         return (
-          <div className="text-[11px] font-mono text-slate-700 space-y-0.5">
+          <div className="text-[10px] font-mono text-slate-700 space-y-0.5">
             {isIntra ? (
               <span className="block font-medium">
                 CGST: ₹{Number(inv.cgstAmount).toFixed(2)} | SGST: ₹{Number(inv.sgstAmount).toFixed(2)}
@@ -1270,9 +1332,9 @@ function BillingWorkspaceContent() {
     {
       key: 'grandTotal',
       header: 'Invoice Amount',
-      className: 'whitespace-nowrap w-[110px]',
+      className: 'whitespace-nowrap w-[95px]',
       render: (inv) => (
-        <span className="font-mono text-sm font-black text-slate-900 block">
+        <span className="font-mono text-xs font-black text-slate-900 block">
           ₹{Number(inv.grandTotal).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
         </span>
       ),
@@ -1280,7 +1342,7 @@ function BillingWorkspaceContent() {
     {
       key: 'status',
       header: 'Delhivery Label & AWB',
-      className: 'whitespace-nowrap w-[195px]',
+      className: 'whitespace-nowrap w-[178px]',
       render: (inv) => {
         const shp = inv.order?.shipment;
         const cancelInfo = extractBillingCancelInfo(inv.order, shp);
@@ -1297,7 +1359,7 @@ function BillingWorkspaceContent() {
                 </span>
               )}
               <span
-                className="block text-[10px] text-red-700 font-semibold max-w-[205px] truncate"
+                className="block text-[10px] text-red-700 font-semibold max-w-[185px] truncate"
                 title={cancelInfo.reason}
               >
                 Remark: {cancelInfo.reason}
@@ -1309,7 +1371,7 @@ function BillingWorkspaceContent() {
         if (shp?.trackingAwb) {
           return (
             <div className="space-y-0.5">
-              <span className="inline-flex items-center gap-1 text-[10px] font-mono font-black text-emerald-900 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 whitespace-nowrap">
+              <span className="inline-flex items-center gap-1 text-[10px] font-mono font-black text-emerald-900 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 whitespace-nowrap">
                 <Truck className="h-3 w-3 text-emerald-700 shrink-0" />
                 <span>AWB# {shp.trackingAwb}</span>
               </span>
@@ -1337,16 +1399,16 @@ function BillingWorkspaceContent() {
     {
       key: 'actions',
       header: 'Bill & Label',
-      className: 'text-right whitespace-nowrap w-[245px]',
+      className: 'text-right whitespace-nowrap w-[198px]',
       render: (inv) => {
         const shp = inv.order?.shipment;
         const cancelInfo = extractBillingCancelInfo(inv.order, shp);
         const canCancel = canCancelOrderFromBilling(inv.order, shp);
         return (
-          <div className="flex items-center justify-end gap-1.5">
+          <div className="flex items-center justify-end gap-1">
             {cancelInfo.isCancelled ? (
               <span
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-50 text-red-700 border border-red-200 text-[11px] font-bold whitespace-nowrap cursor-not-allowed"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-red-50 text-red-700 border border-red-200 text-[10px] font-bold whitespace-nowrap cursor-not-allowed"
                 title={`Order cancelled (${cancelInfo.reason}) — Do not pack or print shipping label`}
               >
                 Label Voided
@@ -1356,9 +1418,9 @@ function BillingWorkspaceContent() {
                 size="sm"
                 variant="primary"
                 onClick={() => openInvoiceDetail(inv.id, 'LABEL')}
-                className="bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs"
+                className="bg-emerald-800 hover:bg-emerald-900 text-white text-[11px] font-bold px-2 py-1 h-auto inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs"
               >
-                <Printer className="h-3.5 w-3.5" />
+                <Printer className="h-3 w-3" />
                 <span>Label</span>
               </Button>
             )}
@@ -1366,9 +1428,9 @@ function BillingWorkspaceContent() {
               size="sm"
               variant="outline"
               onClick={() => openInvoiceDetail(inv.id, 'INVOICE')}
-              className="text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs"
+              className="text-[11px] font-semibold px-2 py-1 h-auto inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs"
             >
-              <Eye className="h-3.5 w-3.5" />
+              <Eye className="h-3 w-3" />
               <span>Bill</span>
             </Button>
             {canCancel && (
@@ -1388,10 +1450,10 @@ function BillingWorkspaceContent() {
                     },
                   ])
                 }
-                className="border-red-200 bg-red-50/70 text-red-700 hover:bg-red-100 hover:border-red-300 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs"
+                className="border-red-200 bg-red-50/70 text-red-700 hover:bg-red-100 hover:border-red-300 text-[11px] font-bold px-2 py-1 h-auto inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-2xs"
                 title="Cancel pre-pickup order, void Delhivery AWB & record remark"
               >
-                <XCircle className="h-3.5 w-3.5" />
+                <XCircle className="h-3 w-3" />
                 <span>Cancel</span>
               </Button>
             )}
@@ -2079,8 +2141,19 @@ function BillingWorkspaceContent() {
                 </div>
               </div>
 
-              {/* Right: Live Sync, Batch 4-Up A4 Label Print, Bulk Cancel & Export */}
+              {/* Right: Live Webhook Status, Sync, Batch 4-Up A4 Label Print, Bulk Cancel & Export */}
               <div className="flex flex-wrap items-center gap-2 justify-end shrink-0">
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border whitespace-nowrap ${
+                    delhiveryWebhookLive
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                  }`}
+                  title="Delhivery Scan Push Webhook + automatic 2-minute reconciliation are active for cancellations"
+                >
+                  <Radio className={`h-3 w-3 ${delhiveryWebhookLive ? 'text-emerald-600 animate-pulse' : 'text-slate-400'}`} />
+                  <span>{delhiveryWebhookLive ? 'Webhook Live' : 'Auto-Sync'}</span>
+                </span>
                 <Button
                   size="sm"
                   variant="outline"

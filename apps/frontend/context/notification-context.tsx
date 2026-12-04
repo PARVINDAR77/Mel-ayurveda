@@ -83,6 +83,21 @@ function detectFollowUpReminderPanel(
   return null;
 }
 
+function isOrderOrDelhiverySyncNotification(notif: NotificationItem): boolean {
+  const link = notif.link || '';
+  if (
+    link.startsWith('/billing') ||
+    link.startsWith('/management/dispatch') ||
+    link.startsWith('/management/invoices') ||
+    link.startsWith('/sales/orders')
+  ) {
+    return true;
+  }
+  return /delhivery|cancelled|canceled|label voided|label cancelled/i.test(
+    `${notif.title || ''} ${notif.message || ''}`,
+  );
+}
+
 export function NotificationProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
   const router = useRouter();
@@ -95,6 +110,20 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
   const eventSourceRef = useRef<EventSource | null>(null);
   const toastTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const seenSyncNotifIdsRef = useRef<Set<string>>(new Set());
+  const hasHydratedNotifsRef = useRef<boolean>(false);
+
+  const emitOrderStatusSyncEvent = useCallback((notif: NotificationItem) => {
+    if (typeof window === 'undefined') return;
+    if (!isOrderOrDelhiverySyncNotification(notif)) return;
+    if (notif.id && seenSyncNotifIdsRef.current.has(notif.id)) return;
+    if (notif.id) seenSyncNotifIdsRef.current.add(notif.id);
+    window.dispatchEvent(
+      new CustomEvent('melayurveda:order-status-updated', {
+        detail: notif,
+      }),
+    );
+  }, []);
 
   // Fetch full notification list and unread summary from API
   const fetchNotifications = useCallback(async () => {
@@ -109,6 +138,19 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
       const items: NotificationItem[] = listRes.data?.data || [];
       const summary = summaryRes.data || { totalUnread: 0, byPath: {} };
 
+      if (!hasHydratedNotifsRef.current) {
+        items.forEach((n) => {
+          if (n.id) seenSyncNotifIdsRef.current.add(n.id);
+        });
+        hasHydratedNotifsRef.current = true;
+      } else {
+        for (const item of items) {
+          if (!item.isRead && item.id && !seenSyncNotifIdsRef.current.has(item.id)) {
+            emitOrderStatusSyncEvent(item);
+          }
+        }
+      }
+
       setNotifications(items);
       setUnreadCount(summary.totalUnread ?? listRes.data?.meta?.unreadCount ?? 0);
       setUnreadCountByPath(summary.byPath || {});
@@ -117,7 +159,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     } finally {
       setIsLoading(false);
     }
-  }, [user]);
+  }, [user, emitOrderStatusSyncEvent]);
 
   // Display floating toast banner
   const triggerToast = useCallback((notif: NotificationItem) => {
@@ -175,6 +217,9 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
                 }));
               }
 
+              // Trigger real-time refresh for Billing, Dispatch, Admin Invoices & Sales Orders on Delhivery / cancellation events
+              emitOrderStatusSyncEvent(newNotif);
+
               // Scheduled follow-up reminders are sounded & rendered exclusively by the matching panel's popup
               const followUpPanel = detectFollowUpReminderPanel(newNotif);
               if (followUpPanel) {
@@ -212,7 +257,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         eventSourceRef.current = null;
       }
     };
-  }, [user, fetchNotifications, triggerToast]);
+  }, [user, fetchNotifications, triggerToast, emitOrderStatusSyncEvent]);
 
   const markAsRead = async (id: string) => {
     try {

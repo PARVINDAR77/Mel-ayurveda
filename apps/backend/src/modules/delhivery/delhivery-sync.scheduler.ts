@@ -21,15 +21,15 @@ export class DelhiverySyncScheduler implements OnModuleInit, OnModuleDestroy {
         .catch((err) => this.logger.debug(`Startup Delhivery sync skipped: ${err.message}`));
     }, 15 * 1000);
 
-    // 1. Reconcile active non-terminal shipments every 3 minutes (batched 50 AWBs/call)
-    //    Ensures portal cancellations on one.delhivery.com (DTUP-210 / CN) reflect promptly across Billing, Dispatch & Sales
+    // 1. Reconcile active non-terminal shipments every 2 minutes (batched 50 AWBs/call)
+    //    Ensures portal cancellations on one.delhivery.com (DTUP-210 / X-PNP / CN) reflect promptly across Billing, Dispatch & Sales
     this.trackingInterval = setInterval(
       () => {
         this.delhiveryService
           .syncActiveShipments()
           .catch((err) => this.logger.debug(`Scheduled Delhivery sync skipped: ${err.message}`));
       },
-      3 * 60 * 1000,
+      2 * 60 * 1000,
     );
 
     // 2. Check every 10 minutes; when wall-clock time is past 9:05 PM IST, flush queued NDR actions

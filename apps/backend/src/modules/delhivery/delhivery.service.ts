@@ -18,6 +18,8 @@ import {
 import {
   mapDelhiveryCompositeStatus,
   isAfterNinePmIst,
+  isDelhiverySellerCancelCode,
+  formatDelhiveryCancellationReason,
   ACTIONABLE_FORWARD_NDR_NSL_CODES,
   ACTIONABLE_RVP_NDR_NSL_CODES,
 } from './utils/delhivery-status-mapper.util';
@@ -188,6 +190,35 @@ export class DelhiveryService {
     const activeToken =
       config.environment === 'production' ? config.productionApiToken : config.stagingApiToken;
 
+    let lastWebhookAt: Date | null = null;
+    let eventsLast24h = 0;
+    try {
+      if (this.prisma.auditLog?.findFirst && this.prisma.auditLog?.count) {
+        const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+        const [latestWh, count24h] = await Promise.all([
+          this.prisma.auditLog.findFirst({
+            where: {
+              entityType: 'DelhiveryWebhook',
+              action: { in: ['DELHIVERY_SCAN_PUSH_RECEIVED', 'DELHIVERY_WEBHOOK_PING'] },
+            },
+            orderBy: { createdAt: 'desc' },
+            select: { createdAt: true },
+          }),
+          this.prisma.auditLog.count({
+            where: {
+              entityType: 'DelhiveryWebhook',
+              action: 'DELHIVERY_SCAN_PUSH_RECEIVED',
+              createdAt: { gte: since24h },
+            },
+          }),
+        ]);
+        lastWebhookAt = latestWh?.createdAt || null;
+        eventsLast24h = count24h || 0;
+      }
+    } catch {
+      // Non-blocking telemetry
+    }
+
     return {
       ...config,
       stagingApiToken: this.maskSecret(config.stagingApiToken),
@@ -202,6 +233,12 @@ export class DelhiveryService {
         waybillPoolAvailable,
         activeShipmentsCount,
         openPickupsCount,
+      },
+      webhookTelemetry: {
+        webhookActive: Boolean(config.isActive),
+        lastWebhookAt,
+        eventsLast24h,
+        autoSyncIntervalSeconds: 120,
       },
     };
   }
@@ -1696,6 +1733,145 @@ export class DelhiveryService {
     return normalizeIp(remoteIp);
   }
 
+  /**
+   * Normalizes single or batch Delhivery webhook payloads (`{ Shipment }`, `{ ShipmentData: [...] }`, or `[...]`)
+   */
+  private extractWebhookShipmentNodes(payload: any): any[] {
+    if (!payload) return [];
+    if (Array.isArray(payload)) {
+      return payload.map((item) => item?.Shipment || item?.shipment || item).filter(Boolean);
+    }
+    if (Array.isArray(payload.ShipmentData)) {
+      return payload.ShipmentData.map((item: any) => item?.Shipment || item?.shipment || item).filter(Boolean);
+    }
+    if (Array.isArray(payload.shipments)) {
+      return payload.shipments.map((item: any) => item?.Shipment || item?.shipment || item).filter(Boolean);
+    }
+    return [payload.Shipment || payload.shipment || payload];
+  }
+
+  /**
+   * Extracts normalized Delhivery scan fields across PascalCase, camelCase, snake_case, and nested `Scans[]`
+   * so portal cancellations (`DTUP-210`, `X-PNP`, `CN`) are never missed due to casing or payload nesting.
+   */
+  private extractNormalizedScanFields(shipmentNode: any) {
+    const statusObj = shipmentNode?.Status || shipmentNode?.status || {};
+    const scans = Array.isArray(shipmentNode?.Scans)
+      ? shipmentNode.Scans
+      : Array.isArray(shipmentNode?.scans)
+      ? shipmentNode.scans
+      : [];
+    const scanDetails = scans
+      .map((s: any) => s?.ScanDetail || s?.scanDetail || s)
+      .filter(Boolean);
+    const latestScan = scanDetails.length > 0 ? scanDetails[scanDetails.length - 1] : null;
+
+    // Look for a definitive pre-pickup cancellation scan in `Scans[]` if shipment was never picked up
+    const hasBeenPickedUp = Boolean(
+      shipmentNode?.PickedupDate || shipmentNode?.OriginRecieveDate || shipmentNode?.OutDestinationDate,
+    );
+    const cancelScan = !hasBeenPickedUp
+      ? [...scanDetails].reverse().find((sc: any) => {
+          const scCode = String(sc?.StatusCode || sc?.statusCode || sc?.status_code || '').trim().toUpperCase();
+          const scType = String(sc?.ScanType || sc?.scanType || '').trim().toUpperCase();
+          const scInstr = String(sc?.Instructions || sc?.instructions || sc?.scanNslRemark || '')
+            .trim()
+            .toLowerCase();
+          return (
+            isDelhiverySellerCancelCode(scCode) ||
+            scType === 'CN' ||
+            scInstr.includes('seller cancelled') ||
+            scInstr.includes('order cancelled by the seller') ||
+            scInstr.includes('shipment not received from client')
+          );
+        })
+      : null;
+
+    const awb = String(
+      shipmentNode?.AWB || shipmentNode?.awb || shipmentNode?.waybill || shipmentNode?.wbn || '',
+    ).trim();
+    const referenceNo = String(
+      shipmentNode?.ReferenceNo ||
+        shipmentNode?.referenceNo ||
+        shipmentNode?.reference_no ||
+        shipmentNode?.order ||
+        '',
+    ).trim();
+    const sortCode =
+      String(shipmentNode?.Sortcode || shipmentNode?.sortcode || shipmentNode?.sort_code || '').trim() ||
+      null;
+
+    const statusType = String(
+      statusObj.StatusType ||
+        statusObj.statusType ||
+        statusObj.status_type ||
+        latestScan?.ScanType ||
+        cancelScan?.ScanType ||
+        'UD',
+    ).trim();
+    const status = String(
+      statusObj.Status || statusObj.status || latestScan?.Scan || cancelScan?.Scan || '',
+    ).trim();
+    const statusCode =
+      statusObj.StatusCode ||
+      statusObj.statusCode ||
+      statusObj.status_code ||
+      shipmentNode?.StatusCode ||
+      shipmentNode?.statusCode ||
+      latestScan?.StatusCode ||
+      latestScan?.status_code ||
+      cancelScan?.StatusCode ||
+      null;
+    const nslCode =
+      shipmentNode?.NSLCode ||
+      shipmentNode?.nslCode ||
+      shipmentNode?.nsl_code ||
+      statusObj.NSLCode ||
+      statusObj.nslCode ||
+      statusObj.nsl_code ||
+      latestScan?.NSLCode ||
+      latestScan?.StatusCode ||
+      cancelScan?.StatusCode ||
+      null;
+    const scannedLocation =
+      statusObj.StatusLocation ||
+      statusObj.statusLocation ||
+      statusObj.status_location ||
+      latestScan?.ScannedLocation ||
+      cancelScan?.ScannedLocation ||
+      null;
+    const instructions =
+      statusObj.Instructions ||
+      statusObj.instructions ||
+      statusObj.scanNslRemark ||
+      latestScan?.Instructions ||
+      latestScan?.scanNslRemark ||
+      cancelScan?.Instructions ||
+      null;
+    const rawDateTime =
+      statusObj.StatusDateTime ||
+      statusObj.statusDateTime ||
+      statusObj.status_date_time ||
+      latestScan?.ScanDateTime ||
+      latestScan?.StatusDateTime ||
+      cancelScan?.ScanDateTime ||
+      null;
+
+    return {
+      awb,
+      referenceNo,
+      sortCode,
+      statusType,
+      status,
+      statusCode: statusCode ? String(statusCode).trim() : null,
+      nslCode: nslCode ? String(nslCode).trim() : null,
+      scannedLocation: scannedLocation ? String(scannedLocation).trim() : null,
+      instructions: instructions ? String(instructions).trim() : null,
+      scanDateTime: rawDateTime ? new Date(rawDateTime) : new Date(),
+      scans,
+    };
+  }
+
   // ===========================================================================
   // STEP 6: WEBHOOK SCAN PUSH & BATCH PULL TRACKING RECONCILIATION
   // ===========================================================================
@@ -1703,7 +1879,19 @@ export class DelhiveryService {
     headers: Record<string, any>,
     payload: any,
     remoteIp?: string,
-  ) {
+  ): Promise<{
+    received: boolean;
+    ping?: boolean;
+    matched?: boolean;
+    autoLinked?: boolean;
+    orderNumber?: string | null;
+    awb?: string;
+    processedCount?: number;
+    matchedCount?: number;
+    authMethod: string;
+    latencyMs: number;
+    message?: string;
+  }> {
     const startedAt = Date.now();
     const config = await this.getOrCreateConfig();
     const safeHeaders = headers || {};
@@ -1743,18 +1931,9 @@ export class DelhiveryService {
       ? 'DELHIVERY_IP_WHITELIST'
       : 'OPEN';
 
-    const shipmentNode = payload?.Shipment || payload?.shipment || payload || {};
-    const statusObj = shipmentNode?.Status || shipmentNode?.status || {};
-    const awb = String(shipmentNode?.AWB || shipmentNode?.awb || '').trim();
-    const referenceNo = String(
-      shipmentNode?.ReferenceNo || shipmentNode?.referenceNo || shipmentNode?.order || '',
-    ).trim();
-    const sortCode = String(shipmentNode?.Sortcode || shipmentNode?.sortcode || '').trim() || null;
-    const statusType = String(statusObj.StatusType || 'UD').trim();
-    const status = String(statusObj.Status || '').trim();
-    const nslCode = shipmentNode?.NSLCode || statusObj.NSLCode || null;
-    const scannedLocation = statusObj.StatusLocation || null;
-    const instructions = statusObj.Instructions || null;
+    const shipmentNodes = this.extractWebhookShipmentNodes(payload);
+    const firstParsed =
+      shipmentNodes.length > 0 ? this.extractNormalizedScanFields(shipmentNodes[0]) : null;
 
     if (!isAuthorized) {
       // Audit-log failed auth attempt with sourceIp & header names so Super Admin can diagnose immediately
@@ -1763,12 +1942,13 @@ export class DelhiveryService {
           data: {
             action: 'DELHIVERY_WEBHOOK_AUTH_WARNING',
             entityType: 'DelhiveryWebhook',
-            entityId: awb || 'AUTH_CHECK',
+            entityId: firstParsed?.awb || 'AUTH_CHECK',
             newState: {
-              awb: awb || null,
-              status: status || null,
-              statusType,
-              scannedLocation,
+              awb: firstParsed?.awb || null,
+              status: firstParsed?.status || null,
+              statusType: firstParsed?.statusType || 'UD',
+              statusCode: firstParsed?.statusCode || null,
+              scannedLocation: firstParsed?.scannedLocation || null,
               sourceIp: sourceIp || null,
               hasSecretHeader: Boolean(explicitProvidedSecret),
               headerKeys: Object.keys(safeHeaders).slice(0, 20),
@@ -1783,8 +1963,12 @@ export class DelhiveryService {
       throw new UnauthorizedException('Invalid Delhivery webhook secret or source IP');
     }
 
+    const validNodes = shipmentNodes
+      .map((node) => ({ node, parsed: this.extractNormalizedScanFields(node) }))
+      .filter((entry) => Boolean(entry.parsed.awb));
+
     // Health ping / empty verification payload from Delhivery -> respond 200 OK cleanly
-    if (!awb) {
+    if (validNodes.length === 0) {
       const latencyMs = Date.now() - startedAt;
       try {
         await this.prisma.auditLog.create({
@@ -1807,57 +1991,70 @@ export class DelhiveryService {
       };
     }
 
-    const result = await this.applyShipmentScanUpdate({
-      awb,
-      referenceNo: referenceNo || null,
-      sortCode,
-      statusType,
-      status,
-      statusCode: statusObj.StatusCode || null,
-      nslCode,
-      scannedLocation,
-      instructions,
-      scanDateTime: statusObj.StatusDateTime ? new Date(statusObj.StatusDateTime) : new Date(),
-      rawPayload: payload,
-    });
+    let lastResult: any = null;
+    let lastParsed = validNodes[0].parsed;
+    let matchedCount = 0;
+
+    for (const { node, parsed } of validNodes) {
+      lastParsed = parsed;
+      const result = await this.applyShipmentScanUpdate({
+        awb: parsed.awb,
+        referenceNo: parsed.referenceNo || null,
+        sortCode: parsed.sortCode,
+        statusType: parsed.statusType,
+        status: parsed.status,
+        statusCode: parsed.statusCode,
+        nslCode: parsed.nslCode,
+        scannedLocation: parsed.scannedLocation,
+        instructions: parsed.instructions,
+        scanDateTime: parsed.scanDateTime,
+        scansList: parsed.scans,
+        rawPayload: validNodes.length === 1 ? payload : node,
+      });
+      lastResult = result;
+      if (result?.matched) matchedCount++;
+
+      try {
+        await this.prisma.auditLog.create({
+          data: {
+            action: 'DELHIVERY_SCAN_PUSH_RECEIVED',
+            entityType: 'DelhiveryWebhook',
+            entityId: parsed.awb,
+            newState: {
+              awb: parsed.awb,
+              referenceNo: parsed.referenceNo || null,
+              sortCode: parsed.sortCode,
+              status: parsed.status,
+              statusType: parsed.statusType,
+              statusCode: parsed.statusCode,
+              nslCode: parsed.nslCode,
+              scannedLocation: parsed.scannedLocation,
+              instructions: parsed.instructions,
+              matched: Boolean(result?.matched),
+              autoLinked: Boolean(result?.autoLinked),
+              newlyCancelled: Boolean(result?.newlyCancelled),
+              shipmentId: result?.shipmentId || null,
+              orderNumber: result?.orderNumber || null,
+              sourceIp: sourceIp || null,
+              authMethod,
+              latencyMs: Date.now() - startedAt,
+            },
+          },
+        });
+      } catch {
+        // Non-blocking audit log
+      }
+    }
 
     const latencyMs = Date.now() - startedAt;
 
-    try {
-      await this.prisma.auditLog.create({
-        data: {
-          action: 'DELHIVERY_SCAN_PUSH_RECEIVED',
-          entityType: 'DelhiveryWebhook',
-          entityId: awb,
-          newState: {
-            awb,
-            referenceNo: referenceNo || null,
-            sortCode,
-            status,
-            statusType,
-            nslCode,
-            scannedLocation,
-            instructions,
-            matched: Boolean(result?.matched),
-            autoLinked: Boolean(result?.autoLinked),
-            shipmentId: result?.shipmentId || null,
-            orderNumber: result?.orderNumber || null,
-            sourceIp: sourceIp || null,
-            authMethod,
-            latencyMs,
-          },
-        },
-      });
-    } catch {
-      // Non-blocking audit log
-    }
-
     return {
       received: true,
-      matched: Boolean(result?.matched),
-      autoLinked: Boolean(result?.autoLinked),
-      orderNumber: result?.orderNumber || null,
-      awb,
+      matched: validNodes.length === 1 ? Boolean(lastResult?.matched) : matchedCount > 0,
+      autoLinked: Boolean(lastResult?.autoLinked),
+      orderNumber: lastResult?.orderNumber || null,
+      awb: lastParsed.awb,
+      ...(validNodes.length > 1 ? { processedCount: validNodes.length, matchedCount } : {}),
       authMethod,
       latencyMs,
     };
@@ -1925,6 +2122,7 @@ export class DelhiveryService {
         sortCode: state.sortCode || null,
         status: state.status || (state.ping ? 'HEALTH_PING' : 'UNKNOWN'),
         statusType: state.statusType || null,
+        statusCode: state.statusCode || null,
         nslCode: state.nslCode || null,
         scannedLocation: state.scannedLocation || null,
         instructions: state.instructions || null,
@@ -2119,36 +2317,38 @@ export class DelhiveryService {
     );
 
     let updated = 0;
+    let cancelledCount = 0;
     for (const entry of shipmentDataList) {
       const shp = entry?.Shipment;
       if (!shp?.AWB) continue;
 
-      const statusObj = shp.Status || {};
-      const scans = Array.isArray(shp.Scans) ? shp.Scans : [];
-      const latestScan = scans.length > 0 ? scans[scans.length - 1]?.ScanDetail : null;
+      const parsed = this.extractNormalizedScanFields(shp);
 
-      await this.applyShipmentScanUpdate({
-        awb: String(shp.AWB).trim(),
-        statusType: statusObj.StatusType || latestScan?.ScanType || 'UD',
-        status: statusObj.Status || latestScan?.Scan || '',
-        statusCode: statusObj.StatusCode || latestScan?.StatusCode || null,
-        nslCode: shp.NSLCode || latestScan?.StatusCode || null,
-        scannedLocation: statusObj.StatusLocation || latestScan?.ScannedLocation || null,
-        instructions: statusObj.Instructions || latestScan?.Instructions || null,
-        scanDateTime: statusObj.StatusDateTime
-          ? new Date(statusObj.StatusDateTime)
-          : new Date(),
+      const applyRes = await this.applyShipmentScanUpdate({
+        awb: parsed.awb,
+        referenceNo: parsed.referenceNo || null,
+        sortCode: parsed.sortCode,
+        statusType: parsed.statusType,
+        status: parsed.status,
+        statusCode: parsed.statusCode,
+        nslCode: parsed.nslCode,
+        scannedLocation: parsed.scannedLocation,
+        instructions: parsed.instructions,
+        scanDateTime: parsed.scanDateTime,
         attemptCount: Number(shp.DispatchCount || 0) || undefined,
         expectedDeliveryDate: shp.ExpectedDeliveryDate
           ? new Date(shp.ExpectedDeliveryDate)
           : undefined,
-        scansList: scans,
+        scansList: parsed.scans,
         rawPayload: shp,
       });
       updated++;
+      if (applyRes?.newlyCancelled) {
+        cancelledCount++;
+      }
     }
 
-    return { synced: shipments.length, updated };
+    return { synced: shipments.length, updated, cancelledCount };
   }
 
   /**
@@ -2255,6 +2455,15 @@ export class DelhiveryService {
     });
 
     const scanTime = isNaN(input.scanDateTime.getTime()) ? new Date() : input.scanDateTime;
+    const isPortalCancellation = mapped.targetOrderStatus === OrderStatus.CANCELLED;
+    const displayInstructions = isPortalCancellation
+      ? formatDelhiveryCancellationReason({
+          statusCode: input.statusCode,
+          nslCode: input.nslCode,
+          instructions: input.instructions,
+          status: input.status,
+        })
+      : input.instructions || shipment.delhiveryInstructions;
 
     await this.prisma.$transaction(async (tx) => {
       // 1. Deduplicate and append scan event(s)
@@ -2303,7 +2512,7 @@ export class DelhiveryService {
           delhiveryStatusType: input.statusType,
           delhiveryRawStatus: input.status,
           delhiveryNslCode: input.nslCode || input.statusCode || shipment.delhiveryNslCode,
-          delhiveryInstructions: input.instructions || shipment.delhiveryInstructions,
+          delhiveryInstructions: displayInstructions,
           lastScanLocation: input.scannedLocation || shipment.lastScanLocation,
           lastScanAt: scanTime,
           deliveryAttemptCount: nextAttemptCount,
@@ -2443,13 +2652,13 @@ export class DelhiveryService {
         }
       }
 
-      // 5. Delhivery Website / Seller Cancellation (DTUP-210 "Seller cancelled the order" or CN:Cancelled)
+      // 5. Delhivery Website / Seller Cancellation (DTUP-210 "Seller cancelled the order", X-PNP, or CN:Cancelled)
       if (
         mapped.targetOrderStatus === OrderStatus.CANCELLED &&
         shipment.order.status !== OrderStatus.DELIVERED
       ) {
         const cancelCode = input.statusCode || input.nslCode || input.statusType || 'CN';
-        const cancelReasonText = input.instructions || input.status || 'Seller cancelled the order';
+        const cancelReasonText = displayInstructions || 'Cancelled on Delhivery portal';
         const cancelNote = `[DELHIVERY CANCELLED] AWB ${input.awb} cancelled on Delhivery (${cancelCode} — ${cancelReasonText}). Removed from dispatch & stock restored.`;
         const existingNotes = shipment.order.notes || '';
         const nextNotes = existingNotes.includes('[DELHIVERY CANCELLED]')
@@ -2512,13 +2721,14 @@ export class DelhiveryService {
         previousOrderStatus !== OrderStatus.CANCELLED);
 
     if (wasNewlyCancelled && shipment.order) {
-      const reasonSummary = input.instructions || input.status || 'Cancelled on Delhivery portal';
+      const reasonSummary = displayInstructions || 'Cancelled on Delhivery portal';
       await this.notifyOrderCancelledOnDelhivery(shipment.order, input.awb, reasonSummary);
     }
 
     return {
       matched: true,
       autoLinked,
+      newlyCancelled: wasNewlyCancelled,
       shipmentId: shipment.id,
       orderNumber: shipment.order?.orderNumber || null,
     };

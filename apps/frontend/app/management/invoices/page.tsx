@@ -239,6 +239,19 @@ function GSTInvoicingContent() {
     fetchBillingQueue();
   }, []);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleLiveOrderSync = () => {
+      fetchStats();
+      fetchInvoices();
+      fetchBillingQueue();
+    };
+    window.addEventListener('melayurveda:order-status-updated', handleLiveOrderSync);
+    return () => {
+      window.removeEventListener('melayurveda:order-status-updated', handleLiveOrderSync);
+    };
+  }, []);
+
   const openBillingModalForOrder = (order: any) => {
     setSelectedOrderForBilling(order);
     setBillOverrideMode((order.gstMode as FrontendGstMode) || gstConfig.gstMode || 'INCLUSIVE');
@@ -675,9 +688,57 @@ function GSTInvoicingContent() {
     {
       key: 'delhiveryLabel',
       header: 'Delhivery AWB',
-      className: 'whitespace-nowrap w-[160px]',
+      className: 'whitespace-nowrap w-[180px]',
       render: (item) => {
         const shp = item.order?.shipment;
+        const notes: string = item.order?.notes || '';
+        const instructions: string = shp?.delhiveryInstructions || '';
+        const nslCode = String(shp?.delhiveryNslCode || '').trim().toUpperCase();
+        const isCancelled = item.order?.status === 'CANCELLED' || shp?.status === 'CANCELLED';
+        const billingLine = notes.split('\n').find((l) => l.includes('[BILLING CANCELLED'));
+        const delhiveryLine = notes.split('\n').find((l) => l.includes('[DELHIVERY CANCELLED]'));
+        const isBillingCancelled =
+          Boolean(billingLine) || instructions.toLowerCase().startsWith('cancelled by billing');
+        const isDelhiveryCancelled =
+          !isBillingCancelled &&
+          (Boolean(delhiveryLine) ||
+            nslCode === 'X-PNP' ||
+            nslCode === 'DTUP-210' ||
+            instructions.toLowerCase().includes('delhivery') ||
+            instructions.toLowerCase().includes('seller cancelled') ||
+            instructions.toLowerCase().includes('shipment not received from client'));
+
+        if (isCancelled) {
+          const badgeLabel = isBillingCancelled
+            ? 'CANCELLED BY BILLING'
+            : isDelhiveryCancelled
+            ? 'CANCELLED ON DELHIVERY'
+            : 'ORDER CANCELLED';
+          const reason = billingLine
+            ? billingLine.includes(']:')
+              ? billingLine.slice(billingLine.indexOf(']:') + 2).trim()
+              : billingLine.trim()
+            : instructions.toLowerCase().includes('shipment not received from client') || nslCode === 'X-PNP'
+            ? 'Seller cancelled on Delhivery (X-PNP)'
+            : instructions || 'Cancelled on Delhivery portal';
+
+          return (
+            <div className="space-y-0.5">
+              <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-red-800 bg-red-100 px-2 py-0.5 rounded border border-red-300 whitespace-nowrap">
+                ✕ {badgeLabel}
+              </span>
+              {shp?.trackingAwb && (
+                <span className="block text-[10px] font-mono text-slate-400 line-through">
+                  AWB# {shp.trackingAwb}
+                </span>
+              )}
+              <span className="block text-[10px] text-red-700 font-semibold max-w-[185px] truncate" title={reason}>
+                Remark: {reason}
+              </span>
+            </div>
+          );
+        }
+
         if (shp?.trackingAwb) {
           return (
             <div className="space-y-0.5">
@@ -709,28 +770,38 @@ function GSTInvoicingContent() {
     {
       key: 'actions',
       header: 'Bill & Label',
-      className: 'text-right whitespace-nowrap w-[170px]',
-      render: (item) => (
-        <div className="flex items-center justify-end gap-1.5">
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => openInvoiceDetail(item.id, 'LABEL')}
-            className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold"
-            icon={<Printer className="h-3 w-3" />}
-          >
-            Label
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => openInvoiceDetail(item.id, 'INVOICE')}
-            icon={<Eye className="h-3 w-3" />}
-          >
-            {isSuperAdmin ? 'Bill / GST' : 'Bill'}
-          </Button>
-        </div>
-      ),
+      className: 'text-right whitespace-nowrap w-[175px]',
+      render: (item) => {
+        const isCancelled =
+          item.order?.status === 'CANCELLED' || item.order?.shipment?.status === 'CANCELLED';
+        return (
+          <div className="flex items-center justify-end gap-1.5">
+            {isCancelled ? (
+              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-red-50 text-red-700 border border-red-200 text-[10px] font-bold whitespace-nowrap cursor-not-allowed">
+                Label Voided
+              </span>
+            ) : (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => openInvoiceDetail(item.id, 'LABEL')}
+                className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold"
+                icon={<Printer className="h-3 w-3" />}
+              >
+                Label
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => openInvoiceDetail(item.id, 'INVOICE')}
+              icon={<Eye className="h-3 w-3" />}
+            >
+              {isSuperAdmin ? 'Bill / GST' : 'Bill'}
+            </Button>
+          </div>
+        );
+      },
     },
   ];
 

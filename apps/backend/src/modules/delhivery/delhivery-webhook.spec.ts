@@ -437,4 +437,189 @@ describe('DelhiveryService — Live Scan Push Webhook & Diagnostics', () => {
     expect(mockNotifications.createNotification).not.toHaveBeenCalled();
     expect(mockNotifications.dispatchToRole).not.toHaveBeenCalled();
   });
+
+  it('maps Delhivery One pre-pickup/bulk cancellation (X-PNP / Shipment not received from client) to CANCELLED + restock', () => {
+    const xPnp = mapDelhiveryCompositeStatus({
+      statusType: 'UD',
+      status: 'Not Picked',
+      statusCode: 'X-PNP',
+      instructions: 'Shipment not received from client',
+    });
+    expect(xPnp.shipmentStatus).toBe(ShipmentStatus.CANCELLED);
+    expect(xPnp.targetOrderStatus).toBe(OrderStatus.CANCELLED);
+    expect(xPnp.restockReturnedInventory).toBe(true);
+    expect(xPnp.triggerOfdQueue).toBe(false);
+
+    // Even when only NSLCode carries X-PNP
+    const xPnpViaNsl = mapDelhiveryCompositeStatus({
+      statusType: 'UD',
+      status: 'Not Picked',
+      nslCode: 'X-PNP',
+    });
+    expect(xPnpViaNsl.shipmentStatus).toBe(ShipmentStatus.CANCELLED);
+    expect(xPnpViaNsl.targetOrderStatus).toBe(OrderStatus.CANCELLED);
+  });
+
+  it('transitions stuck NOT_PICKED shipments to CANCELLED via syncActiveShipments() and batch/snake_case X-PNP webhooks', async () => {
+    const shipmentUpdate = jest.fn().mockResolvedValue({});
+    const orderUpdate = jest.fn().mockResolvedValue({});
+    const inventoryUpdate = jest.fn().mockResolvedValue({});
+    const inventoryTxCreate = jest.fn().mockResolvedValue({});
+
+    mockPrisma.delhiveryConfig.findFirst = jest.fn().mockResolvedValue({
+      id: 'cfg-1',
+      environment: 'production',
+      productionApiToken: 'live_tok_123',
+      clientName: '5e7e60-AMRITKALASHAYURVEDA-do',
+      webhookSecret: 'dlv_wh_test_secret_123',
+      isActive: true,
+    });
+
+    mockPrisma.shipment.findMany = jest.fn().mockResolvedValue([
+      { id: 'shp-101', trackingAwb: '36636310284115', status: ShipmentStatus.NOT_PICKED },
+    ]);
+
+    mockPrisma.shipment.findUnique = jest.fn().mockResolvedValue({
+      id: 'shp-101',
+      orderId: 'ord-101',
+      trackingAwb: '36636310284115',
+      status: ShipmentStatus.NOT_PICKED,
+      shipmentDirection: 'FORWARD',
+      deliveryAttemptCount: 0,
+      ofdCallStatus: 'NOT_APPLICABLE',
+      order: {
+        id: 'ord-101',
+        orderNumber: 'MEL-ORD-2026-00101',
+        status: OrderStatus.SHIPPED,
+        notes: '',
+        createdById: 'sales-user-1',
+        items: [{ productId: 'prod-1', quantity: 1 }],
+        customer: {
+          fullName: 'Vishal Dashawada',
+          convertedFrom: null,
+        },
+      },
+    });
+
+    mockPrisma.$transaction = jest.fn().mockImplementation(async (cb: any) =>
+      cb({
+        shipmentScanEvent: {
+          findFirst: jest.fn().mockResolvedValue({ id: 'already-logged-xpnp-scan' }),
+          create: jest.fn().mockResolvedValue({}),
+        },
+        shipment: { update: shipmentUpdate },
+        order: { update: orderUpdate },
+        inventory: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'inv-1',
+            productId: 'prod-1',
+            availableQuantity: 20,
+            reservedQuantity: 2,
+          }),
+          update: inventoryUpdate,
+        },
+        inventoryTransaction: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          create: inventoryTxCreate,
+        },
+      }),
+    );
+
+    const mockClient = {
+      trackShipmentsByWaybills: jest.fn().mockResolvedValue([
+        {
+          Shipment: {
+            AWB: '36636310284115',
+            ReferenceNo: 'MEL-ORD-2026-00101',
+            PickedupDate: null,
+            OriginRecieveDate: null,
+            Status: {
+              Status: 'Not Picked',
+              StatusType: 'UD',
+              StatusCode: 'X-PNP',
+              Instructions: 'Shipment not received from client',
+              StatusDateTime: '2026-12-04T12:30:13.272',
+              StatusLocation: 'Ahmedabad_Odhavestate_C (Gujarat)',
+            },
+            Scans: [
+              {
+                ScanDetail: {
+                  Scan: 'Not Picked',
+                  ScanType: 'UD',
+                  StatusCode: 'X-PNP',
+                  Instructions: 'Shipment not received from client',
+                  ScanDateTime: '2026-12-04T12:30:13.272',
+                },
+              },
+            ],
+          },
+        },
+      ]),
+    };
+
+    const syncService = new DelhiveryService(
+      mockPrisma as any,
+      mockClient as any,
+      mockNotifications as any,
+    );
+
+    const syncRes = await syncService.syncActiveShipments();
+    expect(syncRes).toEqual({ synced: 1, updated: 1, cancelledCount: 1 });
+    expect(shipmentUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'shp-101' },
+        data: expect.objectContaining({
+          status: ShipmentStatus.CANCELLED,
+          delhiveryNslCode: 'X-PNP',
+          delhiveryInstructions: 'Seller cancelled the order on Delhivery (X-PNP)',
+        }),
+      }),
+    );
+    expect(orderUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'ord-101' },
+        data: expect.objectContaining({
+          status: OrderStatus.CANCELLED,
+          notes: expect.stringContaining('[DELHIVERY CANCELLED]'),
+        }),
+      }),
+    );
+    expect(inventoryUpdate).toHaveBeenCalledWith({
+      where: { id: 'inv-1' },
+      data: { availableQuantity: 21, reservedQuantity: 1 },
+    });
+
+    // Also verify batch ShipmentData[] + snake_case webhook payload returns 200 OK cleanly
+    const batchRes = await syncService.handleIncomingWebhook(
+      { 'x-real-ip': '13.229.195.68' },
+      {
+        ShipmentData: [
+          {
+            Shipment: {
+              awb: '36636310284115',
+              status: {
+                status: 'Not Picked',
+                status_type: 'UD',
+                status_code: 'X-PNP',
+                instructions: 'Shipment not received from client',
+              },
+            },
+          },
+          {
+            Shipment: {
+              awb: '36636310284082',
+              status: {
+                status: 'Not Picked',
+                status_type: 'UD',
+                status_code: 'X-PNP',
+                instructions: 'Shipment not received from client',
+              },
+            },
+          },
+        ],
+      },
+    );
+    expect(batchRes.received).toBe(true);
+    expect((batchRes as any).processedCount).toBe(2);
+  });
 });

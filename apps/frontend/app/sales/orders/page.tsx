@@ -100,6 +100,17 @@ function SalesOrdersContent() {
     fetchOrders();
   }, []);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleLiveOrderSync = () => {
+      fetchOrders();
+    };
+    window.addEventListener('melayurveda:order-status-updated', handleLiveOrderSync);
+    return () => {
+      window.removeEventListener('melayurveda:order-status-updated', handleLiveOrderSync);
+    };
+  }, []);
+
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     fetchOrders();
@@ -238,15 +249,20 @@ function SalesOrdersContent() {
           .find((l: string) => l.includes('[DELHIVERY CANCELLED]'));
         const genericCancelMatch = notesStr.match(/\[Cancelled:\s*([^\]]+)\]/i);
 
+        const nslCode = String(o.shipment?.delhiveryNslCode || '').trim().toUpperCase();
         const isBillingCancelled =
           Boolean(billingCancelLine) ||
           instructionsStr.toLowerCase().startsWith('cancelled by billing');
         const isDelhiveryCancelled =
           !isBillingCancelled &&
           (Boolean(delhiveryCancelLine) ||
+            nslCode === 'X-PNP' ||
+            nslCode === 'DTUP-210' ||
             (o.shipment?.status === 'CANCELLED' &&
               !genericCancelMatch &&
-              instructionsStr.toLowerCase().includes('delhivery')));
+              (instructionsStr.toLowerCase().includes('delhivery') ||
+                instructionsStr.toLowerCase().includes('seller cancelled') ||
+                instructionsStr.toLowerCase().includes('shipment not received from client'))));
         const isCancelled =
           o.status === 'CANCELLED' ||
           o.shipment?.status === 'CANCELLED' ||
@@ -257,6 +273,9 @@ function SalesOrdersContent() {
           ? billingCancelLine.includes(']:')
             ? billingCancelLine.slice(billingCancelLine.indexOf(']:') + 2).trim()
             : billingCancelLine.trim()
+          : instructionsStr.toLowerCase().includes('shipment not received from client') ||
+            nslCode === 'X-PNP'
+          ? 'Seller cancelled the order on Delhivery (X-PNP)'
           : instructionsStr ||
             (delhiveryCancelLine
               ? delhiveryCancelLine.replace('[DELHIVERY CANCELLED]', '').trim()
