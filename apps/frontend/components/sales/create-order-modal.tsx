@@ -19,6 +19,7 @@ import {
   CheckCircle2,
   AlertCircle,
   Check,
+  XCircle,
 } from 'lucide-react';
 
 interface OrderItemLine {
@@ -39,6 +40,7 @@ interface CreateOrderModalProps {
   approvalRequest?: any;
   existingOrder?: any;
   onOrderCreated?: (order: any) => void;
+  onCancelOrder?: (approvalRequest: any) => void;
 }
 
 const INDIAN_STATES = [
@@ -372,6 +374,7 @@ export function CreateOrderModal({
   approvalRequest,
   existingOrder,
   onOrderCreated,
+  onCancelOrder,
 }: CreateOrderModalProps) {
   const { user } = useAuth();
   const isApprovalMode = Boolean(approvalRequest);
@@ -1602,16 +1605,33 @@ export function CreateOrderModal({
                 </div>
               </div>
 
-              <Button
-                type="submit"
-                variant="gold"
-                size="lg"
-                isLoading={isSubmitting}
-                className="mt-4 w-full bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-emerald-950 font-extrabold text-xs py-3 rounded-xl shadow-lg transition-all flex items-center justify-center gap-2"
-              >
-                <span>{isApprovalMode ? 'Approve & Send to Billing' : 'Submit Order for Approval'}</span>
-                <span>→</span>
-              </Button>
+              <div className="mt-4 space-y-2">
+                <Button
+                  type="submit"
+                  variant="gold"
+                  size="lg"
+                  isLoading={isSubmitting}
+                  className="w-full bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-emerald-950 font-extrabold text-xs py-3 rounded-xl shadow-lg transition-all flex items-center justify-center gap-2"
+                >
+                  <span>{isApprovalMode ? 'Approve & Send to Billing' : 'Submit Order for Approval'}</span>
+                  <span>→</span>
+                </Button>
+
+                {isApprovalMode && onCancelOrder && (
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => {
+                      onClose();
+                      onCancelOrder(approvalRequest);
+                    }}
+                    className="w-full py-2.5 px-4 rounded-xl border border-red-400/50 bg-red-600/90 hover:bg-red-600 text-white font-bold text-xs shadow-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <XCircle className="h-3.5 w-3.5" />
+                    <span>Cancel Order</span>
+                  </button>
+                )}
+              </div>
             </div>
 
           </div>

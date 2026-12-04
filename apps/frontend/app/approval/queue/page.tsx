@@ -1353,6 +1353,10 @@ export default function ApprovalQueuePage() {
         approvalRequest={approvingItem}
         lead={approvingItem?.lead}
         existingOrder={approvingItem?.order}
+        onCancelOrder={(reqItem) => {
+          setApprovingItem(null);
+          setCancellingItem(reqItem);
+        }}
         onOrderCreated={(order) => {
           setSuccessMsg(
             `Order ${order?.orderNumber || approvingItem?.lead?.leadCode || ''} verified, approved & released to Billing Queue!`,
