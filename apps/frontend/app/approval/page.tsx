@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import Link from 'next/link';
 import { apiClient, getErrorMessage } from '../../lib/api-client';
 import { StatCard } from '../../components/ui/stat-card';
 import { Card, CardHeader, CardTitle, CardContent } from '../../components/ui/card';
@@ -12,12 +11,12 @@ import { BulkActionBar } from '../../components/ui/bulk-action-bar';
 import { useBulkSelection, runBulkBatch } from '../../hooks/use-bulk-selection';
 import { ExcelColumnDef } from '../../lib/export-excel';
 import { PendingSheetImportModal } from '../../components/approval/pending-sheet-import-modal';
+import { ApprovalCancellationModal } from '../../components/approval/approval-cancellation-modal';
 import { resolvePendingSheetCellValue } from '../../lib/pending-sheet-utils';
 import {
   CheckCircle2,
   RefreshCw,
   AlertCircle,
-  ArrowRight,
   Package,
   FileCheck,
   UploadCloud,
@@ -26,6 +25,7 @@ import {
   Table2,
   List,
   X,
+  RotateCcw,
 } from 'lucide-react';
 
 export default function ApprovalDashboardPage() {
@@ -36,6 +36,7 @@ export default function ApprovalDashboardPage() {
   const [viewMode, setViewMode] = useState<'SHEET' | 'STANDARD'>('SHEET');
   const [sheetSearch, setSheetSearch] = useState('');
   const [isImportOpen, setIsImportOpen] = useState(false);
+  const [cancellingItem, setCancellingItem] = useState<any | null>(null);
 
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -95,8 +96,11 @@ export default function ApprovalDashboardPage() {
     return queue.filter((req: any, idx: number) => {
       if (
         (req.lead?.leadCode || '').toLowerCase().includes(q) ||
+        (req.order?.orderNumber || '').toLowerCase().includes(q) ||
         (req.lead?.customerName || '').toLowerCase().includes(q) ||
         (req.lead?.phoneNumber || '').toLowerCase().includes(q) ||
+        (req.lead?.city || '').toLowerCase().includes(q) ||
+        (req.lead?.state || '').toLowerCase().includes(q) ||
         (req.lead?.productInterest || '').toLowerCase().includes(q)
       ) {
         return true;
@@ -212,23 +216,14 @@ export default function ApprovalDashboardPage() {
             Refresh
           </Button>
           <Button
-            variant="outline"
+            variant="primary"
             size="sm"
             onClick={() => setIsImportOpen(true)}
-            icon={<UploadCloud className="h-3.5 w-3.5 text-teal-700" />}
-            className="border-teal-300 bg-teal-50/70 text-teal-900 hover:bg-teal-100 font-bold"
+            icon={<UploadCloud className="h-3.5 w-3.5" />}
+            className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold shadow-sm"
           >
             + Import Excel Sheet
           </Button>
-          <Link href="/approval/queue">
-            <Button
-              variant="primary"
-              size="sm"
-              icon={<CheckCircle2 className="h-3.5 w-3.5" />}
-            >
-              Open Approval Queue
-            </Button>
-          </Link>
         </div>
       </div>
 
@@ -278,6 +273,35 @@ export default function ApprovalDashboardPage() {
         />
       </div>
 
+      {/* Main Screen Search Bar */}
+      <div className="rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center gap-3">
+        <div className="relative flex-1">
+          <Search className="h-4 w-4 text-emerald-700 absolute left-3.5 top-2.5 pointer-events-none" />
+          <input
+            type="text"
+            value={sheetSearch}
+            onChange={(e) => setSheetSearch(e.target.value)}
+            placeholder="Search by customer name, mobile number, order ID, lead code, product, city, or any Excel sheet column..."
+            className="w-full pl-10 pr-9 py-2 text-xs font-medium rounded-xl border border-slate-300 bg-slate-50/60 text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700 focus:border-emerald-700 transition"
+          />
+          {sheetSearch && (
+            <button
+              type="button"
+              onClick={() => setSheetSearch('')}
+              className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+              title="Clear search"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+        <div className="flex items-center gap-2 shrink-0 text-xs">
+          <span className="font-mono font-bold text-slate-700 bg-slate-100 border border-slate-200 px-3 py-1.5 rounded-xl whitespace-nowrap">
+            Showing {filteredQueue.length} of {queue.length}
+          </span>
+        </div>
+      </div>
+
       {/* Pending Sheet Table (ACTION Pinned First + Dynamic Excel Sheet Headers) */}
       <Card>
         <CardHeader className="space-y-3">
@@ -297,27 +321,6 @@ export default function ApprovalDashboardPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {/* Quick Search */}
-              <div className="relative min-w-[200px]">
-                <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2" />
-                <input
-                  type="text"
-                  value={sheetSearch}
-                  onChange={(e) => setSheetSearch(e.target.value)}
-                  placeholder="Search sheet data..."
-                  className="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-700"
-                />
-                {sheetSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setSheetSearch('')}
-                    className="absolute right-2 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-
               {/* View Mode Toggle when Excel headers exist */}
               {activeSheetHeaders.length > 0 && (
                 <div className="flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
@@ -369,12 +372,6 @@ export default function ApprovalDashboardPage() {
                 sheetName="Pending Sheet"
                 label={selectedItems.length > 0 ? `Export Selected` : 'Export Excel'}
               />
-
-              <Link href="/approval/queue">
-                <Button variant="primary" size="sm" icon={<ArrowRight className="h-3.5 w-3.5" />}>
-                  Full Approval Queue
-                </Button>
-              </Link>
             </div>
           </div>
 
@@ -507,11 +504,16 @@ export default function ApprovalDashboardPage() {
                             >
                               Approve
                             </Button>
-                            <Link href="/approval/queue">
-                              <Button variant="outline" size="sm" className="text-xs px-2 py-1 h-7">
-                                Verify &amp; Sign
-                              </Button>
-                            </Link>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setCancellingItem(req)}
+                              icon={<RotateCcw className="h-3 w-3 text-amber-600" />}
+                              className="text-xs px-2 py-1 h-7 border-amber-300 text-amber-800 hover:bg-amber-50 font-medium"
+                              title="Client cancelled during verification - route follow-up to sales"
+                            >
+                              Cancel Deal
+                            </Button>
                           </div>
                         </td>
 
@@ -576,6 +578,17 @@ export default function ApprovalDashboardPage() {
             `Imported ${result.importedCount} row(s) from "${result.fileName}" with ${result.headers.length} dynamic Excel columns into Pending Sheet!`,
           );
           setViewMode('SHEET');
+          fetchDashboard();
+        }}
+      />
+
+      {/* Client Cancellation & Sales Follow-Up Routing Modal */}
+      <ApprovalCancellationModal
+        isOpen={Boolean(cancellingItem)}
+        onClose={() => setCancellingItem(null)}
+        approvalItem={cancellingItem}
+        onSuccess={() => {
+          setSuccessMsg('Deal cancelled in verification. Follow-up routed to salesperson successfully!');
           fetchDashboard();
         }}
       />
