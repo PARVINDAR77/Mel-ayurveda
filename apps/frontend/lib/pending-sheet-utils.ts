@@ -89,16 +89,102 @@ export function parsePendingExcelSheet(buffer: ArrayBuffer): ParsedPendingSheet 
     }
   }
 
-  if (rows.length === 0) {
-    throw new Error('Header row was detected, but no data rows were found below it.');
-  }
-
   return {
     headers,
     rows,
     sheetName,
     totalRows: rows.length,
   };
+}
+
+export interface PendingSheetRowClassification {
+  kind: 'PENDING' | 'HISTORICAL' | 'INCOMPLETE';
+  label: string;
+  detectedStatus?: string;
+}
+
+/**
+ * Classifies an Excel row before upload so users can preview which rows will enter the live
+ * Pending Approval queue, which previous/historical rows (Delivered/Shipped/RTO/Cancelled)
+ * will archive straight to Orders History, and which incomplete ghost rows will be skipped.
+ */
+export function classifyPendingSheetRow(
+  headers: string[],
+  cells: string[],
+): PendingSheetRowClassification {
+  const normKeys = headers.map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
+  const pick = (aliases: string[]): string => {
+    for (const alias of aliases) {
+      const exactIdx = normKeys.findIndex((k) => k === alias);
+      if (exactIdx >= 0 && cells[exactIdx]?.trim()) return cells[exactIdx].trim();
+    }
+    for (const alias of aliases) {
+      const partialIdx = normKeys.findIndex((k) => k.includes(alias));
+      if (partialIdx >= 0 && cells[partialIdx]?.trim()) return cells[partialIdx].trim();
+    }
+    return '';
+  };
+
+  const name = pick([
+    'customersname',
+    'customername',
+    'patientname',
+    'clientname',
+    'fullname',
+    'name',
+    'customer',
+    'patient',
+  ]);
+  const phoneDigits = pick(['mobile', 'mobilenumber', 'phonenumber', 'phone', 'contact']).replace(
+    /\D/g,
+    '',
+  );
+  const orderId = pick(['orderid', 'orderno', 'ordernumber', 'ordercode']);
+
+  if (!name && phoneDigits.length < 7 && !orderId) {
+    return { kind: 'INCOMPLETE', label: 'Skip (No Name/Mobile)' };
+  }
+
+  const rawStatus = pick([
+    'deliveredintransitrtoshipped',
+    'deliverystatus',
+    'orderstatus',
+    'delivered',
+    'status',
+  ]);
+  const s = rawStatus.trim().toLowerCase();
+  if (
+    s &&
+    s !== '-' &&
+    s !== '—' &&
+    !s.includes('draft') &&
+    !s.includes('pending') &&
+    s !== 'new' &&
+    (s.includes('deliv') ||
+      s.includes('delev') ||
+      s.includes('dlvd') ||
+      s.includes('rto') ||
+      s.includes('return') ||
+      s.includes('cancel') ||
+      s.includes('reject') ||
+      s.includes('ship') ||
+      s.includes('transit') ||
+      s.includes('dispatch') ||
+      s.includes('ofd') ||
+      s.includes('manifest') ||
+      s.includes('confirm') ||
+      s.includes('approv') ||
+      s.includes('billed') ||
+      s.includes('process'))
+  ) {
+    return {
+      kind: 'HISTORICAL',
+      label: `Archive (${rawStatus})`,
+      detectedStatus: rawStatus,
+    };
+  }
+
+  return { kind: 'PENDING', label: 'Pending Approval', detectedStatus: rawStatus || 'DRAFT' };
 }
 
 /**
@@ -174,8 +260,20 @@ export function resolvePendingSheetCellValue(
   ) {
     return lead.customerName || cust.fullName || '—';
   }
+  if (key.includes('source') || key === 'channel') {
+    const rawSrc = lead.source?.name || lead.sourceType || '';
+    if (!rawSrc) return 'Direct / Manual';
+    const upper = String(rawSrc).toUpperCase();
+    if (upper === 'WHATSAPP') return 'WhatsApp';
+    if (upper === 'FACEBOOK_ADS') return 'Facebook Ads';
+    if (upper === 'INSTAGRAM_ADS') return 'Instagram Ads';
+    if (upper === 'GOOGLE_ADS') return 'Google Ads';
+    if (upper === 'WEBSITE') return 'Website';
+    if (upper === 'MANUAL') return 'Direct / Manual';
+    return String(rawSrc).replace(/_/g, ' ');
+  }
   if (key.includes('almobile') || key.includes('altmobile') || key.includes('alternate')) {
-    return lead.alternatePhone || '—';
+    return lead.alternatePhone || cust.alternatePhone || '—';
   }
   if (key.includes('mobile') || key.includes('phone') || key.includes('contact')) {
     return lead.phoneNumber || cust.phoneNumber || '—';
@@ -207,7 +305,11 @@ export function resolvePendingSheetCellValue(
   if (key.includes('priority')) {
     return lead.priority || 'NORMAL';
   }
-  if (key.includes('status') || key.includes('delivered')) {
+  if (key.includes('status') || key.includes('delivered') || key.includes('intransit')) {
+    if (order?.shipment?.status) {
+      return String(order.shipment.status).replace(/_/g, ' ');
+    }
+    if (order?.status === 'DRAFT') return 'PENDING APPROVAL';
     return order?.status || lead.status || 'PENDING';
   }
 

@@ -13,6 +13,7 @@ import { SubmitApprovalDto } from './dto/submit-approval.dto';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import {
   ApprovalDecision,
+  LeadSourceType,
   LeadStatus,
   RoleType,
   PendingDecision,
@@ -195,6 +196,10 @@ export class ApprovalsService {
               productInterest: true,
               priority: true,
               status: true,
+              sourceType: true,
+              source: {
+                select: { id: true, name: true },
+              },
               rawPayload: true,
               assignedTo: {
                 select: {
@@ -283,6 +288,12 @@ export class ApprovalsService {
               convertedFromId: true,
             },
           },
+          shipment: {
+            select: {
+              status: true,
+              trackingAwb: true,
+            },
+          },
         },
       });
 
@@ -332,10 +343,38 @@ export class ApprovalsService {
       };
     });
 
-    // Determine the active Excel sheet column headers from the most recent Pending Sheet batch in queue
+    // Determine the active Excel sheet column headers from:
+    // 1. The persistent PendingSheetTemplate record (survives even after all imported rows are approved/cleared!)
+    // 2. Any newer pendingSheet row in the active queue
     let activeSheetHeaders: string[] = [];
     let activeSheetFileName: string | null = null;
     let latestUploadedMs = -1;
+
+    if (this.prisma.auditLog?.findFirst) {
+      try {
+        const savedTemplate = await this.prisma.auditLog.findFirst({
+          where: {
+            entityType: 'PendingSheetTemplate',
+            action: 'PENDING_SHEET_TEMPLATE_SAVED',
+          },
+          orderBy: { createdAt: 'desc' },
+          select: { newState: true, createdAt: true },
+        });
+        const tplState = (savedTemplate?.newState || {}) as Record<string, any>;
+        if (Array.isArray(tplState.headers) && tplState.headers.length > 0) {
+          activeSheetHeaders = tplState.headers;
+          activeSheetFileName = tplState.fileName || null;
+          latestUploadedMs = tplState.uploadedAt
+            ? new Date(tplState.uploadedAt).getTime()
+            : savedTemplate?.createdAt
+            ? savedTemplate.createdAt.getTime()
+            : 0;
+        }
+      } catch {
+        // Non-blocking fallback to row metadata
+      }
+    }
+
     for (const item of enriched) {
       const ps = item.pendingSheet;
       if (ps && Array.isArray(ps.headers) && ps.headers.length > 0) {
@@ -1229,9 +1268,76 @@ export class ApprovalsService {
   }
 
   /**
-   * Imports an uploaded Excel/CSV sheet into Panel 03 Pending Sheet while preserving
-   * the exact top header names and cell values (including duplicate headers) inside Lead.rawPayload.pendingSheet.
-   * Also auto-creates linked Customer, DRAFT Order, and ApprovalRequest so 1-click Approve flows straight to Billing.
+   * Dismisses/archives a ghost, duplicate, or historical row from the active Pending Sheet queue
+   * without losing the persistent Excel column template.
+   */
+  async dismissPendingRow(id: string, user: AuthenticatedUser) {
+    const request = await this.prisma.approvalRequest.findUnique({
+      where: { id },
+      include: { lead: true },
+    });
+    if (!request) {
+      throw new NotFoundException(`Approval request with ID ${id} not found`);
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.approvalRequest.update({
+        where: { id },
+        data: {
+          decision: ApprovalDecision.REJECT,
+          decisionReason: 'DISMISSED_FROM_PENDING_SHEET',
+          officerNotes: `Dismissed from Pending Sheet by ${user.employeeCode}`,
+          decidedAt: new Date(),
+          officerId: request.officerId || user.id,
+        },
+      });
+
+      if (request.lead?.status === LeadStatus.APPROVAL_REQUESTED) {
+        await tx.lead.update({
+          where: { id: request.leadId },
+          data: { status: LeadStatus.REJECTED },
+        });
+      }
+
+      if (tx.order?.updateMany) {
+        await tx.order.updateMany({
+          where: {
+            status: OrderStatus.DRAFT,
+            OR: [
+              { customer: { convertedFromId: request.leadId } },
+              { notes: { contains: `[LEAD:${request.leadId}]` } },
+            ],
+          },
+          data: {
+            status: OrderStatus.CANCELLED,
+          },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          userId: user.id,
+          action: 'PENDING_SHEET_ROW_DISMISSED',
+          entityType: 'ApprovalRequest',
+          entityId: id,
+          newState: {
+            leadCode: request.lead?.leadCode || null,
+            dismissedBy: user.employeeCode,
+          },
+        },
+      });
+    });
+
+    return { success: true, dismissedId: id };
+  }
+
+  /**
+   * Imports an uploaded Excel/CSV sheet into Panel 03 Pending Sheet while:
+   * 1. Persisting the exact Excel column template (all 27+ headers) so it never disappears even after rows clear.
+   * 2. Saving ALL 27 fields accurately (Source of Lead, Payment Mode, Delivery Status, Order ID, Date, Agent,
+   *    Customer Name, Mobile, Alt Mobile, Address, Pin Code, City, State, Disease, Amount, and ALL 6 Product + Quantity pairs).
+   * 3. Smartly separating Previous/Historical rows (Delivered/Delevered/Shipped/In Transit/RTO/Cancelled) into Orders History
+   *    instead of polluting the live Approval Queue, and skipping incomplete ghost rows lacking Customer Name, Mobile, & Order ID.
    */
   async importPendingSheet(dto: ImportPendingSheetDto, user: AuthenticatedUser) {
     const rawHeaders = Array.isArray(dto.headers) ? dto.headers : [];
@@ -1244,14 +1350,69 @@ export class ApprovalsService {
       throw new BadRequestException('Excel sheet must contain at least one column header.');
     }
 
+    const importMode = dto.importMode || 'SMART_AUTO';
     const inputRows = Array.isArray(dto.rows) ? dto.rows : [];
-    if (inputRows.length === 0) {
+    if (importMode !== 'TEMPLATE_ONLY' && inputRows.length === 0) {
       throw new BadRequestException('Excel sheet must contain at least one data row.');
     }
 
     const fileName = (dto.fileName || 'Pending_Sheet.xlsx').trim().slice(0, 255);
     const batchId = `sheet-${Date.now()}`;
     const uploadedAt = new Date().toISOString();
+
+    // 0. Always persist the active Pending Sheet column schema so the exact Excel headers stay active permanently
+    if (this.prisma.auditLog?.create) {
+      await this.prisma.auditLog.create({
+        data: {
+          userId: user.id,
+          action: 'PENDING_SHEET_TEMPLATE_SAVED',
+          entityType: 'PendingSheetTemplate',
+          entityId: 'ACTIVE',
+          newState: {
+            batchId,
+            fileName,
+            uploadedAt,
+            uploadedBy: user.employeeCode,
+            headers: cleanHeaders,
+          },
+        },
+      });
+    }
+
+    if (importMode === 'TEMPLATE_ONLY') {
+      await this.prisma.auditLog.create({
+        data: {
+          userId: user.id,
+          action: 'PENDING_SHEET_IMPORTED',
+          entityType: 'ApprovalRequest',
+          entityId: batchId,
+          newState: {
+            batchId,
+            fileName,
+            importMode,
+            headersCount: cleanHeaders.length,
+            headers: cleanHeaders,
+            importedCount: 0,
+            importedPendingCount: 0,
+            archivedHistoricalCount: 0,
+            skippedCount: inputRows.length,
+            uploadedBy: user.employeeCode,
+          },
+        },
+      });
+
+      return {
+        success: true,
+        importMode,
+        batchId,
+        fileName,
+        headers: cleanHeaders,
+        importedCount: 0,
+        importedPendingCount: 0,
+        archivedHistoricalCount: 0,
+        skippedCount: inputRows.length,
+      };
+    }
 
     const normalizeKey = (h: string) => h.toLowerCase().replace(/[^a-z0-9]/g, '');
     const normalizedHeaderKeys = cleanHeaders.map(normalizeKey);
@@ -1268,17 +1429,136 @@ export class ApprovalsService {
       return '';
     };
 
-    const availableProducts = this.prisma.product?.findMany
-      ? await this.prisma.product.findMany({ where: { isActive: true } })
-      : [];
+    const parseExcelDate = (raw: string): Date => {
+      const text = raw.trim();
+      if (!text) return new Date();
+      // Handle DD-MM-YYYY or DD/MM/YYYY
+      const dmy = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/);
+      if (dmy) {
+        const day = Number(dmy[1]);
+        const month = Number(dmy[2]);
+        let yr = Number(dmy[3]);
+        if (yr < 100) yr += 2000;
+        if (day >= 1 && day <= 31 && month >= 1 && month <= 12) {
+          const dt = new Date(yr, month - 1, day, 12, 0, 0);
+          if (!isNaN(dt.getTime())) return dt;
+        }
+      }
+      const parsed = new Date(text);
+      if (!isNaN(parsed.getTime()) && parsed.getFullYear() >= 2000 && parsed.getFullYear() <= 2100) {
+        return parsed;
+      }
+      return new Date();
+    };
 
-    const year = new Date().getFullYear();
-    const orderPrefix = `MEL-ORD-${year}-`;
-    const [existingLeadCount, latestOrders, existingCustomerCount] = await Promise.all([
+    const parseSourceType = (raw: string): LeadSourceType => {
+      const s = raw.toLowerCase();
+      if (s.includes('whatsapp') || s.includes('wa')) return LeadSourceType.WHATSAPP;
+      if (s.includes('facebook') || s.includes('fb')) return LeadSourceType.FACEBOOK_ADS;
+      if (s.includes('insta') || s.includes('ig')) return LeadSourceType.INSTAGRAM_ADS;
+      if (s.includes('google') || s.includes('gads')) return LeadSourceType.GOOGLE_ADS;
+      if (s.includes('web') || s.includes('site') || s.includes('shopify')) return LeadSourceType.WEBSITE;
+      return LeadSourceType.MANUAL;
+    };
+
+    const parsePaymentMode = (raw: string): PaymentMode => {
+      const s = raw.toUpperCase();
+      if (s.includes('UPI')) return PaymentMode.UPI;
+      if (s.includes('NET') && s.includes('BANK')) return PaymentMode.NET_BANKING;
+      if (s.includes('CARD')) return PaymentMode.CARD;
+      if (s.includes('PREPAID') || s.includes('ONLINE')) return PaymentMode.PREPAID;
+      if (s.includes('FACE') || s.includes('F2F')) return PaymentMode.FACE_TO_FACE;
+      if (s.includes('HOLD')) return PaymentMode.HOLD;
+      return PaymentMode.CASH_ON_DELIVERY;
+    };
+
+    const parseHistoricalOrderStatus = (
+      raw: string,
+    ): { orderStatus: OrderStatus; isHistorical: boolean } => {
+      const s = raw.trim().toLowerCase();
+      if (!s || s === '-' || s === '—' || s.includes('draft') || s.includes('pending') || s === 'new') {
+        return { orderStatus: OrderStatus.DRAFT, isHistorical: false };
+      }
+      if (s.includes('deliv') || s.includes('delev') || s.includes('dlvd')) {
+        return { orderStatus: OrderStatus.DELIVERED, isHistorical: true };
+      }
+      if (s.includes('rto') || s.includes('return')) {
+        return { orderStatus: OrderStatus.RETURNED, isHistorical: true };
+      }
+      if (s.includes('cancel') || s.includes('reject')) {
+        return { orderStatus: OrderStatus.CANCELLED, isHistorical: true };
+      }
+      if (
+        s.includes('ship') ||
+        s.includes('transit') ||
+        s.includes('dispatch') ||
+        s.includes('ofd') ||
+        s.includes('manifest')
+      ) {
+        return { orderStatus: OrderStatus.SHIPPED, isHistorical: true };
+      }
+      if (s.includes('confirm') || s.includes('approv') || s.includes('billed') || s.includes('process')) {
+        return { orderStatus: OrderStatus.CONFIRMED, isHistorical: true };
+      }
+      return { orderStatus: OrderStatus.DRAFT, isHistorical: false };
+    };
+
+    const extractProductPairs = (cells: string[]): Array<{ name: string; quantity: number }> => {
+      const pairs: Array<{ name: string; quantity: number }> = [];
+      for (let colIdx = 0; colIdx < normalizedHeaderKeys.length; colIdx++) {
+        const key = normalizedHeaderKeys[colIdx];
+        const isProductCol =
+          /^product\d+$/.test(key) ||
+          key === 'product' ||
+          key === 'medicine' ||
+          key === 'formulation' ||
+          key === 'item';
+        if (!isProductCol) continue;
+
+        const prodText = (cells[colIdx] || '').trim();
+        if (!prodText || prodText === '-' || prodText === '—') continue;
+
+        // Check immediately following column for paired QUANTITY / QUANITY / QTY
+        let qty = 1;
+        const nextKey = normalizedHeaderKeys[colIdx + 1] || '';
+        if (nextKey.includes('quan') || nextKey === 'qty') {
+          const parsedQty = parseInt(String(cells[colIdx + 1] || '').replace(/[^0-9]/g, ''), 10);
+          if (!isNaN(parsedQty) && parsedQty > 0) {
+            qty = parsedQty;
+          }
+        }
+        pairs.push({ name: prodText, quantity: qty });
+      }
+      return pairs;
+    };
+
+    const [
+      availableProductsRaw,
+      allUsers,
+      leadSources,
+      gstConfig,
+      existingLeadCount,
+      latestOrders,
+      existingCustomerCount,
+    ] = await Promise.all([
+      this.prisma.product?.findMany
+        ? this.prisma.product.findMany({ where: { isActive: true } })
+        : Promise.resolve([]),
+      this.prisma.user?.findMany
+        ? this.prisma.user.findMany({
+            select: { id: true, employeeCode: true, firstName: true, lastName: true },
+          })
+        : Promise.resolve([]),
+      this.prisma.leadSource?.findMany
+        ? this.prisma.leadSource.findMany({ select: { id: true, name: true, sourceType: true } })
+        : Promise.resolve([]),
+      this.prisma.billingTaxConfig?.findFirst
+        ? this.prisma.billingTaxConfig.findFirst({ orderBy: { updatedAt: 'desc' } })
+        : Promise.resolve(null),
       this.prisma.lead?.count ? this.prisma.lead.count() : Promise.resolve(0),
       this.prisma.order?.findMany
         ? this.prisma.order.findMany({
-            where: { orderNumber: { startsWith: orderPrefix } },
+            where: { orderNumber: { startsWith: `MEL-ORD-${new Date().getFullYear()}-` } },
             select: { orderNumber: true },
             orderBy: { orderNumber: 'desc' },
             take: 30,
@@ -1287,15 +1567,27 @@ export class ApprovalsService {
       this.prisma.customer?.count ? this.prisma.customer.count() : Promise.resolve(0),
     ]);
 
+    const availableProducts: any[] = Array.isArray(availableProductsRaw)
+      ? [...availableProductsRaw]
+      : [];
+    const gstRatePct =
+      gstConfig?.defaultGstRate !== undefined && gstConfig?.defaultGstRate !== null
+        ? Number(gstConfig.defaultGstRate)
+        : 5;
+
+    const year = new Date().getFullYear();
+    const orderPrefix = `MEL-ORD-${year}-`;
     let maxOrdNum = 100;
     for (const o of latestOrders || []) {
       const parsed = parseInt(String(o.orderNumber || '').replace(orderPrefix, '').trim(), 10);
       if (!isNaN(parsed) && parsed > maxOrdNum) maxOrdNum = parsed;
     }
 
-    let importedCount = 0;
+    let importedPendingCount = 0;
+    let archivedHistoricalCount = 0;
     let skippedCount = 0;
     const uniqueSuffix = Date.now().toString().slice(-4);
+    const usedOrderNumbers = new Set<string>();
 
     for (let rowIdx = 0; rowIdx < inputRows.length; rowIdx++) {
       const rawCells = Array.isArray(inputRows[rowIdx]?.cells) ? inputRows[rowIdx].cells : [];
@@ -1309,17 +1601,16 @@ export class ApprovalsService {
         continue;
       }
 
-      const customerName =
-        pickCell(normalizedCells, [
-          'customersname',
-          'customername',
-          'patientname',
-          'clientname',
-          'fullname',
-          'name',
-          'customer',
-          'patient',
-        ]) || `Sheet Entry #${rowIdx + 1}`;
+      const rawCustomerName = pickCell(normalizedCells, [
+        'customersname',
+        'customername',
+        'patientname',
+        'clientname',
+        'fullname',
+        'name',
+        'customer',
+        'patient',
+      ]);
 
       const rawPhone = pickCell(normalizedCells, [
         'mobile',
@@ -1328,10 +1619,66 @@ export class ApprovalsService {
         'phone',
         'contact',
         'contactnumber',
-        'whatsapp',
       ]);
       const phoneDigits = rawPhone.replace(/\D/g, '').slice(-10);
+
+      const rawOrderId = pickCell(normalizedCells, ['orderid', 'orderno', 'ordernumber', 'ordercode']);
+
+      // Protect Pending Sheet from ghost/sample rows lacking Customer Name, Mobile, and Order ID
+      if (!rawCustomerName && phoneDigits.length < 7 && !rawOrderId) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const customerName = rawCustomerName || `Customer ${phoneDigits || rawOrderId}`;
       const displayPhone = phoneDigits.length >= 7 ? phoneDigits : rawPhone.slice(0, 20) || 'N/A';
+
+      const sourceRaw = pickCell(normalizedCells, ['sourceoflead', 'leadsource', 'source', 'channel']);
+      const sourceType = sourceRaw ? parseSourceType(sourceRaw) : LeadSourceType.MANUAL;
+      const matchedSource = (leadSources || []).find(
+        (ls: any) =>
+          ls.sourceType === sourceType ||
+          (sourceRaw && ls.name?.toLowerCase().includes(sourceRaw.toLowerCase())),
+      );
+
+      const statusRaw = pickCell(normalizedCells, [
+        'deliveredintransitrtoshipped',
+        'deliverystatus',
+        'orderstatus',
+        'delivered',
+        'status',
+      ]);
+      const statusInfo = parseHistoricalOrderStatus(statusRaw);
+      const routeToPendingQueue =
+        importMode === 'ALL_TO_PENDING' ? true : !statusInfo.isHistorical;
+
+      const finalOrderStatus = routeToPendingQueue ? OrderStatus.DRAFT : statusInfo.orderStatus;
+      const finalLeadStatus = routeToPendingQueue
+        ? LeadStatus.APPROVAL_REQUESTED
+        : statusInfo.orderStatus === OrderStatus.CANCELLED ||
+          statusInfo.orderStatus === OrderStatus.RETURNED
+        ? LeadStatus.REJECTED
+        : LeadStatus.CONVERTED;
+
+      const dateRaw = pickCell(normalizedCells, ['date', 'orderdate', 'bookingdate', 'createdat']);
+      const orderDate = parseExcelDate(dateRaw);
+
+      const agentRaw = pickCell(normalizedCells, ['agent', 'salesagent', 'salesperson', 'consultant']);
+      let resolvedAgentId = user.id;
+      if (agentRaw && Array.isArray(allUsers) && allUsers.length > 0) {
+        const aq = agentRaw.toLowerCase();
+        const matchedAgent = allUsers.find((u: any) => {
+          const full = `${u.firstName || ''} ${u.lastName || ''}`.trim().toLowerCase();
+          return (
+            (u.employeeCode && aq.includes(u.employeeCode.toLowerCase())) ||
+            (full && (aq === full || aq.includes(full) || full.includes(aq))) ||
+            (u.firstName && aq === u.firstName.toLowerCase())
+          );
+        });
+        if (matchedAgent) {
+          resolvedAgentId = matchedAgent.id;
+        }
+      }
 
       const altPhone = pickCell(normalizedCells, [
         'almobile',
@@ -1346,16 +1693,10 @@ export class ApprovalsService {
       const pincode = pickCell(normalizedCells, ['pincode', 'pin', 'zipcode', 'postalcode'])
         .replace(/\D/g, '')
         .slice(0, 10);
-      const diseaseOrProduct =
-        pickCell(normalizedCells, [
-          'disease',
-          'product1',
-          'product',
-          'medicine',
-          'formulation',
-          'ailment',
-          'concern',
-        ]) || 'Ayurvedic Product';
+
+      const productPairs = extractProductPairs(normalizedCells);
+      const diseaseRaw = pickCell(normalizedCells, ['disease', 'ailment', 'concern', 'problem']);
+      const diseaseOrProduct = diseaseRaw || productPairs[0]?.name || 'Ayurvedic Product';
 
       const amountRaw = pickCell(normalizedCells, [
         'amount',
@@ -1368,19 +1709,34 @@ export class ApprovalsService {
       ]);
       const parsedAmount = Number(amountRaw.replace(/[^0-9.]/g, '')) || 0;
 
-      const payModeStr = pickCell(normalizedCells, ['paymentmode', 'payment', 'mode']).toUpperCase();
-      let paymentMode: PaymentMode = PaymentMode.CASH_ON_DELIVERY;
-      if (payModeStr.includes('UPI')) paymentMode = PaymentMode.UPI;
-      else if (payModeStr.includes('PREPAID') || payModeStr.includes('ONLINE')) {
-        paymentMode = PaymentMode.PREPAID;
-      } else if (payModeStr.includes('CARD')) paymentMode = PaymentMode.CARD;
+      const payModeStr = pickCell(normalizedCells, ['paymentmode', 'payment', 'mode']);
+      const paymentMode = parsePaymentMode(payModeStr);
 
-      const leadCode = `MEL-SHT-${String(existingLeadCount + importedCount + 1).padStart(5, '0')}-${uniqueSuffix}`;
-      maxOrdNum += 1;
-      const orderNumber = `${orderPrefix}${String(maxOrdNum).padStart(5, '0')}`;
+      const totalProcessed = importedPendingCount + archivedHistoricalCount;
+      const leadCode = `MEL-SHT-${String(existingLeadCount + totalProcessed + 1).padStart(5, '0')}-${uniqueSuffix}`;
+
+      // Preserve Excel ORDER ID if provided and unused; otherwise generate next sequential order number
+      let orderNumber = rawOrderId.slice(0, 48);
+      if (orderNumber) {
+        let collision = usedOrderNumbers.has(orderNumber.toUpperCase());
+        if (!collision && this.prisma.order?.findUnique) {
+          const existingOrd = await this.prisma.order.findUnique({
+            where: { orderNumber },
+            select: { id: true },
+          });
+          collision = Boolean(existingOrd);
+        }
+        if (collision) {
+          orderNumber = `${orderNumber}-${uniqueSuffix}-${rowIdx + 1}`.slice(0, 50);
+        }
+      } else {
+        maxOrdNum += 1;
+        orderNumber = `${orderPrefix}${String(maxOrdNum).padStart(5, '0')}`;
+      }
+      usedOrderNumbers.add(orderNumber.toUpperCase());
 
       await this.prisma.$transaction(async (tx) => {
-        // 1. Create Lead preserving exact Excel sheet columns & row values in rawPayload.pendingSheet
+        // 1. Create Lead preserving ALL 27 Excel columns + exact Source, Agent, Date & Status
         const lead = await tx.lead.create({
           data: {
             leadCode,
@@ -1391,10 +1747,13 @@ export class ApprovalsService {
             city: city ? city.slice(0, 100) : undefined,
             state: state.slice(0, 100),
             productInterest: diseaseOrProduct.slice(0, 255),
-            notes: `Imported from Pending Excel Sheet: ${fileName} (Row ${rowIdx + 1})`,
-            status: LeadStatus.APPROVAL_REQUESTED,
-            createdById: user.id,
-            assignedToId: user.id,
+            sourceType,
+            ...(matchedSource?.id ? { sourceId: matchedSource.id } : {}),
+            notes: `Imported from Excel Sheet: ${fileName} (Row ${rowIdx + 1})${statusRaw ? ` | Excel Status: ${statusRaw}` : ''}`,
+            status: finalLeadStatus,
+            createdById: resolvedAgentId,
+            assignedToId: resolvedAgentId,
+            createdAt: orderDate,
             rawPayload: {
               pendingSheet: {
                 batchId,
@@ -1409,8 +1768,8 @@ export class ApprovalsService {
           },
         });
 
-        // 2. Link/Create Customer & DRAFT Order so 1-click Approve unlocks Billing Queue smoothly
-        if (availableProducts.length > 0 && tx.customer && tx.order) {
+        // 2. Link/Create Customer & Order with ALL 6 Product + Quantity line items
+        if (tx.customer && tx.order) {
           const customerPhoneKey =
             phoneDigits.length >= 7
               ? phoneDigits
@@ -1420,15 +1779,13 @@ export class ApprovalsService {
             where: {
               OR: [
                 { phoneNumber: customerPhoneKey },
-                ...(phoneDigits.length === 10
-                  ? [{ phoneNumber: `+91${phoneDigits}` }]
-                  : []),
+                ...(phoneDigits.length === 10 ? [{ phoneNumber: `+91${phoneDigits}` }] : []),
               ],
             },
           });
 
           if (!customer) {
-            const customerCode = `MEL-CUST-${String(existingCustomerCount + importedCount + 1).padStart(4, '0')}-${uniqueSuffix}`;
+            const customerCode = `MEL-CUST-${String(existingCustomerCount + totalProcessed + 1).padStart(4, '0')}-${uniqueSuffix}`;
             customer = await tx.customer.create({
               data: {
                 customerCode,
@@ -1442,61 +1799,177 @@ export class ApprovalsService {
                 convertedFromId: lead.id,
               },
             });
+          } else if (tx.customer.update) {
+            // Fill in missing shipping/contact fields from Excel without clobbering existing data
+            const patchCust: Record<string, any> = {};
+            if (!customer.address && address) patchCust.address = address.slice(0, 500);
+            if (!customer.city && city) patchCust.city = city.slice(0, 100);
+            if (!customer.state && state) patchCust.state = state.slice(0, 100);
+            if (!customer.pincode && pincode) patchCust.pincode = pincode;
+            if (!customer.alternatePhone && altPhone) patchCust.alternatePhone = altPhone.slice(0, 20);
+            if (Object.keys(patchCust).length > 0) {
+              customer = await tx.customer.update({
+                where: { id: customer.id },
+                data: patchCust,
+              });
+            }
           }
 
-          const lowerDisease = diseaseOrProduct.toLowerCase();
-          const matchedProd =
-            availableProducts.find(
+          // Resolve ALL 1..6 Product + Quantity pairs
+          const resolvedLines: Array<{ product: any; quantity: number; rawName: string }> = [];
+          const effectivePairs =
+            productPairs.length > 0
+              ? productPairs
+              : [{ name: diseaseOrProduct, quantity: 1 }];
+
+          for (const pair of effectivePairs) {
+            const lower = pair.name.toLowerCase();
+            let matchedProd = availableProducts.find(
               (p: any) =>
-                p.name?.toLowerCase().includes(lowerDisease) ||
-                lowerDisease.includes(p.name?.toLowerCase() || '___') ||
-                (p.sku && p.sku.toLowerCase() === lowerDisease),
-            ) || availableProducts[0];
+                p.name?.toLowerCase() === lower ||
+                (p.sku && p.sku.toLowerCase() === lower) ||
+                p.name?.toLowerCase().includes(lower) ||
+                lower.includes(p.name?.toLowerCase() || '___'),
+            );
 
-          const unitPrice =
-            parsedAmount > 0 ? parsedAmount : Number(matchedProd?.sellingPrice || 0);
-          const totalAmt = parsedAmount > 0 ? parsedAmount : unitPrice;
-          const subtotal = Number((totalAmt / 1.12).toFixed(2));
-          const taxAmount = Number((totalAmt - subtotal).toFixed(2));
+            // Preserve exact unknown Excel product name in catalog when Prisma product creation is available
+            if (!matchedProd && tx.product?.create && tx.productCategory?.findFirst) {
+              try {
+                let category = await tx.productCategory.findFirst();
+                if (!category && tx.productCategory.create) {
+                  category = await tx.productCategory.create({
+                    data: { name: 'Ayurvedic Formulations', description: 'Imported Catalog Formulations' },
+                  });
+                }
+                if (category) {
+                  const skuSlug = pair.name
+                    .toUpperCase()
+                    .replace(/[^A-Z0-9]+/g, '-')
+                    .replace(/^-|-$/g, '')
+                    .slice(0, 16);
+                  const newSku = `MEL-IMP-${skuSlug || 'PRD'}-${Date.now().toString().slice(-4)}`;
+                  const defaultPrice = parsedAmount > 0 ? Math.round(parsedAmount / effectivePairs.length) : 1000;
+                  matchedProd = await tx.product.create({
+                    data: {
+                      sku: newSku,
+                      name: pair.name.slice(0, 150),
+                      targetDisease: diseaseRaw || 'Ayurvedic Wellness',
+                      sellingPrice: defaultPrice,
+                      mrpPrice: Math.round(defaultPrice * 1.25),
+                      gstRate: gstRatePct,
+                      categoryId: category.id,
+                      isActive: true,
+                    },
+                  });
+                  availableProducts.push(matchedProd);
+                }
+              } catch {
+                // Non-fatal fallback below
+              }
+            }
 
-          await tx.order.create({
-            data: {
-              orderNumber,
-              customerId: customer.id,
-              createdById: user.id,
-              status: OrderStatus.DRAFT,
-              subtotal,
-              discountAmount: 0,
-              taxAmount,
-              totalAmount: Number(totalAmt.toFixed(2)),
-              paymentMode,
-              paymentStatus: PaymentStatus.PENDING,
-              notes: `[LEAD:${lead.id}] [${leadCode}] [PENDING_SHEET:${fileName}]`,
-              items: {
-                create: [
-                  {
-                    productId: matchedProd.id,
-                    quantity: 1,
-                    unitPrice,
-                    totalPrice: unitPrice,
-                  },
-                ],
+            if (!matchedProd && availableProducts.length > 0) {
+              matchedProd = availableProducts[0];
+            }
+
+            if (matchedProd) {
+              resolvedLines.push({
+                product: matchedProd,
+                quantity: Math.max(1, pair.quantity),
+                rawName: pair.name,
+              });
+            }
+          }
+
+          if (resolvedLines.length > 0) {
+            // Distribute parsedAmount accurately across all line items so sum === parsedAmount
+            const catalogSum = resolvedLines.reduce(
+              (s, l) => s + Number(l.product?.sellingPrice || 0) * l.quantity,
+              0,
+            );
+            const totalUnits = resolvedLines.reduce((s, l) => s + l.quantity, 0) || 1;
+            const totalAmt = parsedAmount > 0 ? parsedAmount : catalogSum;
+
+            let runningTotal = 0;
+            const orderItemsCreate = resolvedLines.map((line, idx) => {
+              let lineTotal: number;
+              if (idx === resolvedLines.length - 1) {
+                lineTotal = Number(Math.max(0, totalAmt - runningTotal).toFixed(2));
+              } else if (catalogSum > 0 && parsedAmount > 0) {
+                const ratio = (Number(line.product?.sellingPrice || 0) * line.quantity) / catalogSum;
+                lineTotal = Number((totalAmt * ratio).toFixed(2));
+              } else if (parsedAmount > 0) {
+                lineTotal = Number(((totalAmt * line.quantity) / totalUnits).toFixed(2));
+              } else {
+                lineTotal = Number((Number(line.product?.sellingPrice || 0) * line.quantity).toFixed(2));
+              }
+              runningTotal += lineTotal;
+              const unitPrice = Number((lineTotal / line.quantity).toFixed(2));
+              return {
+                productId: line.product.id,
+                quantity: line.quantity,
+                unitPrice,
+                totalPrice: lineTotal,
+              };
+            });
+
+            const divisor = 1 + gstRatePct / 100;
+            const subtotal = Number((totalAmt / divisor).toFixed(2));
+            const taxAmount = Number((totalAmt - subtotal).toFixed(2));
+
+            await tx.order.create({
+              data: {
+                orderNumber,
+                customerId: customer.id,
+                createdById: resolvedAgentId,
+                status: finalOrderStatus,
+                subtotal,
+                discountAmount: 0,
+                taxAmount,
+                totalAmount: Number(totalAmt.toFixed(2)),
+                paymentMode,
+                paymentStatus:
+                  finalOrderStatus === OrderStatus.DELIVERED
+                    ? PaymentStatus.PAID
+                    : PaymentStatus.PENDING,
+                createdAt: orderDate,
+                notes: [
+                  `[LEAD:${lead.id}]`,
+                  `[${leadCode}]`,
+                  `[PENDING_SHEET:${fileName}]`,
+                  sourceRaw ? `[SOURCE:${sourceRaw}]` : null,
+                  statusRaw ? `[EXCEL_STATUS:${statusRaw}]` : null,
+                  agentRaw ? `[AGENT:${agentRaw}]` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' '),
+                items: {
+                  create: orderItemsCreate,
+                },
               },
+            });
+          }
+        }
+
+        // 3. Create open ApprovalRequest ONLY for rows that genuinely need Pending Sheet confirmation
+        if (routeToPendingQueue) {
+          await tx.approvalRequest.create({
+            data: {
+              leadId: lead.id,
+              officerNotes: `Imported from Pending Excel Sheet: ${fileName}`,
             },
           });
         }
-
-        // 3. Create open ApprovalRequest so row appears immediately in Pending Sheet & Queue
-        await tx.approvalRequest.create({
-          data: {
-            leadId: lead.id,
-            officerNotes: `Imported from Pending Excel Sheet: ${fileName}`,
-          },
-        });
       });
 
-      importedCount += 1;
+      if (routeToPendingQueue) {
+        importedPendingCount += 1;
+      } else {
+        archivedHistoricalCount += 1;
+      }
     }
+
+    const totalImported = importedPendingCount + archivedHistoricalCount;
 
     await this.prisma.auditLog.create({
       data: {
@@ -1507,9 +1980,12 @@ export class ApprovalsService {
         newState: {
           batchId,
           fileName,
+          importMode,
           headersCount: cleanHeaders.length,
           headers: cleanHeaders,
-          importedCount,
+          importedCount: totalImported,
+          importedPendingCount,
+          archivedHistoricalCount,
           skippedCount,
           uploadedBy: user.employeeCode,
         },
@@ -1517,15 +1993,18 @@ export class ApprovalsService {
     });
 
     this.logger.log(
-      `Pending Sheet imported (${fileName}): ${importedCount} rows, ${cleanHeaders.length} columns by ${user.employeeCode}`,
+      `Pending Sheet imported (${fileName}, mode=${importMode}): ${importedPendingCount} pending, ${archivedHistoricalCount} historical archived, ${skippedCount} skipped, ${cleanHeaders.length} columns by ${user.employeeCode}`,
     );
 
     return {
       success: true,
+      importMode,
       batchId,
       fileName,
       headers: cleanHeaders,
-      importedCount,
+      importedCount: totalImported,
+      importedPendingCount,
+      archivedHistoricalCount,
       skippedCount,
     };
   }

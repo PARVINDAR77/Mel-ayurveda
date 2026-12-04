@@ -27,6 +27,7 @@ import {
   List,
   X,
   RotateCcw,
+  Trash2,
 } from 'lucide-react';
 
 export default function ApprovalDashboardPage() {
@@ -44,6 +45,7 @@ export default function ApprovalDashboardPage() {
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [isBulkApproving, setIsBulkApproving] = useState(false);
+  const [isBulkDismissing, setIsBulkDismissing] = useState(false);
 
   const fetchDashboard = async () => {
     try {
@@ -135,6 +137,31 @@ export default function ApprovalDashboardPage() {
       fetchDashboard();
     } finally {
       setIsBulkApproving(false);
+    }
+  };
+
+  const handleBulkDismiss = async () => {
+    if (selectedItems.length === 0) return;
+    if (
+      !window.confirm(
+        `Remove ${selectedItems.length} selected row(s) from Pending Sheet? (Your uploaded Excel column headers stay saved.)`,
+      )
+    ) {
+      return;
+    }
+    setIsBulkDismissing(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(selectedItems, (req: any) =>
+        apiClient.post(`/approvals/${req.id}/dismiss`, {}),
+      );
+      setSuccessMsg(
+        `Removed ${res.succeeded} row(s) from Pending Sheet${res.failed ? ` (${res.failed} failed)` : ''}.`,
+      );
+      clearSelection();
+      fetchDashboard();
+    } finally {
+      setIsBulkDismissing(false);
     }
   };
 
@@ -374,12 +401,22 @@ export default function ApprovalDashboardPage() {
             >
               <button
                 type="button"
-                disabled={isBulkApproving}
+                disabled={isBulkApproving || isBulkDismissing}
                 onClick={handleBulkApprove}
                 className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1.5 text-[11px] font-bold transition disabled:opacity-50 cursor-pointer"
               >
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 {isBulkApproving ? 'Approving...' : `Approve Selected (${selectedIds.length})`}
+              </button>
+              <button
+                type="button"
+                disabled={isBulkApproving || isBulkDismissing}
+                onClick={handleBulkDismiss}
+                className="inline-flex items-center gap-1 rounded-lg bg-red-600 hover:bg-red-500 text-white px-2.5 py-1.5 text-[11px] font-bold transition disabled:opacity-50 cursor-pointer"
+                title="Remove ghost, duplicate, or historical rows from Pending Sheet"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {isBulkDismissing ? 'Removing...' : `Remove Selected (${selectedIds.length})`}
               </button>
             </BulkActionBar>
           )}
@@ -557,9 +594,27 @@ export default function ApprovalDashboardPage() {
         isOpen={isImportOpen}
         onClose={() => setIsImportOpen(false)}
         onSuccess={(result) => {
-          setSuccessMsg(
-            `Imported ${result.importedCount} row(s) from "${result.fileName}" with ${result.headers.length} dynamic Excel columns into Pending Sheet!`,
-          );
+          if (result.importMode === 'TEMPLATE_ONLY') {
+            setSuccessMsg(
+              `Saved "${result.fileName}" (${result.headers.length} columns) as the permanent Pending Sheet format!`,
+            );
+          } else {
+            const parts: string[] = [];
+            if (result.importedPendingCount > 0) {
+              parts.push(`${result.importedPendingCount} pending row(s) loaded for Approval`);
+            }
+            if (result.archivedHistoricalCount > 0) {
+              parts.push(
+                `${result.archivedHistoricalCount} previous/historical row(s) saved to Orders History`,
+              );
+            }
+            if (result.skippedCount > 0) {
+              parts.push(`${result.skippedCount} incomplete row(s) skipped`);
+            }
+            setSuccessMsg(
+              `Saved "${result.fileName}" (${result.headers.length} cols): ${parts.join(' • ') || 'Template updated'}.`,
+            );
+          }
           setViewMode('SHEET');
           fetchDashboard();
         }}

@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useMemo } from 'react';
 import { Modal } from '../ui/modal';
 import { Button } from '../ui/button';
 import { apiClient, getErrorMessage } from '../../lib/api-client';
 import {
   parsePendingExcelSheet,
+  classifyPendingSheetRow,
   ParsedPendingSheet,
 } from '../../lib/pending-sheet-utils';
 import {
@@ -15,14 +16,22 @@ import {
   AlertCircle,
   Table2,
   X,
+  Archive,
+  Sparkles,
+  LayoutTemplate,
 } from 'lucide-react';
+
+export type PendingSheetImportMode = 'SMART_AUTO' | 'TEMPLATE_ONLY' | 'ALL_TO_PENDING';
 
 interface PendingSheetImportModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: (result: {
     importedCount: number;
+    importedPendingCount: number;
+    archivedHistoricalCount: number;
     skippedCount: number;
+    importMode: PendingSheetImportMode;
     fileName: string;
     headers: string[];
   }) => void;
@@ -35,6 +44,7 @@ export function PendingSheetImportModal({
 }: PendingSheetImportModalProps) {
   const [file, setFile] = useState<File | null>(null);
   const [parsed, setParsed] = useState<ParsedPendingSheet | null>(null);
+  const [importMode, setImportMode] = useState<PendingSheetImportMode>('SMART_AUTO');
   const [isParsing, setIsParsing] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,6 +53,7 @@ export function PendingSheetImportModal({
   const reset = () => {
     setFile(null);
     setParsed(null);
+    setImportMode('SMART_AUTO');
     setError(null);
     setIsParsing(false);
     setIsUploading(false);
@@ -65,6 +76,7 @@ export function PendingSheetImportModal({
       const buffer = await selectedFile.arrayBuffer();
       const sheet = parsePendingExcelSheet(buffer);
       setParsed(sheet);
+      setImportMode(sheet.totalRows === 0 ? 'TEMPLATE_ONLY' : 'SMART_AUTO');
     } catch (err: any) {
       setError(err?.message || 'Failed to read the selected Excel file.');
       setFile(null);
@@ -73,6 +85,29 @@ export function PendingSheetImportModal({
     }
   };
 
+  const rowSummary = useMemo(() => {
+    if (!parsed) {
+      return {
+        classifications: [] as ReturnType<typeof classifyPendingSheetRow>[],
+        pendingCount: 0,
+        historicalCount: 0,
+        incompleteCount: 0,
+      };
+    }
+    const classifications = parsed.rows.map((r) =>
+      classifyPendingSheetRow(parsed.headers, r.cells),
+    );
+    let pendingCount = 0;
+    let historicalCount = 0;
+    let incompleteCount = 0;
+    for (const c of classifications) {
+      if (c.kind === 'PENDING') pendingCount++;
+      else if (c.kind === 'HISTORICAL') historicalCount++;
+      else incompleteCount++;
+    }
+    return { classifications, pendingCount, historicalCount, incompleteCount };
+  }, [parsed]);
+
   const handleUpload = async () => {
     if (!parsed || !file) return;
     setIsUploading(true);
@@ -80,13 +115,17 @@ export function PendingSheetImportModal({
     try {
       const res = await apiClient.post('/approvals/import-sheet', {
         fileName: file.name,
+        importMode,
         headers: parsed.headers,
-        rows: parsed.rows,
+        rows: importMode === 'TEMPLATE_ONLY' ? [] : parsed.rows,
       });
       const data = res.data;
       onSuccess({
-        importedCount: data?.importedCount ?? parsed.rows.length,
+        importedCount: data?.importedCount ?? 0,
+        importedPendingCount: data?.importedPendingCount ?? 0,
+        archivedHistoricalCount: data?.archivedHistoricalCount ?? 0,
         skippedCount: data?.skippedCount ?? 0,
+        importMode: data?.importMode || importMode,
         fileName: data?.fileName || file.name,
         headers: data?.headers || parsed.headers,
       });
@@ -99,12 +138,29 @@ export function PendingSheetImportModal({
     }
   };
 
+  const submitButtonLabel = useMemo(() => {
+    if (!parsed) return 'Load into Pending Sheet';
+    if (importMode === 'TEMPLATE_ONLY') {
+      return `Save ${parsed.headers.length}-Column Excel Format Only`;
+    }
+    if (importMode === 'ALL_TO_PENDING') {
+      const validCount = rowSummary.pendingCount + rowSummary.historicalCount;
+      return `Save Format & Load ${validCount} Valid Row(s) to Pending`;
+    }
+    const parts: string[] = [];
+    if (rowSummary.pendingCount > 0) parts.push(`${rowSummary.pendingCount} Pending`);
+    if (rowSummary.historicalCount > 0) parts.push(`${rowSummary.historicalCount} Previous Archived`);
+    return parts.length > 0
+      ? `Save Format & Import (${parts.join(' + ')})`
+      : `Save ${parsed.headers.length}-Column Excel Format`;
+  }, [parsed, importMode, rowSummary]);
+
   return (
     <Modal
       isOpen={isOpen}
       onClose={handleClose}
       title="Import Excel Sheet into Pending Sheet"
-      description="Upload any .xlsx, .xls, or .csv sheet. The exact top column headers from your Excel file will become the Pending Sheet table headers, with ACTION pinned first on the left."
+      description="Upload any .xlsx, .xls, or .csv sheet. Your exact top column headers are saved permanently for the Pending Sheet, and previous Delivered/Shipped/RTO rows are archived cleanly without polluting the live Approval Queue."
       maxWidth="2xl"
     >
       <div className="space-y-4 text-xs">
@@ -123,7 +179,7 @@ export function PendingSheetImportModal({
             const f = e.dataTransfer.files?.[0] || null;
             handleFileChange(f);
           }}
-          className="rounded-2xl border-2 border-dashed border-emerald-300 bg-emerald-50/40 p-6 text-center transition hover:bg-emerald-50/70"
+          className="rounded-2xl border-2 border-dashed border-emerald-300 bg-emerald-50/40 p-5 text-center transition hover:bg-emerald-50/70"
         >
           <input
             ref={fileInputRef}
@@ -143,7 +199,7 @@ export function PendingSheetImportModal({
                   Drag &amp; drop your Excel sheet here, or click to browse
                 </p>
                 <p className="text-[11px] text-slate-500 mt-0.5">
-                  Supports .xlsx, .xls, and .csv • Top header names and all row data are preserved automatically
+                  Supports .xlsx, .xls, and .csv • Saves all 27+ columns including Source, Agent, Date, Order ID &amp; 6 Products/Quantities
                 </p>
               </div>
               <Button
@@ -167,10 +223,24 @@ export function PendingSheetImportModal({
                 <div className="min-w-0">
                   <p className="font-bold text-slate-900 truncate">{file.name}</p>
                   {parsed && (
-                    <p className="text-[11px] text-emerald-700 font-semibold">
-                      Detected <strong>{parsed.headers.length}</strong> column headers &bull;{' '}
-                      <strong>{parsed.totalRows}</strong> data row(s) ready to load
-                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px] font-bold">
+                      <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-800 border border-slate-200">
+                        {parsed.headers.length} Columns
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                        {rowSummary.pendingCount} Pending Approval
+                      </span>
+                      {rowSummary.historicalCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-200">
+                          {rowSummary.historicalCount} Previous Data (Delivered/Shipped/RTO)
+                        </span>
+                      )}
+                      {rowSummary.incompleteCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                          {rowSummary.incompleteCount} Incomplete (Auto-Skip)
+                        </span>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>
@@ -187,6 +257,66 @@ export function PendingSheetImportModal({
           )}
         </div>
 
+        {/* Smart Import Mode Selector */}
+        {parsed && (
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => setImportMode('SMART_AUTO')}
+              className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                importMode === 'SMART_AUTO'
+                  ? 'border-emerald-700 bg-emerald-50/80 ring-1 ring-emerald-600/30'
+                  : 'border-slate-200 bg-white hover:bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 font-extrabold text-slate-900 text-[11px]">
+                <Sparkles className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+                <span>Smart Auto (Recommended)</span>
+              </div>
+              <p className="text-[10px] text-slate-500 mt-1 leading-snug">
+                Saves columns permanently. Pending rows enter Approval; previous Delivered/Shipped/RTO rows archive to Orders History.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setImportMode('TEMPLATE_ONLY')}
+              className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                importMode === 'TEMPLATE_ONLY'
+                  ? 'border-blue-700 bg-blue-50/80 ring-1 ring-blue-600/30'
+                  : 'border-slate-200 bg-white hover:bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 font-extrabold text-slate-900 text-[11px]">
+                <LayoutTemplate className="h-3.5 w-3.5 text-blue-700 shrink-0" />
+                <span>Save Column Format Only</span>
+              </div>
+              <p className="text-[10px] text-slate-500 mt-1 leading-snug">
+                Sets your exact {parsed.headers.length} Excel headers on Pending Sheet without importing old data rows.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setImportMode('ALL_TO_PENDING')}
+              disabled={parsed.totalRows === 0}
+              className={`p-2.5 rounded-xl border text-left transition cursor-pointer disabled:opacity-50 ${
+                importMode === 'ALL_TO_PENDING'
+                  ? 'border-amber-600 bg-amber-50/80 ring-1 ring-amber-500/30'
+                  : 'border-slate-200 bg-white hover:bg-slate-50'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 font-extrabold text-slate-900 text-[11px]">
+                <Archive className="h-3.5 w-3.5 text-amber-700 shrink-0" />
+                <span>All Valid to Pending</span>
+              </div>
+              <p className="text-[10px] text-slate-500 mt-1 leading-snug">
+                Loads every valid row (even previous ones) into Pending Sheet for manual verification.
+              </p>
+            </button>
+          </div>
+        )}
+
         {/* Detected Column Headers + Live Preview */}
         {parsed && (
           <div className="space-y-3">
@@ -197,7 +327,7 @@ export function PendingSheetImportModal({
                   Excel Top Headers ({parsed.headers.length} columns — ACTION will be pinned first)
                 </span>
               </div>
-              <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+              <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
                 <span className="inline-flex items-center rounded-md bg-emerald-800 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-white">
                   1. ACTION (Sticky First)
                 </span>
@@ -212,47 +342,74 @@ export function PendingSheetImportModal({
               </div>
             </div>
 
-            {/* Live Preview of First 5 Rows */}
-            <div className="space-y-1.5">
-              <p className="text-[11px] font-bold text-slate-600">
-                Preview (first {Math.min(5, parsed.rows.length)} of {parsed.rows.length} rows):
-              </p>
-              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white max-h-56">
-                <table className="w-full text-left text-[11px]">
-                  <thead className="bg-slate-100 border-b border-slate-200 text-slate-700 uppercase text-[10px] font-bold sticky top-0 z-10">
-                    <tr>
-                      <th className="px-3 py-2 sticky left-0 bg-emerald-50 text-emerald-900 border-r border-slate-200 whitespace-nowrap z-20">
-                        Action
-                      </th>
-                      {parsed.headers.map((h, idx) => (
-                        <th key={`${h}-${idx}`} className="px-3 py-2 whitespace-nowrap">
-                          {h}
+            {/* Live Preview of First 5 Rows with Smart Routing Badge */}
+            {parsed.rows.length > 0 && importMode !== 'TEMPLATE_ONLY' && (
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-bold text-slate-600">
+                  Preview (first {Math.min(5, parsed.rows.length)} of {parsed.rows.length} rows):
+                </p>
+                <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white max-h-52">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="bg-slate-100 border-b border-slate-200 text-slate-700 uppercase text-[10px] font-bold sticky top-0 z-10">
+                      <tr>
+                        <th className="px-3 py-2 sticky left-0 bg-emerald-50 text-emerald-900 border-r border-slate-200 whitespace-nowrap z-20">
+                          Import Action
                         </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {parsed.rows.slice(0, 5).map((r, rIdx) => (
-                      <tr key={rIdx} className="hover:bg-slate-50/70">
-                        <td className="px-3 py-2 sticky left-0 bg-white border-r border-slate-200 whitespace-nowrap">
-                          <span className="inline-flex items-center gap-1 rounded bg-emerald-700 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                            Approve
-                          </span>{' '}
-                          <span className="inline-flex items-center rounded border border-slate-300 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
-                            Verify
-                          </span>
-                        </td>
-                        {parsed.headers.map((_, cIdx) => (
-                          <td key={cIdx} className="px-3 py-2 whitespace-nowrap text-slate-700 max-w-[200px] truncate">
-                            {r.cells[cIdx] || '—'}
-                          </td>
+                        {parsed.headers.map((h, idx) => (
+                          <th key={`${h}-${idx}`} className="px-3 py-2 whitespace-nowrap">
+                            {h}
+                          </th>
                         ))}
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {parsed.rows.slice(0, 5).map((r, rIdx) => {
+                        const cls = rowSummary.classifications[rIdx];
+                        const isSkipped = cls?.kind === 'INCOMPLETE';
+                        const isHistorical =
+                          cls?.kind === 'HISTORICAL' && importMode === 'SMART_AUTO';
+                        return (
+                          <tr
+                            key={rIdx}
+                            className={
+                              isSkipped
+                                ? 'bg-slate-50/80 opacity-60'
+                                : isHistorical
+                                ? 'bg-blue-50/30'
+                                : 'hover:bg-slate-50/70'
+                            }
+                          >
+                            <td className="px-3 py-2 sticky left-0 bg-white border-r border-slate-200 whitespace-nowrap">
+                              {isSkipped ? (
+                                <span className="inline-flex items-center rounded bg-amber-100 text-amber-900 border border-amber-200 px-1.5 py-0.5 text-[10px] font-bold">
+                                  Skip Empty
+                                </span>
+                              ) : isHistorical ? (
+                                <span className="inline-flex items-center rounded bg-blue-100 text-blue-900 border border-blue-200 px-1.5 py-0.5 text-[10px] font-bold">
+                                  Archive ({cls?.detectedStatus || 'Previous'})
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center rounded bg-emerald-700 text-white px-1.5 py-0.5 text-[10px] font-bold">
+                                  Pending Approval
+                                </span>
+                              )}
+                            </td>
+                            {parsed.headers.map((_, cIdx) => (
+                              <td
+                                key={cIdx}
+                                className="px-3 py-2 whitespace-nowrap text-slate-700 max-w-[200px] truncate"
+                              >
+                                {r.cells[cIdx] || '—'}
+                              </td>
+                            ))}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               </div>
-            </div>
+            )}
           </div>
         )}
 
@@ -271,9 +428,7 @@ export function PendingSheetImportModal({
             icon={<CheckCircle2 className="h-3.5 w-3.5" />}
             className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold shadow-sm"
           >
-            {parsed
-              ? `Load ${parsed.totalRows} Row(s) into Pending Sheet`
-              : 'Load into Pending Sheet'}
+            {submitButtonLabel}
           </Button>
         </div>
       </div>

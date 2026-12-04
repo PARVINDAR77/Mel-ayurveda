@@ -126,6 +126,28 @@ export default function ApprovalQueuePage() {
     }
   };
 
+  const handleBulkDismiss = async (selected: any[], clear: () => void) => {
+    if (
+      !window.confirm(
+        `Remove ${selected.length} selected row(s) from Pending Sheet? (Your uploaded Excel column headers stay saved.)`,
+      )
+    ) {
+      return;
+    }
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(selected, (item) =>
+        apiClient.post(`/approvals/${item.id}/dismiss`, {}),
+      );
+      setSuccessMsg(`Removed ${res.succeeded} row(s) from Pending Sheet${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      clear();
+      fetchQueue();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
+
   const fetchQueue = async () => {
     try {
       setIsLoading(true);
@@ -758,6 +780,15 @@ export default function ApprovalQueuePage() {
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>Approve Selected</span>
             </button>
+            <button
+              type="button"
+              disabled={isBulkRunning}
+              onClick={() => handleBulkDismiss(selected, clear)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+            >
+              <XCircle className="w-3.5 h-3.5" />
+              <span>Remove Selected</span>
+            </button>
           </>
         )}
       />
@@ -1338,9 +1369,27 @@ export default function ApprovalQueuePage() {
         isOpen={isImportOpen}
         onClose={() => setIsImportOpen(false)}
         onSuccess={(result) => {
-          setSuccessMsg(
-            `Imported ${result.importedCount} row(s) from "${result.fileName}" with ${result.headers.length} dynamic Excel columns!`,
-          );
+          if (result.importMode === 'TEMPLATE_ONLY') {
+            setSuccessMsg(
+              `Saved "${result.fileName}" (${result.headers.length} columns) as the permanent Pending Sheet format!`,
+            );
+          } else {
+            const parts: string[] = [];
+            if (result.importedPendingCount > 0) {
+              parts.push(`${result.importedPendingCount} pending row(s) loaded for Approval`);
+            }
+            if (result.archivedHistoricalCount > 0) {
+              parts.push(
+                `${result.archivedHistoricalCount} previous/historical row(s) saved to Orders History`,
+              );
+            }
+            if (result.skippedCount > 0) {
+              parts.push(`${result.skippedCount} incomplete row(s) skipped`);
+            }
+            setSuccessMsg(
+              `Saved "${result.fileName}" (${result.headers.length} cols): ${parts.join(' • ') || 'Template updated'}.`,
+            );
+          }
           setViewMode('SHEET');
           fetchQueue();
         }}

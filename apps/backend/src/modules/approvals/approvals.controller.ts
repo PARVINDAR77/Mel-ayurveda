@@ -156,4 +156,17 @@ export class ApprovalsController {
   ) {
     return this.approvalsService.clientCancelFollowup(id, dto, user);
   }
+
+  @Post(':id/dismiss')
+  @Roles(RoleType.APPROVAL_OFFICER, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({
+    summary: 'Dismiss/remove a ghost, duplicate, or historical row from the active Pending Sheet queue',
+  })
+  @ApiResponse({ status: 200, description: 'Row dismissed from Pending Sheet queue' })
+  async dismissPendingRow(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.approvalsService.dismissPendingRow(id, user);
+  }
 }

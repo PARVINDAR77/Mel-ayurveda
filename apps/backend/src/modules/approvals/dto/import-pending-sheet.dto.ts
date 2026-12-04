@@ -2,12 +2,15 @@ import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
+  IsIn,
   IsOptional,
   IsString,
   MaxLength,
   ValidateNested,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+
+export type PendingSheetImportMode = 'SMART_AUTO' | 'TEMPLATE_ONLY' | 'ALL_TO_PENDING';
 
 export class PendingSheetRowDto {
   @ApiProperty({
@@ -21,7 +24,7 @@ export class PendingSheetRowDto {
 
 export class ImportPendingSheetDto {
   @ApiPropertyOptional({
-    example: 'Pending_Orders_04_Dec.xlsx',
+    example: 'Confirm Sheet Excle (2).xlsx',
     description: 'Original uploaded Excel/CSV file name',
   })
   @IsOptional()
@@ -29,9 +32,19 @@ export class ImportPendingSheetDto {
   @MaxLength(255)
   fileName?: string;
 
+  @ApiPropertyOptional({
+    enum: ['SMART_AUTO', 'TEMPLATE_ONLY', 'ALL_TO_PENDING'],
+    default: 'SMART_AUTO',
+    description:
+      'SMART_AUTO: saves template + puts pending rows in approval queue + archives historical delivered/shipped/RTO rows; TEMPLATE_ONLY: saves column headers only; ALL_TO_PENDING: loads all valid rows to Pending Sheet.',
+  })
+  @IsOptional()
+  @IsIn(['SMART_AUTO', 'TEMPLATE_ONLY', 'ALL_TO_PENDING'])
+  importMode?: PendingSheetImportMode;
+
   @ApiProperty({
     type: [String],
-    example: ['SR NO', 'DATE', "CUSTOMER'S NAME", 'MOBILE', 'PRODUCT - 1', 'AMOUNT'],
+    example: ['SOURCE OF LEAD', 'PAYMENT MODE', 'ORDER ID', "CUSTOMER'S NAME", 'MOBILE', 'PRODUCT - 1', 'QUANITY', 'AMOUNT'],
     description: 'Exact top column header names from the Excel sheet in exact column order',
   })
   @IsArray()
@@ -39,13 +52,13 @@ export class ImportPendingSheetDto {
   @IsString({ each: true })
   headers!: string[];
 
-  @ApiProperty({
+  @ApiPropertyOptional({
     type: [PendingSheetRowDto],
     description: 'Rows from the Excel sheet with cell values matching headers by index',
   })
+  @IsOptional()
   @IsArray()
-  @ArrayMinSize(1, { message: 'Excel sheet must contain at least one data row.' })
   @ValidateNested({ each: true })
   @Type(() => PendingSheetRowDto)
-  rows!: PendingSheetRowDto[];
+  rows?: PendingSheetRowDto[];
 }
