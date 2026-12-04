@@ -522,5 +522,112 @@ describe('ApprovalsService Unit Tests', () => {
       expect(queueRes.meta.activeSheetHeaders).toEqual(headers);
       expect(queueRes.meta.activeSheetFileName).toBe('Confirm Sheet Excle (2).xlsx');
     });
+
+    it('should mark legacy previous/historical rows (e.g. "delevered") as isPendingApproval=false while keeping genuine DRAFT pending rows as isPendingApproval=true', async () => {
+      const sheetHeaders = [
+        'SOURCE OF LEAD',
+        'PAYMENT MODE',
+        'DELIVERED / INTRANSIT/RTO/SHIPPED',
+        'ORDER ID',
+        'DATE',
+        'AGENT',
+        "CUSTOMER'S NAME",
+        'MOBILE',
+      ];
+      prisma.approvalRequest.count.mockResolvedValue(2);
+      prisma.approvalRequest.findMany.mockResolvedValue([
+        {
+          id: 'apr-pending-real',
+          leadId: 'lead-pending-real',
+          decision: null,
+          lead: {
+            id: 'lead-pending-real',
+            leadCode: 'MEL-LEAD-000109',
+            customerName: 'aman',
+            phoneNumber: '9876543210',
+            status: LeadStatus.APPROVAL_REQUESTED,
+            rawPayload: null,
+          },
+        },
+        {
+          id: 'apr-legacy-delivered',
+          leadId: 'lead-legacy-delivered',
+          decision: null,
+          lead: {
+            id: 'lead-legacy-delivered',
+            leadCode: 'MEL-SHT-00001',
+            customerName: 'Imported Sheet Row 1',
+            phoneNumber: 'N/A',
+            status: LeadStatus.APPROVAL_REQUESTED,
+            rawPayload: {
+              pendingSheet: {
+                batchId: 'sheet-old',
+                fileName: 'Confirm Sheet Excle (2).xlsx',
+                uploadedAt: '2026-12-04T09:00:00.000Z',
+                headers: sheetHeaders,
+                cells: ['whatsapp', 'cod', 'delevered', '', '', '', '', ''],
+              },
+            },
+          },
+        },
+      ]);
+      prisma.order.findMany.mockResolvedValue([
+        {
+          id: 'ord-draft-109',
+          orderNumber: 'MEL-ORD-2026-00109',
+          status: 'DRAFT',
+          createdAt: new Date('2026-12-04T10:00:00.000Z'),
+          customer: { convertedFromId: 'lead-pending-real', phoneNumber: '9876543210' },
+          shipment: null,
+        },
+      ]);
+
+      const queueRes = await service.getQueue({ page: 1, limit: 50 });
+
+      expect(queueRes.meta.pendingApprovalCount).toBe(1);
+      expect(queueRes.meta.previousDataCount).toBe(1);
+
+      const realRow = queueRes.data.find((r: any) => r.id === 'apr-pending-real');
+      const legacyRow = queueRes.data.find((r: any) => r.id === 'apr-legacy-delivered');
+
+      expect(realRow?.isPendingApproval).toBe(true);
+      expect(realRow?.rowCategory).toBe('PENDING_APPROVAL');
+
+      expect(legacyRow?.isPendingApproval).toBe(false);
+      expect(legacyRow?.rowCategory).toBe('PREVIOUS_DATA');
+      expect(legacyRow?.detectedStatusLabel).toBe('Delivered');
+    });
+
+    it('should block APPROVE via decideApproval on a previous/historical ("delevered") row', async () => {
+      prisma.approvalRequest.findUnique.mockResolvedValue({
+        id: 'apr-legacy-delivered',
+        leadId: 'lead-legacy-delivered',
+        officerId: mockOfficer.id,
+        decision: null,
+        lead: {
+          id: 'lead-legacy-delivered',
+          leadCode: 'MEL-SHT-00001',
+          customerName: 'Old Client',
+          status: LeadStatus.APPROVAL_REQUESTED,
+          rawPayload: {
+            pendingSheet: {
+              headers: ['DELIVERED / INTRANSIT/RTO/SHIPPED', "CUSTOMER'S NAME", 'MOBILE'],
+              cells: ['delevered', 'Old Client', '9999000011'],
+            },
+          },
+        },
+      });
+
+      await expect(
+        service.decideApproval(
+          'apr-legacy-delivered',
+          {
+            decision: ApprovalDecision.APPROVE,
+            officerNotes: 'Attempted approve on previous data',
+          },
+          mockOfficer,
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
   });
 });

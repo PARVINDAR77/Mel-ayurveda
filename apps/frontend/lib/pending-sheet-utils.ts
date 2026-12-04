@@ -103,6 +103,96 @@ export interface PendingSheetRowClassification {
   detectedStatus?: string;
 }
 
+export interface PendingSheetRowActionState {
+  canApproveOrCancel: boolean;
+  category: 'PENDING_APPROVAL' | 'PREVIOUS_DATA' | 'INCOMPLETE';
+  statusLabel: string;
+}
+
+export function detectPendingSheetHistoricalStatus(raw: string): {
+  isHistorical: boolean;
+  label: string;
+} {
+  const s = String(raw || '').trim().toLowerCase();
+  if (
+    !s ||
+    s === '-' ||
+    s === '—' ||
+    s === 'na' ||
+    s === 'n/a' ||
+    s.includes('draft') ||
+    s.includes('pending') ||
+    s.includes('await') ||
+    s === 'new' ||
+    s === 'open'
+  ) {
+    return { isHistorical: false, label: 'Pending Approval' };
+  }
+  if (s.includes('rto') || s.includes('return') || s.includes('undeliver')) {
+    return { isHistorical: true, label: s.includes('rto') ? 'RTO' : 'Returned' };
+  }
+  if (s.includes('cancel') || s.includes('cancle') || s.includes('void')) {
+    return { isHistorical: true, label: 'Cancelled' };
+  }
+  if (s.includes('reject') || s.includes('declin')) {
+    return { isHistorical: true, label: 'Rejected' };
+  }
+  if (s.includes('deliv') || s.includes('delev') || s.includes('dlvd')) {
+    return { isHistorical: true, label: 'Delivered' };
+  }
+  if (s.includes('ofd') || s.includes('out for delivery') || s.includes('outfordelivery')) {
+    return { isHistorical: true, label: 'Out for Delivery' };
+  }
+  if (s.includes('transit') || s.includes('intransit')) {
+    return { isHistorical: true, label: 'In Transit' };
+  }
+  if (
+    s.includes('ship') ||
+    s.includes('dispatch') ||
+    s.includes('manifest') ||
+    s.includes('picked')
+  ) {
+    return { isHistorical: true, label: 'Shipped' };
+  }
+  if (s.includes('billed') || s.includes('invoic')) {
+    return { isHistorical: true, label: 'Billed' };
+  }
+  if (s.includes('process') || s.includes('pack')) {
+    return { isHistorical: true, label: 'Processing' };
+  }
+  if (s.includes('approv')) {
+    return { isHistorical: true, label: 'Approved' };
+  }
+  if (s.includes('confirm')) {
+    return { isHistorical: true, label: 'Confirmed' };
+  }
+  if (s.includes('complet') || s.includes('done') || s.includes('closed')) {
+    return { isHistorical: true, label: 'Completed' };
+  }
+  return { isHistorical: false, label: 'Pending Approval' };
+}
+
+function formatEnumStatusLabel(val: string): string {
+  const upper = String(val || '').toUpperCase();
+  if (upper === 'APPROVE' || upper === 'APPROVED') return 'Approved';
+  if (upper === 'REJECT' || upper === 'REJECTED') return 'Rejected';
+  if (upper === 'CANCELLED_FOLLOWUP' || upper === 'CANCELLED') return 'Cancelled';
+  if (upper === 'SEND_BACK') return 'Sent Back';
+  if (upper === 'DELIVERED') return 'Delivered';
+  if (upper === 'SHIPPED' || upper === 'IN_TRANSIT') return 'In Transit';
+  if (upper === 'OUT_FOR_DELIVERY') return 'Out for Delivery';
+  if (upper === 'DISPATCHED') return 'Dispatched';
+  if (upper === 'MANIFESTED') return 'Manifested';
+  if (upper === 'RTO_INITIATED' || upper === 'RTO_DELIVERED' || upper === 'RETURNED') return 'RTO';
+  if (upper === 'CONFIRMED') return 'Confirmed';
+  if (upper === 'PROCESSING') return 'Processing';
+  if (upper === 'CONVERTED') return 'Converted';
+  return String(val || '')
+    .replace(/_/g, ' ')
+    .toLowerCase()
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
 /**
  * Classifies an Excel row before upload so users can preview which rows will enter the live
  * Pending Approval queue, which previous/historical rows (Delivered/Shipped/RTO/Cancelled)
@@ -112,7 +202,7 @@ export function classifyPendingSheetRow(
   headers: string[],
   cells: string[],
 ): PendingSheetRowClassification {
-  const normKeys = headers.map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
+  const normKeys = headers.map((h) => String(h || '').toLowerCase().replace(/[^a-z0-9]/g, ''));
   const pick = (aliases: string[]): string => {
     for (const alias of aliases) {
       const exactIdx = normKeys.findIndex((k) => k === alias);
@@ -125,6 +215,15 @@ export function classifyPendingSheetRow(
     return '';
   };
 
+  const rawStatus = pick([
+    'deliveredintransitrtoshipped',
+    'deliverystatus',
+    'orderstatus',
+    'delivered',
+    'status',
+  ]);
+  const parsedStatus = detectPendingSheetHistoricalStatus(rawStatus);
+
   const name = pick([
     'customersname',
     'customername',
@@ -135,56 +234,118 @@ export function classifyPendingSheetRow(
     'customer',
     'patient',
   ]);
-  const phoneDigits = pick(['mobile', 'mobilenumber', 'phonenumber', 'phone', 'contact']).replace(
-    /\D/g,
-    '',
-  );
+  const phoneDigits = pick([
+    'mobile',
+    'mobilenumber',
+    'phonenumber',
+    'phone',
+    'contact',
+    'contactnumber',
+  ]).replace(/\D/g, '');
   const orderId = pick(['orderid', 'orderno', 'ordernumber', 'ordercode']);
 
   if (!name && phoneDigits.length < 7 && !orderId) {
-    return { kind: 'INCOMPLETE', label: 'Skip (No Name/Mobile)' };
+    return {
+      kind: 'INCOMPLETE',
+      label: parsedStatus.isHistorical
+        ? `Skip Incomplete (${parsedStatus.label})`
+        : 'Skip (No Name/Mobile)',
+      detectedStatus: parsedStatus.isHistorical ? parsedStatus.label : undefined,
+    };
   }
 
-  const rawStatus = pick([
-    'deliveredintransitrtoshipped',
-    'deliverystatus',
-    'orderstatus',
-    'delivered',
-    'status',
-  ]);
-  const s = rawStatus.trim().toLowerCase();
-  if (
-    s &&
-    s !== '-' &&
-    s !== '—' &&
-    !s.includes('draft') &&
-    !s.includes('pending') &&
-    s !== 'new' &&
-    (s.includes('deliv') ||
-      s.includes('delev') ||
-      s.includes('dlvd') ||
-      s.includes('rto') ||
-      s.includes('return') ||
-      s.includes('cancel') ||
-      s.includes('reject') ||
-      s.includes('ship') ||
-      s.includes('transit') ||
-      s.includes('dispatch') ||
-      s.includes('ofd') ||
-      s.includes('manifest') ||
-      s.includes('confirm') ||
-      s.includes('approv') ||
-      s.includes('billed') ||
-      s.includes('process'))
-  ) {
+  if (parsedStatus.isHistorical) {
     return {
       kind: 'HISTORICAL',
-      label: `Archive (${rawStatus})`,
-      detectedStatus: rawStatus,
+      label: `Archive (${parsedStatus.label})`,
+      detectedStatus: parsedStatus.label,
     };
   }
 
   return { kind: 'PENDING', label: 'Pending Approval', detectedStatus: rawStatus || 'DRAFT' };
+}
+
+/**
+ * Strictly evaluates whether a row in Pending Sheet / Verification Queue is genuinely
+ * awaiting approval (Approve + Cancel Deal allowed) vs Previous/Historical or Incomplete data
+ * (read-only status badge only — NEVER show Approve or Cancel Deal).
+ */
+export function evaluatePendingSheetRowAction(item: any): PendingSheetRowActionState {
+  // 1. Respect backend classification when explicitly flagged non-pending
+  if (item?.isPendingApproval === false) {
+    return {
+      canApproveOrCancel: false,
+      category:
+        item.rowCategory === 'INCOMPLETE' ? 'INCOMPLETE' : 'PREVIOUS_DATA',
+      statusLabel: item.detectedStatusLabel || 'Previous Data',
+    };
+  }
+
+  // 2. Already decided approval request
+  if (item?.decision !== null && item?.decision !== undefined) {
+    return {
+      canApproveOrCancel: false,
+      category: 'PREVIOUS_DATA',
+      statusLabel: formatEnumStatusLabel(item.decision),
+    };
+  }
+
+  // 3. Order already has shipment tracking status
+  if (item?.order?.shipment?.status) {
+    return {
+      canApproveOrCancel: false,
+      category: 'PREVIOUS_DATA',
+      statusLabel: formatEnumStatusLabel(item.order.shipment.status),
+    };
+  }
+
+  // 4. Linked order is already past DRAFT
+  if (
+    item?.order?.status &&
+    String(item.order.status).toUpperCase() !== 'DRAFT'
+  ) {
+    return {
+      canApproveOrCancel: false,
+      category: 'PREVIOUS_DATA',
+      statusLabel: formatEnumStatusLabel(item.order.status),
+    };
+  }
+
+  // 5. Linked lead is already terminal/decided
+  const leadStatus = String(item?.lead?.status || '').toUpperCase();
+  if (['APPROVED', 'CONVERTED', 'REJECTED', 'DUPLICATE'].includes(leadStatus)) {
+    return {
+      canApproveOrCancel: false,
+      category: 'PREVIOUS_DATA',
+      statusLabel: formatEnumStatusLabel(leadStatus),
+    };
+  }
+
+  // 6. Inspect attached Excel Pending Sheet row cells directly (defense in depth for previously uploaded rows)
+  const ps = item?.pendingSheet || item?.lead?.rawPayload?.pendingSheet;
+  if (ps && Array.isArray(ps.headers) && Array.isArray(ps.cells)) {
+    const cls = classifyPendingSheetRow(ps.headers, ps.cells);
+    if (cls.kind === 'HISTORICAL') {
+      return {
+        canApproveOrCancel: false,
+        category: 'PREVIOUS_DATA',
+        statusLabel: cls.detectedStatus || 'Previous Data',
+      };
+    }
+    if (cls.kind === 'INCOMPLETE') {
+      return {
+        canApproveOrCancel: false,
+        category: cls.detectedStatus ? 'PREVIOUS_DATA' : 'INCOMPLETE',
+        statusLabel: cls.detectedStatus || 'Incomplete Row',
+      };
+    }
+  }
+
+  return {
+    canApproveOrCancel: true,
+    category: 'PENDING_APPROVAL',
+    statusLabel: 'Pending Approval',
+  };
 }
 
 /**

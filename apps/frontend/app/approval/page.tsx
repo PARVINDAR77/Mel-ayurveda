@@ -13,7 +13,10 @@ import { ExcelColumnDef } from '../../lib/export-excel';
 import { PendingSheetImportModal } from '../../components/approval/pending-sheet-import-modal';
 import { ApprovalCancellationModal } from '../../components/approval/approval-cancellation-modal';
 import { CreateOrderModal } from '../../components/sales/create-order-modal';
-import { resolvePendingSheetCellValue } from '../../lib/pending-sheet-utils';
+import {
+  resolvePendingSheetCellValue,
+  evaluatePendingSheetRowAction,
+} from '../../lib/pending-sheet-utils';
 import {
   CheckCircle2,
   RefreshCw,
@@ -36,6 +39,7 @@ export default function ApprovalDashboardPage() {
   const [activeSheetHeaders, setActiveSheetHeaders] = useState<string[]>([]);
   const [activeSheetFileName, setActiveSheetFileName] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'SHEET' | 'STANDARD'>('SHEET');
+  const [rowFilter, setRowFilter] = useState<'ALL' | 'PENDING_APPROVAL' | 'PREVIOUS_DATA'>('ALL');
   const [sheetSearch, setSheetSearch] = useState('');
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [cancellingItem, setCancellingItem] = useState<any | null>(null);
@@ -75,10 +79,32 @@ export default function ApprovalDashboardPage() {
 
   const useExcelSheetView = activeSheetHeaders.length > 0 && viewMode === 'SHEET';
 
+  const rowActionStates = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof evaluatePendingSheetRowAction>>();
+    for (const req of queue) {
+      map.set(req.id, evaluatePendingSheetRowAction(req));
+    }
+    return map;
+  }, [queue]);
+
+  const pendingApprovalRowsCount = useMemo(
+    () =>
+      queue.filter((req) => rowActionStates.get(req.id)?.canApproveOrCancel === true).length,
+    [queue, rowActionStates],
+  );
+
+  const previousDataRowsCount = queue.length - pendingApprovalRowsCount;
+
   const filteredQueue = useMemo(() => {
-    if (!sheetSearch.trim()) return queue;
+    const statusFiltered = queue.filter((req: any) => {
+      if (rowFilter === 'ALL') return true;
+      const canApprove = rowActionStates.get(req.id)?.canApproveOrCancel === true;
+      return rowFilter === 'PENDING_APPROVAL' ? canApprove : !canApprove;
+    });
+
+    if (!sheetSearch.trim()) return statusFiltered;
     const q = sheetSearch.trim().toLowerCase();
-    return queue.filter((req: any, idx: number) => {
+    return statusFiltered.filter((req: any, idx: number) => {
       if (
         (req.lead?.leadCode || '').toLowerCase().includes(q) ||
         (req.order?.orderNumber || '').toLowerCase().includes(q) ||
@@ -99,7 +125,7 @@ export default function ApprovalDashboardPage() {
       }
       return false;
     });
-  }, [queue, sheetSearch, useExcelSheetView, activeSheetHeaders]);
+  }, [queue, rowFilter, rowActionStates, sheetSearch, useExcelSheetView, activeSheetHeaders]);
 
   const {
     selectedIds,
@@ -112,15 +138,30 @@ export default function ApprovalDashboardPage() {
     clearSelection,
   } = useBulkSelection(filteredQueue);
 
+  const pendingSelectedItems = useMemo(
+    () =>
+      selectedItems.filter((req: any) => rowActionStates.get(req.id)?.canApproveOrCancel === true),
+    [selectedItems, rowActionStates],
+  );
+
   const handleBulkApprove = async () => {
-    if (selectedItems.length === 0) return;
-    if (!window.confirm(`Approve ${selectedItems.length} selected Pending Sheet row(s) and unlock for Billing?`)) {
+    if (pendingSelectedItems.length === 0) {
+      setError(
+        'Only Pending Approval rows can be approved. Previous/historical data rows cannot be approved.',
+      );
+      return;
+    }
+    if (
+      !window.confirm(
+        `Approve ${pendingSelectedItems.length} selected Pending Approval row(s) and unlock for Billing?`,
+      )
+    ) {
       return;
     }
     setIsBulkApproving(true);
     setError(null);
     try {
-      const res = await runBulkBatch(selectedItems, async (req: any) => {
+      const res = await runBulkBatch(pendingSelectedItems, async (req: any) => {
         if (!req.officerId) {
           await apiClient.patch(`/approvals/${req.id}/claim`, {}).catch(() => {});
         }
@@ -260,7 +301,7 @@ export default function ApprovalDashboardPage() {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <StatCard
           title="Pending Approvals"
-          value={data?.queue?.totalPendingApproval ?? 0}
+          value={isLoading ? (data?.queue?.totalPendingApproval ?? 0) : pendingApprovalRowsCount}
           subtitle="Awaiting final medical sign-off"
           icon={FileCheck}
           colorTheme="amber"
@@ -328,6 +369,43 @@ export default function ApprovalDashboardPage() {
               <span className="rounded-full bg-slate-100 border border-slate-200 px-2 py-0.5 text-[11px] font-mono font-bold text-slate-700">
                 {filteredQueue.length} row{filteredQueue.length === 1 ? '' : 's'}
               </span>
+              {previousDataRowsCount > 0 && (
+                <div className="flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setRowFilter('ALL')}
+                    className={`rounded-md px-2 py-0.5 font-bold transition cursor-pointer ${
+                      rowFilter === 'ALL'
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    All ({queue.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRowFilter('PENDING_APPROVAL')}
+                    className={`rounded-md px-2 py-0.5 font-bold transition cursor-pointer ${
+                      rowFilter === 'PENDING_APPROVAL'
+                        ? 'bg-emerald-700 text-white shadow-2xs'
+                        : 'text-emerald-800 hover:text-emerald-950'
+                    }`}
+                  >
+                    Pending Approval ({pendingApprovalRowsCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRowFilter('PREVIOUS_DATA')}
+                    className={`rounded-md px-2 py-0.5 font-bold transition cursor-pointer ${
+                      rowFilter === 'PREVIOUS_DATA'
+                        ? 'bg-slate-700 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Previous Data ({previousDataRowsCount})
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -399,15 +477,19 @@ export default function ApprovalDashboardPage() {
                 sheetName: 'Pending Sheet',
               }}
             >
-              <button
-                type="button"
-                disabled={isBulkApproving || isBulkDismissing}
-                onClick={handleBulkApprove}
-                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1.5 text-[11px] font-bold transition disabled:opacity-50 cursor-pointer"
-              >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                {isBulkApproving ? 'Approving...' : `Approve Selected (${selectedIds.length})`}
-              </button>
+              {pendingSelectedItems.length > 0 && (
+                <button
+                  type="button"
+                  disabled={isBulkApproving || isBulkDismissing}
+                  onClick={handleBulkApprove}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1.5 text-[11px] font-bold transition disabled:opacity-50 cursor-pointer"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {isBulkApproving
+                    ? 'Approving...'
+                    : `Approve Selected (${pendingSelectedItems.length})`}
+                </button>
+              )}
               <button
                 type="button"
                 disabled={isBulkApproving || isBulkDismissing}
@@ -486,11 +568,17 @@ export default function ApprovalDashboardPage() {
                 ) : (
                   filteredQueue.map((req: any, rowIdx: number) => {
                     const isChecked = selectedIds.includes(req.id);
+                    const actionState =
+                      rowActionStates.get(req.id) || evaluatePendingSheetRowAction(req);
                     return (
                       <tr
                         key={req.id}
                         className={`transition ${
-                          isChecked ? 'bg-emerald-50/60' : 'hover:bg-slate-50/70'
+                          isChecked
+                            ? 'bg-emerald-50/60'
+                            : !actionState.canApproveOrCancel
+                            ? 'bg-slate-50/40 hover:bg-slate-50/80'
+                            : 'hover:bg-slate-50/70'
                         }`}
                       >
                         {/* Checkbox (Sticky Far Left) */}
@@ -507,34 +595,49 @@ export default function ApprovalDashboardPage() {
                           />
                         </td>
 
-                        {/* ACTION Column FIRST (Sticky Next to Checkbox) */}
+                        {/* ACTION Column FIRST (Sticky Next to Checkbox) — Approve & Cancel Deal ONLY for Pending Approval rows */}
                         <td
                           className={`px-3 py-2.5 sticky left-10 z-10 border-r border-slate-200 whitespace-nowrap ${
                             isChecked ? 'bg-emerald-50' : 'bg-white'
                           }`}
                         >
-                          <div className="flex items-center gap-1.5">
-                            <Button
-                              variant="primary"
-                              size="sm"
-                              onClick={() => setApprovingItem(req)}
-                              className="bg-emerald-700 hover:bg-emerald-800 text-white font-medium text-xs px-2 py-1 h-7"
-                              icon={<CheckCircle2 className="h-3 w-3" />}
-                              title="Open Order Box to review/edit details and approve for Billing"
+                          {actionState.canApproveOrCancel ? (
+                            <div className="flex items-center gap-1.5">
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                onClick={() => setApprovingItem(req)}
+                                className="bg-emerald-700 hover:bg-emerald-800 text-white font-medium text-xs px-2 py-1 h-7"
+                                icon={<CheckCircle2 className="h-3 w-3" />}
+                                title="Open Order Box to review/edit details and approve for Billing"
+                              >
+                                Approve
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setCancellingItem(req)}
+                                icon={<RotateCcw className="h-3 w-3 text-amber-600" />}
+                                className="text-xs px-2 py-1 h-7 border-amber-300 text-amber-800 hover:bg-amber-50 font-medium"
+                                title="Client cancelled during verification - route follow-up to sales"
+                              >
+                                Cancel Deal
+                              </Button>
+                            </div>
+                          ) : (
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold ${
+                                actionState.category === 'INCOMPLETE'
+                                  ? 'border-amber-200 bg-amber-50 text-amber-800'
+                                  : 'border-slate-200 bg-slate-100 text-slate-700'
+                              }`}
+                              title="Previous / historical data — Approve & Cancel actions are disabled and only shown for Pending Approval rows"
                             >
-                              Approve
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => setCancellingItem(req)}
-                              icon={<RotateCcw className="h-3 w-3 text-amber-600" />}
-                              className="text-xs px-2 py-1 h-7 border-amber-300 text-amber-800 hover:bg-amber-50 font-medium"
-                              title="Client cancelled during verification - route follow-up to sales"
-                            >
-                              Cancel Deal
-                            </Button>
-                          </div>
+                              {actionState.category === 'INCOMPLETE'
+                                ? actionState.statusLabel
+                                : `Previous Data • ${actionState.statusLabel}`}
+                            </span>
+                          )}
                         </td>
 
                         {/* Dynamic Excel Columns OR Default CRM Columns */}

@@ -145,7 +145,7 @@ export function PendingSheetImportModal({
     }
     if (importMode === 'ALL_TO_PENDING') {
       const validCount = rowSummary.pendingCount + rowSummary.historicalCount;
-      return `Save Format & Load ${validCount} Valid Row(s) to Pending`;
+      return `Save Format & Load ${validCount} Valid Row(s) to Sheet`;
     }
     const parts: string[] = [];
     if (rowSummary.pendingCount > 0) parts.push(`${rowSummary.pendingCount} Pending`);
@@ -308,10 +308,10 @@ export function PendingSheetImportModal({
             >
               <div className="flex items-center gap-1.5 font-extrabold text-slate-900 text-[11px]">
                 <Archive className="h-3.5 w-3.5 text-amber-700 shrink-0" />
-                <span>All Valid to Pending</span>
+                <span>Show All in Sheet</span>
               </div>
               <p className="text-[10px] text-slate-500 mt-1 leading-snug">
-                Loads every valid row (even previous ones) into Pending Sheet for manual verification.
+                Displays previous rows read-only in the sheet (no Approve/Cancel buttons); only Pending rows get Approve &amp; Cancel.
               </p>
             </button>
           </div>
@@ -366,8 +366,7 @@ export function PendingSheetImportModal({
                       {parsed.rows.slice(0, 5).map((r, rIdx) => {
                         const cls = rowSummary.classifications[rIdx];
                         const isSkipped = cls?.kind === 'INCOMPLETE';
-                        const isHistorical =
-                          cls?.kind === 'HISTORICAL' && importMode === 'SMART_AUTO';
+                        const isHistorical = cls?.kind === 'HISTORICAL';
                         return (
                           <tr
                             key={rIdx}
@@ -386,7 +385,9 @@ export function PendingSheetImportModal({
                                 </span>
                               ) : isHistorical ? (
                                 <span className="inline-flex items-center rounded bg-blue-100 text-blue-900 border border-blue-200 px-1.5 py-0.5 text-[10px] font-bold">
-                                  Archive ({cls?.detectedStatus || 'Previous'})
+                                  {importMode === 'SMART_AUTO'
+                                    ? `Archive (${cls?.detectedStatus || 'Previous'})`
+                                    : `Previous Read-Only (${cls?.detectedStatus || 'Done'})`}
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center rounded bg-emerald-700 text-white px-1.5 py-0.5 text-[10px] font-bold">

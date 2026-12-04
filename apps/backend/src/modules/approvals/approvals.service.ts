@@ -26,6 +26,10 @@ import {
 import { NotificationsService } from '../notifications/notifications.service';
 import { ClientCancelFollowupDto } from './dto/client-cancel-followup.dto';
 import { ImportPendingSheetDto } from './dto/import-pending-sheet.dto';
+import {
+  evaluatePendingSheetRowState,
+  parsePendingSheetStatus,
+} from './pending-sheet-row-state.util';
 
 @Injectable()
 export class ApprovalsService {
@@ -336,10 +340,18 @@ export class ApprovalsService {
         rawPayload && typeof rawPayload === 'object' && rawPayload.pendingSheet
           ? rawPayload.pendingSheet
           : null;
+      const linkedOrder = r.leadId ? ordersByLeadId.get(r.leadId) || null : null;
+      const rowState = evaluatePendingSheetRowState(
+        { ...r, pendingSheet },
+        linkedOrder,
+      );
       return {
         ...r,
         pendingSheet,
-        order: r.leadId ? ordersByLeadId.get(r.leadId) || null : null,
+        order: linkedOrder,
+        isPendingApproval: rowState.isPendingApproval,
+        rowCategory: rowState.rowCategory,
+        detectedStatusLabel: rowState.detectedStatusLabel,
       };
     });
 
@@ -349,6 +361,7 @@ export class ApprovalsService {
     let activeSheetHeaders: string[] = [];
     let activeSheetFileName: string | null = null;
     let latestUploadedMs = -1;
+    let hasSavedTemplate = false;
 
     if (this.prisma.auditLog?.findFirst) {
       try {
@@ -362,6 +375,7 @@ export class ApprovalsService {
         });
         const tplState = (savedTemplate?.newState || {}) as Record<string, any>;
         if (Array.isArray(tplState.headers) && tplState.headers.length > 0) {
+          hasSavedTemplate = true;
           activeSheetHeaders = tplState.headers;
           activeSheetFileName = tplState.fileName || null;
           latestUploadedMs = tplState.uploadedAt
@@ -387,6 +401,38 @@ export class ApprovalsService {
       }
     }
 
+    // Backfill permanent template once for sheets imported before persistent templates existed
+    if (
+      !hasSavedTemplate &&
+      activeSheetHeaders.length > 0 &&
+      typeof this.prisma.auditLog?.findFirst === 'function' &&
+      typeof this.prisma.auditLog?.create === 'function'
+    ) {
+      try {
+        await this.prisma.auditLog.create({
+          data: {
+            userId: null,
+            action: 'PENDING_SHEET_TEMPLATE_SAVED',
+            entityType: 'PendingSheetTemplate',
+            entityId: 'ACTIVE',
+            newState: {
+              fileName: activeSheetFileName || 'Pending_Sheet.xlsx',
+              uploadedAt:
+                latestUploadedMs > 0
+                  ? new Date(latestUploadedMs).toISOString()
+                  : new Date().toISOString(),
+              headers: activeSheetHeaders,
+            },
+          },
+        });
+      } catch {
+        // Non-blocking backfill
+      }
+    }
+
+    const pendingApprovalCount = enriched.filter((item) => item.isPendingApproval).length;
+    const previousDataCount = enriched.length - pendingApprovalCount;
+
     return {
       data: enriched,
       meta: {
@@ -394,6 +440,8 @@ export class ApprovalsService {
         limit,
         total: enriched.length,
         totalPages: Math.ceil(enriched.length / limit),
+        pendingApprovalCount,
+        previousDataCount,
         activeSheetHeaders,
         activeSheetFileName,
       },
@@ -473,6 +521,13 @@ export class ApprovalsService {
     if (request.decision !== null) {
       throw new ConflictException(
         `Approval request ${id} has already been resolved with decision ${request.decision}`,
+      );
+    }
+
+    const rowState = evaluatePendingSheetRowState(request);
+    if (!rowState.isPendingApproval && dto.decision === ApprovalDecision.APPROVE) {
+      throw new BadRequestException(
+        `Cannot approve previous/historical or incomplete record (${rowState.detectedStatusLabel}). Only Pending Approval rows can be approved.`,
       );
     }
 
@@ -919,6 +974,13 @@ export class ApprovalsService {
       );
     }
 
+    const rowState = evaluatePendingSheetRowState(request);
+    if (!rowState.isPendingApproval) {
+      throw new BadRequestException(
+        `Cannot cancel a previous/historical or incomplete record (${rowState.detectedStatusLabel}). Only Pending Approval rows can be cancelled.`,
+      );
+    }
+
     const scheduledDate = new Date(dto.scheduledTime);
     if (isNaN(scheduledDate.getTime())) {
       throw new BadRequestException('Invalid scheduled callback timestamp format');
@@ -1280,6 +1342,44 @@ export class ApprovalsService {
       throw new NotFoundException(`Approval request with ID ${id} not found`);
     }
 
+    // Preserve Excel column template before dismissing a legacy row if no template exists yet
+    const legacySheet = ((request.lead as any)?.rawPayload as any)?.pendingSheet;
+    if (
+      legacySheet &&
+      Array.isArray(legacySheet.headers) &&
+      legacySheet.headers.length > 0 &&
+      typeof this.prisma.auditLog?.findFirst === 'function' &&
+      typeof this.prisma.auditLog?.create === 'function'
+    ) {
+      try {
+        const existingTemplate = await this.prisma.auditLog.findFirst({
+          where: {
+            entityType: 'PendingSheetTemplate',
+            action: 'PENDING_SHEET_TEMPLATE_SAVED',
+          },
+          select: { id: true },
+        });
+        if (!existingTemplate) {
+          await this.prisma.auditLog.create({
+            data: {
+              userId: user.id,
+              action: 'PENDING_SHEET_TEMPLATE_SAVED',
+              entityType: 'PendingSheetTemplate',
+              entityId: 'ACTIVE',
+              newState: {
+                fileName: legacySheet.fileName || 'Pending_Sheet.xlsx',
+                uploadedAt: legacySheet.uploadedAt || new Date().toISOString(),
+                uploadedBy: user.employeeCode,
+                headers: legacySheet.headers,
+              },
+            },
+          });
+        }
+      } catch {
+        // Non-blocking template preservation
+      }
+    }
+
     await this.prisma.$transaction(async (tx) => {
       await tx.approvalRequest.update({
         where: { id },
@@ -1475,32 +1575,8 @@ export class ApprovalsService {
     const parseHistoricalOrderStatus = (
       raw: string,
     ): { orderStatus: OrderStatus; isHistorical: boolean } => {
-      const s = raw.trim().toLowerCase();
-      if (!s || s === '-' || s === '—' || s.includes('draft') || s.includes('pending') || s === 'new') {
-        return { orderStatus: OrderStatus.DRAFT, isHistorical: false };
-      }
-      if (s.includes('deliv') || s.includes('delev') || s.includes('dlvd')) {
-        return { orderStatus: OrderStatus.DELIVERED, isHistorical: true };
-      }
-      if (s.includes('rto') || s.includes('return')) {
-        return { orderStatus: OrderStatus.RETURNED, isHistorical: true };
-      }
-      if (s.includes('cancel') || s.includes('reject')) {
-        return { orderStatus: OrderStatus.CANCELLED, isHistorical: true };
-      }
-      if (
-        s.includes('ship') ||
-        s.includes('transit') ||
-        s.includes('dispatch') ||
-        s.includes('ofd') ||
-        s.includes('manifest')
-      ) {
-        return { orderStatus: OrderStatus.SHIPPED, isHistorical: true };
-      }
-      if (s.includes('confirm') || s.includes('approv') || s.includes('billed') || s.includes('process')) {
-        return { orderStatus: OrderStatus.CONFIRMED, isHistorical: true };
-      }
-      return { orderStatus: OrderStatus.DRAFT, isHistorical: false };
+      const parsed = parsePendingSheetStatus(raw);
+      return { orderStatus: parsed.orderStatus, isHistorical: parsed.isHistorical };
     };
 
     const extractProductPairs = (cells: string[]): Array<{ name: string; quantity: number }> => {
@@ -1652,13 +1728,16 @@ export class ApprovalsService {
       const routeToPendingQueue =
         importMode === 'ALL_TO_PENDING' ? true : !statusInfo.isHistorical;
 
-      const finalOrderStatus = routeToPendingQueue ? OrderStatus.DRAFT : statusInfo.orderStatus;
-      const finalLeadStatus = routeToPendingQueue
-        ? LeadStatus.APPROVAL_REQUESTED
-        : statusInfo.orderStatus === OrderStatus.CANCELLED ||
+      // Always preserve true historical Order/Lead status (never overwrite Delivered/Shipped/RTO/Cancelled to DRAFT)
+      const finalOrderStatus = statusInfo.isHistorical
+        ? statusInfo.orderStatus
+        : OrderStatus.DRAFT;
+      const finalLeadStatus = statusInfo.isHistorical
+        ? statusInfo.orderStatus === OrderStatus.CANCELLED ||
           statusInfo.orderStatus === OrderStatus.RETURNED
-        ? LeadStatus.REJECTED
-        : LeadStatus.CONVERTED;
+          ? LeadStatus.REJECTED
+          : LeadStatus.CONVERTED
+        : LeadStatus.APPROVAL_REQUESTED;
 
       const dateRaw = pickCell(normalizedCells, ['date', 'orderdate', 'bookingdate', 'createdat']);
       const orderDate = parseExcelDate(dateRaw);

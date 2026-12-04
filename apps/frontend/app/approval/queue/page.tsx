@@ -12,7 +12,10 @@ import { DecideOrderModal } from '../../../components/orders/decide-order-modal'
 import { ApprovalCancellationModal } from '../../../components/approval/approval-cancellation-modal';
 import { PendingSheetImportModal } from '../../../components/approval/pending-sheet-import-modal';
 import { CreateOrderModal } from '../../../components/sales/create-order-modal';
-import { resolvePendingSheetCellValue } from '../../../lib/pending-sheet-utils';
+import {
+  resolvePendingSheetCellValue,
+  evaluatePendingSheetRowAction,
+} from '../../../lib/pending-sheet-utils';
 import { ExportButton } from '../../../components/ui/export-button';
 import { runBulkBatch } from '../../../hooks/use-bulk-selection';
 import { ExcelColumnDef } from '../../../lib/export-excel';
@@ -84,9 +87,11 @@ export default function ApprovalQueuePage() {
   const [isBulkRunning, setIsBulkRunning] = useState(false);
 
   const handleBulkClaim = async (selected: any[], clear: () => void) => {
-    const unclaimed = selected.filter((item) => !item.officerId);
+    const unclaimed = selected.filter(
+      (item) => !item.officerId && evaluatePendingSheetRowAction(item).canApproveOrCancel,
+    );
     if (unclaimed.length === 0) {
-      setError('All selected dossiers are already claimed.');
+      setError('No unclaimed Pending Approval dossiers selected.');
       return;
     }
     setIsBulkRunning(true);
@@ -104,11 +109,26 @@ export default function ApprovalQueuePage() {
   };
 
   const handleBulkApprove = async (selected: any[], clear: () => void) => {
-    if (!window.confirm(`Approve ${selected.length} selected verification request(s) and unlock for Billing?`)) return;
+    const approvable = selected.filter(
+      (item) => evaluatePendingSheetRowAction(item).canApproveOrCancel,
+    );
+    if (approvable.length === 0) {
+      setError(
+        'Only Pending Approval rows can be approved. Previous/historical data rows cannot be approved.',
+      );
+      return;
+    }
+    if (
+      !window.confirm(
+        `Approve ${approvable.length} selected Pending Approval request(s) and unlock for Billing?`,
+      )
+    ) {
+      return;
+    }
     setIsBulkRunning(true);
     setError(null);
     try {
-      const res = await runBulkBatch(selected, async (item) => {
+      const res = await runBulkBatch(approvable, async (item) => {
         if (!item.officerId) {
           await apiClient.patch(`/approvals/${item.id}/claim`, {}).catch(() => {});
         }
@@ -282,6 +302,24 @@ export default function ApprovalQueuePage() {
     header: 'Action',
     className: 'whitespace-nowrap w-[250px]',
     render: (item) => {
+      const actionState = evaluatePendingSheetRowAction(item);
+      if (!actionState.canApproveOrCancel) {
+        return (
+          <span
+            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold ${
+              actionState.category === 'INCOMPLETE'
+                ? 'border-amber-200 bg-amber-50 text-amber-800'
+                : 'border-slate-200 bg-slate-100 text-slate-700'
+            }`}
+            title="Previous / historical data — Approve & Cancel actions are disabled and only shown for Pending Approval rows"
+          >
+            {actionState.category === 'INCOMPLETE'
+              ? actionState.statusLabel
+              : `Previous Data • ${actionState.statusLabel}`}
+          </span>
+        );
+      }
+
       return (
         <div className="flex items-center gap-1 whitespace-nowrap shrink-0">
           <Button
@@ -760,37 +798,46 @@ export default function ApprovalQueuePage() {
           sheetName: 'Verification Queue',
           columns: approvalQueueExportColumns,
         }}
-        bulkActions={(selected, clear) => (
-          <>
-            <button
-              type="button"
-              disabled={isBulkRunning}
-              onClick={() => handleBulkClaim(selected, clear)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-emerald-950 text-xs font-bold transition disabled:opacity-50 cursor-pointer"
-            >
-              <Lock className="w-3.5 h-3.5" />
-              <span>Claim Selected</span>
-            </button>
-            <button
-              type="button"
-              disabled={isBulkRunning}
-              onClick={() => handleBulkApprove(selected, clear)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
-            >
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>Approve Selected</span>
-            </button>
-            <button
-              type="button"
-              disabled={isBulkRunning}
-              onClick={() => handleBulkDismiss(selected, clear)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
-            >
-              <XCircle className="w-3.5 h-3.5" />
-              <span>Remove Selected</span>
-            </button>
-          </>
-        )}
+        bulkActions={(selected, clear) => {
+          const pendingSelected = selected.filter(
+            (item) => evaluatePendingSheetRowAction(item).canApproveOrCancel,
+          );
+          return (
+            <>
+              {pendingSelected.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    disabled={isBulkRunning}
+                    onClick={() => handleBulkClaim(selected, clear)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-emerald-950 text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Claim Selected ({pendingSelected.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBulkRunning}
+                    onClick={() => handleBulkApprove(selected, clear)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Approve Selected ({pendingSelected.length})</span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                disabled={isBulkRunning}
+                onClick={() => handleBulkDismiss(selected, clear)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+              >
+                <XCircle className="w-3.5 h-3.5" />
+                <span>Remove Selected ({selected.length})</span>
+              </button>
+            </>
+          );
+        }}
       />
 
       {/* Medical & Commercial Dossier Inspection Drawer */}
