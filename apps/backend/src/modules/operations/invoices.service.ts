@@ -25,6 +25,7 @@ import {
   calculateMultiItemGstBreakdown,
   GstModeType,
 } from './utils/gst-calculator.util';
+import { syncLeadOnOrderRejection } from '../../common/utils/lead-order-sync.util';
 
 @Injectable()
 export class InvoicesService {
@@ -1123,6 +1124,18 @@ export class InvoicesService {
           status: OrderStatus.CANCELLED,
           notes: nextNotes,
         },
+      });
+
+      // 2b. Synchronize linked Lead status so Salesperson's "My Assigned Leads" reflects the Billing cancellation
+      await syncLeadOnOrderRejection(tx, {
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        orderNotes: nextNotes,
+        customerId: order.customerId,
+        convertedFromId: order.customer?.convertedFromId || order.customer?.convertedFrom?.id || null,
+        customerPhone: order.customer?.phoneNumber || null,
+        changedById: user.id,
+        reason: `Order ${order.orderNumber} cancelled at Billing Desk (${user.employeeCode}): ${cleanReason}`,
       });
 
       // 3. Idempotent Warehouse Stock Restoration (never double-restocks on repeat/prior cancellations)

@@ -16,6 +16,7 @@ import {
   SnoozeShipmentRemarkDto,
 } from './dto/ofd-calling.dto';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
+import { syncLeadOnOrderRejection } from '../../common/utils/lead-order-sync.util';
 import {
   InventoryTxType,
   OrderStatus,
@@ -411,6 +412,17 @@ export class DispatchService {
         await tx.order.update({
           where: { id: shipment.orderId },
           data: { status: OrderStatus.RETURNED },
+        });
+
+        await syncLeadOnOrderRejection(tx, {
+          orderId: shipment.orderId,
+          orderNumber: shipment.order.orderNumber,
+          orderNotes: shipment.order.notes,
+          customerId: shipment.order.customerId,
+          convertedFromId: (shipment.order as any)?.customer?.convertedFromId || null,
+          customerPhone: (shipment.order as any)?.customer?.phoneNumber || null,
+          changedById: user.id,
+          reason: `Order ${shipment.order.orderNumber} marked RTO / Returned in Courier Dispatch (${user.employeeCode})`,
         });
 
         // Ensure OrderReturn record exists for investigation & customer calling

@@ -29,6 +29,7 @@ import {
   calculateMultiItemGstBreakdown,
   GstModeType,
 } from '../operations/utils/gst-calculator.util';
+import { syncLeadOnOrderRejection } from '../../common/utils/lead-order-sync.util';
 
 @Injectable()
 export class OrdersService {
@@ -932,7 +933,7 @@ export class OrdersService {
   ) {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
-      include: { items: true },
+      include: { items: true, customer: true },
     });
 
     if (!order) {
@@ -949,7 +950,7 @@ export class OrdersService {
       );
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const cancelledResult = await this.prisma.$transaction(async (tx) => {
       // If confirmed or processing (billed), release reserved stock back to available
       if (order.status === OrderStatus.CONFIRMED || order.status === OrderStatus.PROCESSING) {
         for (const item of order.items) {
@@ -982,14 +983,27 @@ export class OrdersService {
         }
       }
 
+      const nextNotes = reason
+        ? `${order.notes || ''} [Cancelled: ${reason}]`.trim()
+        : order.notes;
+
       const cancelledOrder = await tx.order.update({
         where: { id: order.id },
         data: {
           status: OrderStatus.CANCELLED,
-          notes: reason
-            ? `${order.notes || ''} [Cancelled: ${reason}]`.trim()
-            : order.notes,
+          notes: nextNotes,
         },
+      });
+
+      await syncLeadOnOrderRejection(tx, {
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        orderNotes: nextNotes,
+        customerId: order.customerId,
+        convertedFromId: order.customer?.convertedFromId || null,
+        customerPhone: order.customer?.phoneNumber || null,
+        changedById: user.id,
+        reason: `Order ${order.orderNumber} cancelled by ${user.employeeCode} (${user.role})${reason ? `: ${reason}` : ''}`,
       });
 
       await tx.auditLog.create({
@@ -1008,6 +1022,22 @@ export class OrdersService {
 
       return cancelledOrder;
     });
+
+    if (order.createdById && order.createdById !== user.id) {
+      try {
+        await this.notificationsService.createNotification({
+          userId: order.createdById,
+          title: `❌ Order ${order.orderNumber} Cancelled`,
+          message: `Order ${order.orderNumber} was cancelled by ${user.employeeCode}${reason ? `: "${reason}"` : ''}. Lead status updated in My Assigned Leads.`,
+          type: NotificationType.WARNING,
+          link: '/sales/leads',
+        });
+      } catch (err) {
+        this.logger.warn(`Failed to dispatch order cancel notification: ${err}`);
+      }
+    }
+
+    return cancelledResult;
   }
 
   /**
@@ -1376,6 +1406,23 @@ export class OrdersService {
         },
       });
 
+      // 4b. If status transitioned to CANCELLED or RETURNED from Admin/Management panel, sync Lead status
+      if (
+        (targetStatus === OrderStatus.CANCELLED || targetStatus === OrderStatus.RETURNED) &&
+        order.status !== targetStatus
+      ) {
+        await syncLeadOnOrderRejection(tx, {
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          orderNotes: formattedNotes || order.notes,
+          customerId: order.customerId,
+          convertedFromId: order.customer?.convertedFromId || null,
+          customerPhone: order.customer?.phoneNumber || null,
+          changedById: user.id,
+          reason: `Order ${order.orderNumber} marked ${targetStatus} by ${user.employeeCode} (${user.role})${dto.approverRemarks ? `: ${dto.approverRemarks.trim()}` : ''}`,
+        });
+      }
+
       // 5. Audit Log
       await tx.auditLog.create({
         data: {
@@ -1510,10 +1557,14 @@ export class OrdersService {
       }
 
       if (associatedLead) {
+        const nextLeadStatusForDecision = isRectification
+          ? LeadStatus.FOLLOW_UP_REQUIRED
+          : LeadStatus.REJECTED;
+
         await tx.lead.update({
           where: { id: associatedLead.id },
           data: {
-            status: LeadStatus.FOLLOW_UP_REQUIRED,
+            status: nextLeadStatusForDecision,
             priority: LeadPriority.URGENT,
           },
         });
@@ -1522,7 +1573,7 @@ export class OrdersService {
           data: {
             leadId: associatedLead.id,
             fromStatus: associatedLead.status,
-            toStatus: LeadStatus.FOLLOW_UP_REQUIRED,
+            toStatus: nextLeadStatusForDecision,
             changedById: user.id,
             reason: `Order ${order.orderNumber} ${isRectification ? 'requires rectification' : 'rejected'}: ${dto.remarks.slice(0, 450)}`,
           },

@@ -35,6 +35,7 @@ import {
   SubmitDelhiveryNdrDto,
 } from './dto/delhivery.dto';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
+import { syncLeadOnOrderRejection } from '../../common/utils/lead-order-sync.util';
 import {
   InventoryTxType,
   NotificationType,
@@ -1208,6 +1209,20 @@ export class DelhiveryService {
             status: OrderStatus.CANCELLED,
             notes: nextNotes,
           },
+        });
+
+        await syncLeadOnOrderRejection(tx, {
+          orderId: shipment.orderId,
+          orderNumber: shipment.order.orderNumber,
+          orderNotes: nextNotes,
+          customerId: shipment.order.customerId,
+          convertedFromId:
+            shipment.order.customer?.convertedFromId ||
+            shipment.order.customer?.convertedFrom?.id ||
+            null,
+          customerPhone: shipment.order.customer?.phoneNumber || null,
+          changedById: user.id,
+          reason: `Order ${shipment.order.orderNumber} cancelled pre-pickup via Delhivery (${user.employeeCode})${cleanReason ? `: ${cleanReason}` : ''}`,
         });
 
         // Restore reserved stock back to available warehouse pool since box never left warehouse (idempotent)
@@ -2595,6 +2610,20 @@ export class DelhiveryService {
           data: { status: OrderStatus.RETURNED },
         });
 
+        await syncLeadOnOrderRejection(tx, {
+          orderId: shipment.orderId,
+          orderNumber: shipment.order.orderNumber,
+          orderNotes: shipment.order.notes,
+          customerId: shipment.order.customerId,
+          convertedFromId:
+            shipment.order.customer?.convertedFromId ||
+            shipment.order.customer?.convertedFrom?.id ||
+            null,
+          customerPhone: shipment.order.customer?.phoneNumber || null,
+          changedById: shipment.order.createdById || null,
+          reason: `Order ${shipment.order.orderNumber} marked RTO / Returned on Delhivery (${input.awb})`,
+        });
+
         let returnCase = await tx.orderReturn.findFirst({
           where: { orderId: shipment.orderId },
         });
@@ -2671,6 +2700,20 @@ export class DelhiveryService {
             status: OrderStatus.CANCELLED,
             notes: nextNotes,
           },
+        });
+
+        await syncLeadOnOrderRejection(tx, {
+          orderId: shipment.orderId,
+          orderNumber: shipment.order.orderNumber,
+          orderNotes: nextNotes,
+          customerId: shipment.order.customerId,
+          convertedFromId:
+            shipment.order.customer?.convertedFromId ||
+            shipment.order.customer?.convertedFrom?.id ||
+            null,
+          customerPhone: shipment.order.customer?.phoneNumber || null,
+          changedById: shipment.order.createdById || null,
+          reason: `Order ${shipment.order.orderNumber} cancelled on Delhivery (${cancelCode} — ${cancelReasonText})`,
         });
 
         // Idempotent warehouse stock restoration (never double-restocks on repeat scans/webhooks)

@@ -7,7 +7,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { LeadPriority, LeadStatus, LeadSourceType, RoleType } from '@prisma/client';
+import { LeadPriority, LeadStatus, LeadSourceType, OrderStatus, RoleType } from '@prisma/client';
 import { CreateManualLeadDto, UpdateLeadDto } from './dto/create-manual-lead.dto';
 import { LeadQueryDto } from './dto/lead-query.dto';
 import { BulkImportLeadsDto } from './dto/bulk-import-leads.dto';
@@ -298,8 +298,164 @@ export class LeadsService {
       }),
     ]);
 
+    // Enrich leads with linked latest order & auto-reconcile stale APPROVED/CONVERTED leads whose orders were all rejected/cancelled
+    let enrichedLeads: any[] = leads;
+    if (leads.length > 0 && this.prisma.order?.findMany) {
+      try {
+        const leadIds = leads.map((l) => l.id);
+        const rawPhones = leads.map((l) => l.phoneNumber).filter(Boolean);
+        const digitPhones = rawPhones
+          .map((p) => String(p).replace(/\D/g, '').slice(-10))
+          .filter((d) => d.length === 10);
+
+        const linkedOrders = await this.prisma.order.findMany({
+          where: {
+            OR: [
+              { customer: { convertedFromId: { in: leadIds } } },
+              ...(rawPhones.length > 0 ? [{ customer: { phoneNumber: { in: rawPhones } } }] : []),
+              ...(digitPhones.length > 0
+                ? [
+                    { customer: { phoneNumber: { in: digitPhones } } },
+                    { customer: { phoneNumber: { in: digitPhones.map((d) => `+91${d}`) } } },
+                  ]
+                : []),
+            ],
+          },
+          orderBy: { createdAt: 'desc' },
+          select: {
+            id: true,
+            orderNumber: true,
+            status: true,
+            notes: true,
+            createdAt: true,
+            updatedAt: true,
+            customer: {
+              select: {
+                convertedFromId: true,
+                phoneNumber: true,
+              },
+            },
+            shipment: {
+              select: {
+                status: true,
+                trackingAwb: true,
+                delhiveryInstructions: true,
+                delhiveryNslCode: true,
+              },
+            },
+          },
+        });
+
+        const ordersByLeadId = new Map<string, any[]>();
+        const leadIdByPhoneDigits = new Map<string, string[]>();
+        for (const l of leads) {
+          const digits = String(l.phoneNumber || '').replace(/\D/g, '').slice(-10);
+          if (digits.length === 10) {
+            const list = leadIdByPhoneDigits.get(digits) || [];
+            list.push(l.id);
+            leadIdByPhoneDigits.set(digits, list);
+          }
+        }
+
+        const pushOrder = (lid: string, ord: any) => {
+          const arr = ordersByLeadId.get(lid) || [];
+          if (!arr.some((x) => x.id === ord.id)) {
+            arr.push(ord);
+            ordersByLeadId.set(lid, arr);
+          }
+        };
+
+        for (const ord of linkedOrders) {
+          if (ord.customer?.convertedFromId) {
+            pushOrder(ord.customer.convertedFromId, ord);
+          }
+          if (ord.notes) {
+            const m = ord.notes.match(/\[LEAD:([0-9a-f-]{36})\]/i);
+            if (m?.[1]) pushOrder(m[1], ord);
+          }
+          const cDigits = String(ord.customer?.phoneNumber || '').replace(/\D/g, '').slice(-10);
+          if (cDigits.length === 10) {
+            const matchedLeadIds = leadIdByPhoneDigits.get(cDigits) || [];
+            for (const lid of matchedLeadIds) {
+              pushOrder(lid, ord);
+            }
+          }
+        }
+
+        const selfHealLeadIds: string[] = [];
+
+        enrichedLeads = leads.map((lead) => {
+          const relOrders = ordersByLeadId.get(lead.id) || [];
+          const activeOrder = relOrders.find(
+            (o) =>
+              o.status !== OrderStatus.CANCELLED &&
+              o.status !== OrderStatus.RETURNED &&
+              o.shipment?.status !== 'CANCELLED',
+          );
+          const latest = activeOrder || relOrders[0] || null;
+          const hasActiveOrder = Boolean(activeOrder);
+          const allOrdersRejectedOrCancelled =
+            relOrders.length > 0 &&
+            !hasActiveOrder &&
+            Boolean(
+              latest &&
+                (latest.status === OrderStatus.CANCELLED ||
+                  latest.status === OrderStatus.RETURNED ||
+                  latest.shipment?.status === 'CANCELLED'),
+            );
+
+          let effectiveStatus = lead.status;
+          if (
+            allOrdersRejectedOrCancelled &&
+            (lead.status === LeadStatus.APPROVED ||
+              lead.status === LeadStatus.CONVERTED ||
+              lead.status === LeadStatus.APPROVAL_REQUESTED)
+          ) {
+            effectiveStatus = LeadStatus.REJECTED;
+            selfHealLeadIds.push(lead.id);
+          }
+
+          return {
+            ...lead,
+            status: effectiveStatus,
+            hasActiveOrder,
+            latestOrder: latest
+              ? {
+                  id: latest.id,
+                  orderNumber: latest.orderNumber,
+                  status: latest.status,
+                  notes: latest.notes,
+                  shipmentStatus: latest.shipment?.status || null,
+                  trackingAwb: latest.shipment?.trackingAwb || null,
+                  delhiveryInstructions: latest.shipment?.delhiveryInstructions || null,
+                  delhiveryNslCode: latest.shipment?.delhiveryNslCode || null,
+                  createdAt: latest.createdAt,
+                  updatedAt: latest.updatedAt,
+                }
+              : null,
+          };
+        });
+
+        if (selfHealLeadIds.length > 0 && this.prisma.lead?.updateMany) {
+          this.prisma.lead
+            .updateMany({
+              where: {
+                id: { in: selfHealLeadIds },
+                status: {
+                  in: [LeadStatus.APPROVED, LeadStatus.CONVERTED, LeadStatus.APPROVAL_REQUESTED],
+                },
+              },
+              data: { status: LeadStatus.REJECTED },
+            })
+            .catch(() => {});
+        }
+      } catch (enrichErr) {
+        this.logger.debug(`Lead order status enrichment skipped: ${enrichErr}`);
+      }
+    }
+
     // STRICT INVARIANT: Sanitize response for Salesperson (quarantine marketing sources)
-    const formattedData = leads.map((lead) =>
+    const formattedData = enrichedLeads.map((lead) =>
       userRole === RoleType.SALESPERSON
         ? sanitizeLeadForSalesperson(lead)
         : formatLeadForAdmin(lead),

@@ -16,6 +16,7 @@ import {
 import { InitiateReturnDto } from './dto/initiate-return.dto';
 import { LogReturnCallDto } from './dto/log-return-call.dto';
 import { ResolveReturnDto } from './dto/resolve-return.dto';
+import { syncLeadOnOrderRejection } from '../../common/utils/lead-order-sync.util';
 
 @Injectable()
 export class ReturnsService {
@@ -358,6 +359,17 @@ export class ReturnsService {
         await tx.order.update({
           where: { id: orderReturn.orderId },
           data: { status: OrderStatus.RETURNED },
+        });
+
+        await syncLeadOnOrderRejection(tx, {
+          orderId: orderReturn.orderId,
+          orderNumber: orderReturn.order?.orderNumber,
+          orderNotes: orderReturn.order?.notes,
+          customerId: orderReturn.order?.customerId,
+          convertedFromId: (orderReturn.order as any)?.customer?.convertedFromId || null,
+          customerPhone: (orderReturn.order as any)?.customer?.phoneNumber || null,
+          changedById: user.id,
+          reason: `Order ${orderReturn.order?.orderNumber || orderReturn.orderId} marked RETURNED via Return Desk (${orderReturn.returnCode})`,
         });
 
         // Restock available inventory if not already restocked

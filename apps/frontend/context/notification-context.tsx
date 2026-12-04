@@ -89,11 +89,13 @@ function isOrderOrDelhiverySyncNotification(notif: NotificationItem): boolean {
     link.startsWith('/billing') ||
     link.startsWith('/management/dispatch') ||
     link.startsWith('/management/invoices') ||
-    link.startsWith('/sales/orders')
+    link.startsWith('/sales/orders') ||
+    link.startsWith('/sales/leads') ||
+    link.startsWith('/sales/follow-ups')
   ) {
     return true;
   }
-  return /delhivery|cancelled|canceled|label voided|label cancelled/i.test(
+  return /delhivery|cancelled|canceled|rejected|disqualified|sent back|rectification|returned|rto|label voided|label cancelled/i.test(
     `${notif.title || ''} ${notif.message || ''}`,
   );
 }

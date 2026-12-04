@@ -50,6 +50,135 @@ function getIstMonthKey(input?: string | Date | null): string {
   return dateKey ? dateKey.slice(0, 7) : '';
 }
 
+function getLeadOrderRejectionInfo(lead: any, ordersList: any[]) {
+  const leadPhoneDigits = String(lead?.phoneNumber || '').replace(/\D/g, '').slice(-10);
+
+  // Match orders from either backend lead.latestOrder or the loaded orders list
+  const matchingOrders = (ordersList || []).filter((o) => {
+    if (!o) return false;
+    if (o.customer?.convertedFromId && o.customer.convertedFromId === lead.id) return true;
+    if (o.notes && String(o.notes).includes(`[LEAD:${lead.id}]`)) return true;
+    if (leadPhoneDigits.length === 10) {
+      const custDigits = String(o.customer?.phoneNumber || '').replace(/\D/g, '').slice(-10);
+      if (custDigits === leadPhoneDigits) return true;
+    }
+    return false;
+  });
+
+  const hasActiveOrderInList = matchingOrders.some(
+    (o) =>
+      o.status !== 'CANCELLED' &&
+      o.status !== 'RETURNED' &&
+      o.shipment?.status !== 'CANCELLED',
+  );
+  const hasActiveOrder =
+    lead?.hasActiveOrder !== undefined
+      ? Boolean(lead.hasActiveOrder) || hasActiveOrderInList
+      : hasActiveOrderInList;
+
+  const latestFromList = matchingOrders[0]
+    ? {
+        orderNumber: matchingOrders[0].orderNumber,
+        status: matchingOrders[0].status,
+        notes: matchingOrders[0].notes,
+        shipmentStatus: matchingOrders[0].shipment?.status || null,
+        delhiveryInstructions: matchingOrders[0].shipment?.delhiveryInstructions || null,
+        delhiveryNslCode: matchingOrders[0].shipment?.delhiveryNslCode || null,
+      }
+    : null;
+
+  const latestOrder = lead?.latestOrder || latestFromList;
+  const orderStatus = String(latestOrder?.status || '').toUpperCase();
+  const shipmentStatus = String(latestOrder?.shipmentStatus || '').toUpperCase();
+  const isOrderCancelled = orderStatus === 'CANCELLED' || shipmentStatus === 'CANCELLED';
+  const isOrderReturned = orderStatus === 'RETURNED';
+
+  if (hasActiveOrder) {
+    return {
+      isRejectedOrCancelled: false,
+      badgeLabel: '',
+      reason: '',
+      orderNumber: latestOrder?.orderNumber || null,
+    };
+  }
+
+  if (!isOrderCancelled && !isOrderReturned && lead?.status !== 'REJECTED') {
+    return {
+      isRejectedOrCancelled: false,
+      badgeLabel: '',
+      reason: '',
+      orderNumber: latestOrder?.orderNumber || null,
+    };
+  }
+
+  const notes = String(latestOrder?.notes || '');
+  const instructions = String(latestOrder?.delhiveryInstructions || '');
+  const nslCode = String(latestOrder?.delhiveryNslCode || '').trim().toUpperCase();
+
+  const billingLine = notes.split('\n').find((l) => l.includes('[BILLING CANCELLED'));
+  const delhiveryLine = notes.split('\n').find((l) => l.includes('[DELHIVERY CANCELLED]'));
+  const doctorRejectLine = notes
+    .split('\n')
+    .find((l) => l.includes('[DOCTOR REJECTED') || l.includes('[ORDER REJECTED'));
+  const verifyCancelLine = notes
+    .split('\n')
+    .find((l) => l.includes('[CANCELLED IN VERIFICATION'));
+  const genericCancelMatch = notes.match(/\[Cancelled:\s*([^\]]+)\]/i);
+
+  const isBillingCancelled =
+    Boolean(billingLine) || instructions.toLowerCase().startsWith('cancelled by billing');
+  const isDelhiveryCancelled =
+    !isBillingCancelled &&
+    (Boolean(delhiveryLine) ||
+      nslCode === 'X-PNP' ||
+      nslCode === 'DTUP-210' ||
+      (shipmentStatus === 'CANCELLED' &&
+        !genericCancelMatch &&
+        (instructions.toLowerCase().includes('delhivery') ||
+          instructions.toLowerCase().includes('seller cancelled') ||
+          instructions.toLowerCase().includes('shipment not received from client'))));
+
+  let badgeLabel = 'REJECTED';
+  if (isBillingCancelled) badgeLabel = 'CANCELLED BY BILLING';
+  else if (isDelhiveryCancelled) badgeLabel = 'CANCELLED ON DELHIVERY';
+  else if (doctorRejectLine) badgeLabel = 'REJECTED BY APPROVAL';
+  else if (verifyCancelLine) badgeLabel = 'CANCELLED IN VERIFICATION';
+  else if (isOrderReturned) badgeLabel = 'RTO / RETURNED';
+  else if (isOrderCancelled) badgeLabel = 'ORDER CANCELLED';
+
+  let reason = '';
+  if (billingLine) {
+    const idx = billingLine.indexOf(']:');
+    reason = idx >= 0 ? billingLine.slice(idx + 2).trim() : billingLine.trim();
+  } else if (
+    instructions.toLowerCase().includes('shipment not received from client') ||
+    nslCode === 'X-PNP'
+  ) {
+    reason = 'Seller cancelled on Delhivery (X-PNP)';
+  } else if (instructions) {
+    reason = instructions;
+  } else if (doctorRejectLine) {
+    reason = doctorRejectLine.replace(/^\[[^\]]+\]\s*/, '').trim();
+  } else if (verifyCancelLine) {
+    reason = verifyCancelLine.replace(/^\[[^\]]+\]\s*/, '').trim();
+  } else if (delhiveryLine) {
+    reason = delhiveryLine.replace('[DELHIVERY CANCELLED]', '').trim();
+  } else if (genericCancelMatch?.[1]) {
+    reason = genericCancelMatch[1].trim();
+  } else if (isOrderReturned) {
+    reason = 'Shipment returned (RTO)';
+  } else if (isOrderCancelled) {
+    reason = 'Order cancelled';
+  }
+
+  return {
+    isRejectedOrCancelled: true,
+    badgeLabel,
+    reason,
+    orderNumber: latestOrder?.orderNumber || null,
+  };
+}
+
 function MyAssignedLeadsContent() {
   const searchParams = useSearchParams();
   const initialStatusParam = (searchParams.get('status') || 'ALL').toUpperCase();
@@ -62,7 +191,8 @@ function MyAssignedLeadsContent() {
     if (raw === 'FOLLOW_UP' || raw === 'FOLLOW_UP_REQUIRED') return 'FOLLOW_UP_REQUIRED';
     if (raw === 'INTERESTED') return 'INTERESTED';
     if (raw === 'CONTACTED') return 'CONTACTED';
-    if (raw === 'NOT_INTERESTED' || raw === 'REJECTED') return 'NOT_INTERESTED';
+    if (raw === 'NOT_INTERESTED') return 'NOT_INTERESTED';
+    if (raw === 'REJECTED' || raw === 'CANCELLED' || raw === 'REJECTED_CANCELLED') return 'REJECTED_CANCELLED';
     if (raw === 'INVALID_NUMBER') return 'INVALID_NUMBER';
     if (['APPROVAL_REQUESTED', 'APPROVED', 'CONVERTED', 'PENDING_REVIEW'].includes(raw)) return 'CONVERTED_APPROVAL';
     return 'ALL';
@@ -147,7 +277,11 @@ function MyAssignedLeadsContent() {
 
   const todaysSalesOrders = useMemo(() => {
     return orders.filter(
-      (o) => o.status !== 'CANCELLED' && getIstDateKey(o.createdAt) === todayIstKey,
+      (o) =>
+        o.status !== 'CANCELLED' &&
+        o.status !== 'RETURNED' &&
+        o.shipment?.status !== 'CANCELLED' &&
+        getIstDateKey(o.createdAt) === todayIstKey,
     );
   }, [orders, todayIstKey]);
 
@@ -160,7 +294,11 @@ function MyAssignedLeadsContent() {
 
   const monthlySalesOrders = useMemo(() => {
     return orders.filter(
-      (o) => o.status !== 'CANCELLED' && getIstMonthKey(o.createdAt) === selectedMonth,
+      (o) =>
+        o.status !== 'CANCELLED' &&
+        o.status !== 'RETURNED' &&
+        o.shipment?.status !== 'CANCELLED' &&
+        getIstMonthKey(o.createdAt) === selectedMonth,
     );
   }, [orders, selectedMonth]);
 
@@ -190,13 +328,18 @@ function MyAssignedLeadsContent() {
       FOLLOW_UP_REQUIRED: leads.filter((l) => l.status === 'FOLLOW_UP_REQUIRED').length,
       INTERESTED: leads.filter((l) => l.status === 'INTERESTED').length,
       CONTACTED: leads.filter((l) => l.status === 'CONTACTED').length,
-      NOT_INTERESTED: leads.filter((l) => ['NOT_INTERESTED', 'REJECTED'].includes(l.status)).length,
+      NOT_INTERESTED: leads.filter((l) => l.status === 'NOT_INTERESTED').length,
+      REJECTED_CANCELLED: leads.filter(
+        (l) => l.status === 'REJECTED' || getLeadOrderRejectionInfo(l, orders).isRejectedOrCancelled,
+      ).length,
       INVALID_NUMBER: leads.filter((l) => l.status === 'INVALID_NUMBER').length,
-      CONVERTED_APPROVAL: leads.filter((l) =>
-        ['APPROVAL_REQUESTED', 'APPROVED', 'CONVERTED', 'PENDING_REVIEW'].includes(l.status),
+      CONVERTED_APPROVAL: leads.filter(
+        (l) =>
+          !getLeadOrderRejectionInfo(l, orders).isRejectedOrCancelled &&
+          ['APPROVAL_REQUESTED', 'APPROVED', 'CONVERTED', 'PENDING_REVIEW'].includes(l.status),
       ).length,
     };
-  }, [leads, todaysLeads, todaysSalesOrders, monthlySalesOrders]);
+  }, [leads, orders, todaysLeads, todaysSalesOrders, monthlySalesOrders]);
 
   const filteredLeads = useMemo(() => {
     if (statusTab === 'ALL') return leads;
@@ -205,15 +348,22 @@ function MyAssignedLeadsContent() {
     if (statusTab === 'FOLLOW_UP_REQUIRED') return leads.filter((l) => l.status === 'FOLLOW_UP_REQUIRED');
     if (statusTab === 'INTERESTED') return leads.filter((l) => l.status === 'INTERESTED');
     if (statusTab === 'CONTACTED') return leads.filter((l) => l.status === 'CONTACTED');
-    if (statusTab === 'NOT_INTERESTED') return leads.filter((l) => ['NOT_INTERESTED', 'REJECTED'].includes(l.status));
+    if (statusTab === 'NOT_INTERESTED') return leads.filter((l) => l.status === 'NOT_INTERESTED');
+    if (statusTab === 'REJECTED_CANCELLED') {
+      return leads.filter(
+        (l) => l.status === 'REJECTED' || getLeadOrderRejectionInfo(l, orders).isRejectedOrCancelled,
+      );
+    }
     if (statusTab === 'INVALID_NUMBER') return leads.filter((l) => l.status === 'INVALID_NUMBER');
     if (statusTab === 'CONVERTED_APPROVAL') {
-      return leads.filter((l) =>
-        ['APPROVAL_REQUESTED', 'APPROVED', 'CONVERTED', 'PENDING_REVIEW'].includes(l.status),
+      return leads.filter(
+        (l) =>
+          !getLeadOrderRejectionInfo(l, orders).isRejectedOrCancelled &&
+          ['APPROVAL_REQUESTED', 'APPROVED', 'CONVERTED', 'PENDING_REVIEW'].includes(l.status),
       );
     }
     return leads;
-  }, [leads, todaysLeads, statusTab]);
+  }, [leads, orders, todaysLeads, statusTab]);
 
   useEffect(() => {
     fetchLeads();
@@ -221,13 +371,23 @@ function MyAssignedLeadsContent() {
     const onLeadCreated = () => fetchLeads();
     const onOrderCreated = () => fetchLeads();
     const onFollowUpScheduled = () => fetchLeads();
+    const onLiveOrderStatusUpdated = () => fetchLeads();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        fetchLeads();
+      }
+    };
     window.addEventListener('lead-created', onLeadCreated);
     window.addEventListener('order-created', onOrderCreated);
     window.addEventListener('followup-scheduled', onFollowUpScheduled);
+    window.addEventListener('melayurveda:order-status-updated', onLiveOrderStatusUpdated);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('lead-created', onLeadCreated);
       window.removeEventListener('order-created', onOrderCreated);
       window.removeEventListener('followup-scheduled', onFollowUpScheduled);
+      window.removeEventListener('melayurveda:order-status-updated', onLiveOrderStatusUpdated);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, []);
 
@@ -311,66 +471,95 @@ function MyAssignedLeadsContent() {
     {
       key: 'status',
       header: 'Status',
-      className: 'whitespace-nowrap w-[110px]',
-      render: (item) => <Badge variant="leadStatus">{item.status}</Badge>,
+      className: 'whitespace-nowrap w-[160px]',
+      render: (item) => {
+        const rejInfo = getLeadOrderRejectionInfo(item, orders);
+        if (rejInfo.isRejectedOrCancelled) {
+          return (
+            <div className="space-y-0.5">
+              <Badge variant="danger" className="text-[10px] font-black">
+                ✕ {rejInfo.badgeLabel}
+              </Badge>
+              {rejInfo.reason && (
+                <span
+                  className="block text-[10px] text-red-700 font-medium max-w-[175px] truncate"
+                  title={rejInfo.reason}
+                >
+                  {rejInfo.reason}
+                </span>
+              )}
+            </div>
+          );
+        }
+        return <Badge variant="leadStatus">{item.status}</Badge>;
+      },
     },
     {
       key: 'actions',
       header: 'Actions',
-      className: 'text-right whitespace-nowrap w-[240px]',
-      render: (item) => (
-        <div className="flex items-center justify-end gap-1.5 whitespace-nowrap shrink-0">
-          {item.status !== 'APPROVAL_REQUESTED' && item.status !== 'APPROVED' && item.status !== 'CONVERTED' ? (
-            <>
-              {/* Send for Approval: Opens Order Builder to prescribe formulation deal */}
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => {
-                  setSelectedLeadForOrder(item);
-                  setIsCreateOrderOpen(true);
-                }}
-                className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-[11px] px-2.5 py-1 h-7 shadow-sm whitespace-nowrap shrink-0"
-                icon={<ShoppingBag className="h-3 w-3 text-amber-300" />}
-                title="Convinced Customer - Prescribe Formulations & Send for Approval"
-              >
-                Approval
-              </Button>
+      className: 'text-right whitespace-nowrap w-[215px]',
+      render: (item) => {
+        const rejInfo = getLeadOrderRejectionInfo(item, orders);
+        const isLockedDeal =
+          !rejInfo.isRejectedOrCancelled &&
+          (item.status === 'APPROVAL_REQUESTED' ||
+            item.status === 'APPROVED' ||
+            item.status === 'CONVERTED');
 
-              {/* Schedule Follow-up Callback */}
-              <Button
-                variant="gold"
-                size="sm"
-                onClick={() => {
-                  setSelectedLeadForFollowUp(item);
-                  setIsScheduleFollowUpOpen(true);
-                }}
-                className="bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-medium text-[11px] px-2 py-1 h-7 whitespace-nowrap shrink-0"
-                icon={<CalendarClock className="h-3 w-3 text-amber-700" />}
-                title="Customer Needs Time - Schedule Callback Date & Time"
-              >
-                Follow Up
-              </Button>
-            </>
-          ) : (
-            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 bg-emerald-50 px-2 py-1 rounded border border-emerald-200 whitespace-nowrap shrink-0">
-              {item.status === 'APPROVAL_REQUESTED' ? 'In Approval Queue' : 'Deal Cleared'}
-            </span>
-          )}
+        return (
+          <div className="flex items-center justify-end gap-1 whitespace-nowrap shrink-0">
+            {!isLockedDeal ? (
+              <>
+                {/* Send for Approval: Opens Order Builder to prescribe formulation deal */}
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    setSelectedLeadForOrder(item);
+                    setIsCreateOrderOpen(true);
+                  }}
+                  className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-[11px] px-2 py-1 h-7 shadow-sm whitespace-nowrap shrink-0"
+                  icon={<ShoppingBag className="h-3 w-3 text-amber-300" />}
+                  title="Convinced Customer - Prescribe Formulations & Send for Approval"
+                >
+                  Approval
+                </Button>
 
-          <Link href={`/sales/calling?leadId=${item.id}`} className="shrink-0">
-            <Button
-              variant="outline"
-              size="sm"
-              icon={<PhoneCall className="h-3 w-3 text-blue-600" />}
-              className="text-[11px] px-2.5 py-1 h-7 whitespace-nowrap shrink-0"
-              title="Open Telephonic Calling Console"
-            >
-              Call
-            </Button>
-          </Link>
-        </div>
-      ),
+                {/* Schedule Follow-up Callback */}
+                <Button
+                  variant="gold"
+                  size="sm"
+                  onClick={() => {
+                    setSelectedLeadForFollowUp(item);
+                    setIsScheduleFollowUpOpen(true);
+                  }}
+                  className="bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 font-medium text-[11px] px-2 py-1 h-7 whitespace-nowrap shrink-0"
+                  icon={<CalendarClock className="h-3 w-3 text-amber-700" />}
+                  title="Customer Needs Time - Schedule Callback Date & Time"
+                >
+                  Follow Up
+                </Button>
+              </>
+            ) : (
+              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 bg-emerald-50 px-2 py-1 rounded border border-emerald-200 whitespace-nowrap shrink-0">
+                {item.status === 'APPROVAL_REQUESTED' ? 'In Approval Queue' : 'Deal Cleared'}
+              </span>
+            )}
+
+            <Link href={`/sales/calling?leadId=${item.id}`} className="shrink-0">
+              <Button
+                variant="outline"
+                size="sm"
+                icon={<PhoneCall className="h-3 w-3 text-blue-600" />}
+                className="text-[11px] px-2 py-1 h-7 whitespace-nowrap shrink-0"
+                title="Open Telephonic Calling Console"
+              >
+                Call
+              </Button>
+            </Link>
+          </div>
+        );
+      },
     },
   ];
 
@@ -546,6 +735,7 @@ function MyAssignedLeadsContent() {
           { id: 'INTERESTED', label: 'Interested', count: statusCounts.INTERESTED },
           { id: 'CONTACTED', label: 'No Answer / Contacted', count: statusCounts.CONTACTED },
           { id: 'NOT_INTERESTED', label: 'Not Interested', count: statusCounts.NOT_INTERESTED },
+          { id: 'REJECTED_CANCELLED', label: 'Rejected / Cancelled', count: statusCounts.REJECTED_CANCELLED, danger: true },
           { id: 'INVALID_NUMBER', label: 'Invalid Number', count: statusCounts.INVALID_NUMBER },
           { id: 'CONVERTED_APPROVAL', label: 'In Confirmation / Converted', count: statusCounts.CONVERTED_APPROVAL },
         ].map((tab) => (
@@ -555,7 +745,11 @@ function MyAssignedLeadsContent() {
             onClick={() => setStatusTab(tab.id)}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
               statusTab === tab.id
-                ? 'bg-emerald-800 text-white shadow-2xs'
+                ? tab.danger
+                  ? 'bg-red-700 text-white shadow-2xs'
+                  : 'bg-emerald-800 text-white shadow-2xs'
+                : tab.danger
+                ? 'bg-red-50 text-red-800 border border-red-200 hover:bg-red-100'
                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
             }`}
           >

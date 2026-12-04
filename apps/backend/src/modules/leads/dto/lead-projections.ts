@@ -42,6 +42,8 @@ export function sanitizeLeadForSalesperson(lead: any) {
       : null,
     callLogs: lead.callLogs,
     followUps: lead.followUps,
+    ...(lead.latestOrder !== undefined ? { latestOrder: lead.latestOrder } : {}),
+    ...(lead.hasActiveOrder !== undefined ? { hasActiveOrder: lead.hasActiveOrder } : {}),
   };
 }
 
