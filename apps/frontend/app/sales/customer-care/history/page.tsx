@@ -224,19 +224,19 @@ function ClientHistoryContent() {
         <div>
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
-              Patient Care • 360° Client History
+              Patient Care • 360° Patient History
             </span>
             <span className="text-slate-300">•</span>
             <span className="text-xs font-semibold text-slate-500">
-              {totalClients} Clients Indexed
+              {totalClients} Patients Indexed
             </span>
           </div>
           <h1 className="text-xl font-black text-slate-900 tracking-tight mt-1 flex items-center gap-2">
             <History className="w-5 h-5 text-emerald-700" />
-            Client Past History &amp; Attribution Explorer
+            Patient History &amp; Attribution Explorer
           </h1>
           <p className="text-xs text-slate-500 mt-1 max-w-2xl">
-            Look up any client to inspect their last order, who created each order, who last followed up with them, and their complete care &amp; consultation timeline.
+            Look up any patient to inspect their last order, who created each order, who last followed up with them, and their complete care &amp; consultation timeline.
           </p>
         </div>
 
@@ -252,8 +252,8 @@ function ClientHistoryContent() {
           <ExportButton
             data={clients}
             columns={exportColumns}
-            fileName="Melayurveda_Client_Past_History"
-            sheetName="Client History"
+            fileName="Melayurveda_Patient_History"
+            sheetName="Patient History"
             label="Export Excel"
           />
 

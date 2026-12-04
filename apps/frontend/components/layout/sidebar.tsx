@@ -93,7 +93,7 @@ function SidebarContent({ onClose }: SidebarProps) {
               { href: '/admin/sources', label: 'Lead Sources & Ads', icon: Radio },
               { href: '/management/customers', label: 'Customer CRM', icon: Users },
               { href: '/admin/customer-followups', label: 'Reselling Allocation', icon: HeartHandshake },
-              { href: '/sales/customer-care/history', label: 'Client History', icon: History },
+              { href: '/sales/customer-care/history', label: 'Patient History', icon: History },
             ],
           },
           {
@@ -147,7 +147,7 @@ function SidebarContent({ onClose }: SidebarProps) {
             title: 'Orders & Follow-Ups',
             items: [
               { href: '/sales/orders', label: 'My Booked Orders', icon: Package },
-              { href: '/sales/customer-care/history', label: 'Client History', icon: History },
+              { href: '/sales/customer-care/history', label: 'Patient History', icon: History },
               { href: '/sales/follow-ups', label: 'Follow-up Agenda', icon: CalendarClock },
               { href: '/sales/follow-ups?tab=VERIFICATION_CANCELLED', label: 'Verification Cancelled', icon: RotateCcw },
             ],
@@ -200,7 +200,7 @@ function SidebarContent({ onClose }: SidebarProps) {
             items: [
               { href: '/sales/customer-care', label: 'Resell Team Desk', icon: HeartHandshake },
               { href: '/sales/customer-care/calling', label: 'Calling Workspace', icon: PhoneCall },
-              { href: '/sales/customer-care/history', label: 'Client History', icon: History },
+              { href: '/sales/customer-care/history', label: 'Patient History', icon: History },
             ],
           },
         ];
