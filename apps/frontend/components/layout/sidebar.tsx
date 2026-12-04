@@ -33,6 +33,8 @@ import {
   Award,
   PhoneForwarded,
   BellRing,
+  Sparkles,
+  BarChart3,
 } from 'lucide-react';
 import { CreateLeadModal } from '../sales/create-lead-modal';
 
@@ -135,6 +137,9 @@ function SidebarContent({ onClose }: SidebarProps) {
             items: [
               { href: '/sales', label: 'Sales Dashboard', icon: LayoutDashboard },
               { href: '/sales/leads', label: 'My Assigned Leads', icon: Users },
+              { href: '/sales/leads?status=TODAYS_LEADS', label: "Today's Leads", icon: Sparkles },
+              { href: '/sales/leads?status=TODAYS_SALES', label: "Today's Sales", icon: TrendingUp },
+              { href: '/sales/leads?status=MONTHLY_SALES', label: 'Monthly Sales', icon: BarChart3 },
               { href: '/sales/calling', label: 'Calling Workspace', icon: PhoneCall },
             ],
           },
@@ -398,8 +403,11 @@ function SidebarContent({ onClose }: SidebarProps) {
             <div className="space-y-0.5">
               {section.items.map((item) => {
                 const itemPath = item.href.split('?')[0];
-                const itemTab = item.href.includes('tab=') ? new URLSearchParams(item.href.split('?')[1]).get('tab') : null;
+                const itemQuery = item.href.includes('?') ? new URLSearchParams(item.href.split('?')[1]) : null;
+                const itemTab = itemQuery?.get('tab') || null;
+                const itemStatus = itemQuery?.get('status')?.toUpperCase() || null;
                 const currentTab = searchParams?.get('tab');
+                const currentStatus = searchParams?.get('status')?.toUpperCase() || null;
 
                 let isActive = false;
                 if (itemTab) {
@@ -416,6 +424,8 @@ function SidebarContent({ onClose }: SidebarProps) {
                       }
                     }
                   }
+                } else if (itemStatus) {
+                  isActive = pathname === itemPath && currentStatus === itemStatus;
                 } else if (item.href.includes('?')) {
                   isActive = pathname === itemPath;
                 } else {
@@ -426,6 +436,10 @@ function SidebarContent({ onClose }: SidebarProps) {
                       isActive = !currentTab;
                     } else if (item.href === '/sales/follow-ups') {
                       isActive = !currentTab || currentTab !== 'VERIFICATION_CANCELLED';
+                    } else if (item.href === '/sales/leads') {
+                      isActive =
+                        !currentStatus ||
+                        !['TODAYS_LEADS', 'TODAYS_SALES', 'MONTHLY_SALES'].includes(currentStatus);
                     } else {
                       isActive = true;
                     }
