@@ -159,10 +159,7 @@ export default function ApprovalDashboardPage() {
           <CardHeader>
             <div className="flex items-center justify-between">
               <div>
-                <CardTitle>Pending Medical Verification Queue</CardTitle>
-                <CardDescription>
-                  Dossiers qualified by Panel 03 awaiting final conversion unlock
-                </CardDescription>
+                <CardTitle>Pending Sheet</CardTitle>
               </div>
               <Link href="/approval/queue">
                 <Button variant="primary" size="sm" icon={<ArrowRight className="h-3.5 w-3.5" />}>
