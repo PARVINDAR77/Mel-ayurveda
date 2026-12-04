@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { apiClient, getErrorMessage } from '../../../lib/api-client';
 import { DataTable, Column } from '../../../components/ui/data-table';
+import { runBulkBatch } from '../../../hooks/use-bulk-selection';
 import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import { Modal } from '../../../components/ui/modal';
@@ -116,6 +117,48 @@ export default function SuperAdminOrdersPage() {
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     fetchOrders();
+  };
+
+  const [isBulkRunning, setIsBulkRunning] = useState(false);
+
+  const handleBulkConfirmOrders = async (selected: any[], clear: () => void) => {
+    const drafts = selected.filter((o) => o.status === 'DRAFT');
+    if (drafts.length === 0) {
+      setError('Only DRAFT orders can be confirmed in bulk.');
+      return;
+    }
+    if (!window.confirm(`Confirm ${drafts.length} DRAFT order(s) and reserve warehouse stock?`)) return;
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(drafts, (o) => apiClient.post(`/orders/${o.id}/confirm`, {}));
+      setSuccessMsg(`Bulk confirmed ${res.succeeded} order(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      clear();
+      fetchOrders();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
+
+  const handleBulkCancelOrders = async (selected: any[], clear: () => void) => {
+    const cancellable = selected.filter((o) => !['CANCELLED', 'DELIVERED', 'RETURNED'].includes(o.status));
+    if (cancellable.length === 0) {
+      setError('Selected orders are already cancelled or delivered.');
+      return;
+    }
+    if (!window.confirm(`Cancel ${cancellable.length} selected order(s) and release reserved stock?`)) return;
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(cancellable, (o) =>
+        apiClient.patch(`/orders/${o.id}/cancel`, { reason: 'Bulk cancelled by Admin Control' }),
+      );
+      setSuccessMsg(`Bulk cancelled ${res.succeeded} order(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      clear();
+      fetchOrders();
+    } finally {
+      setIsBulkRunning(false);
+    }
   };
 
   const openOrderDetail = async (orderId: string) => {
@@ -684,12 +727,36 @@ export default function SuperAdminOrdersPage() {
         columns={columns}
         data={orders}
         isLoading={isLoading}
+        selectable
+        bulkItemLabel="order"
         emptyMessage="No customer formulation orders found matching the filter."
         exportConfig={{
           fileName: 'Melayurveda_SuperAdmin_Orders',
           sheetName: 'All Orders',
           columns: adminOrdersExportColumns,
         }}
+        bulkActions={(selected, clear) => (
+          <>
+            <button
+              type="button"
+              disabled={isBulkRunning}
+              onClick={() => handleBulkConfirmOrders(selected, clear)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>Confirm Drafts</span>
+            </button>
+            <button
+              type="button"
+              disabled={isBulkRunning}
+              onClick={() => handleBulkCancelOrders(selected, clear)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600/80 hover:bg-red-600 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Cancel Selected</span>
+            </button>
+          </>
+        )}
       />
 
       {/* Order Details Drawer */}

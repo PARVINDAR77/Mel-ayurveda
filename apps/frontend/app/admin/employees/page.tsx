@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { EmployeeActivityDrawer } from './employee-activity-drawer';
 import { ExportButton } from '../../../components/ui/export-button';
+import { runBulkBatch } from '../../../hooks/use-bulk-selection';
 import { ExcelColumnDef } from '../../../lib/export-excel';
 import {
   STAFF_PERMISSIONS,
@@ -42,6 +43,49 @@ export default function EmployeesAdminPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [isBulkRunning, setIsBulkRunning] = useState(false);
+
+  const handleBulkEmployeeStatus = async (selected: any[], isActive: boolean, clear: () => void) => {
+    const eligible = selected.filter((emp) => emp.role !== 'SUPER_ADMIN');
+    if (eligible.length === 0) {
+      setError('Admin Control (SUPER_ADMIN) accounts cannot be bulk toggled.');
+      return;
+    }
+    if (!window.confirm(`${isActive ? 'Activate' : 'Deactivate'} ${eligible.length} selected staff account(s)?`)) return;
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(eligible, (emp) =>
+        apiClient.patch(`/employees/${emp.id}/status`, { isActive }),
+      );
+      setSuccessMsg(`${isActive ? 'Activated' : 'Deactivated'} ${res.succeeded} staff account(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      clear();
+      fetchEmployees();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
+
+  const handleBulkArchiveEmployees = async (selected: any[], clear: () => void) => {
+    const eligible = selected.filter((emp) => emp.role !== 'SUPER_ADMIN');
+    if (eligible.length === 0) {
+      setError('Admin Control (SUPER_ADMIN) accounts are protected from bulk archive.');
+      return;
+    }
+    if (!window.confirm(`Archive ${eligible.length} selected staff account(s) to the 30-day Recycle Bin?`)) return;
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(eligible, (emp) =>
+        apiClient.delete(`/employees/${emp.id}`, { data: { reason: 'Bulk archived by Admin Control' } }),
+      );
+      setSuccessMsg(`Archived ${res.succeeded} staff account(s) to Recycle Bin${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      clear();
+      fetchEmployees();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
 
   // Add Employee Modal
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -613,12 +657,46 @@ export default function EmployeesAdminPage() {
           searchKey="email"
           searchPlaceholder="Search employees by email, name or ID..."
           isLoading={isLoading}
+          selectable
+          bulkItemLabel="employee"
+          isRowSelectable={(emp) => emp.role !== 'SUPER_ADMIN'}
           emptyMessage="No employees found matching filter criteria."
           exportConfig={{
             fileName: 'Melayurveda_Employees_Directory',
             sheetName: 'Employees Directory',
             columns: employeesExportColumns,
           }}
+          bulkActions={(selected, clear) => (
+            <>
+              <button
+                type="button"
+                disabled={isBulkRunning}
+                onClick={() => handleBulkEmployeeStatus(selected, true, clear)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Activate</span>
+              </button>
+              <button
+                type="button"
+                disabled={isBulkRunning}
+                onClick={() => handleBulkEmployeeStatus(selected, false, clear)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-emerald-950 text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+              >
+                <Power className="w-3.5 h-3.5" />
+                <span>Deactivate</span>
+              </button>
+              <button
+                type="button"
+                disabled={isBulkRunning}
+                onClick={() => handleBulkArchiveEmployees(selected, clear)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600/80 hover:bg-red-600 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Archive</span>
+              </button>
+            </>
+          )}
         />
       </div>
 

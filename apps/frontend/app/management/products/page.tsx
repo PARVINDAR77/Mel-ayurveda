@@ -360,6 +360,22 @@ export default function ProductCatalogPage() {
         columns={columns}
         data={products}
         isLoading={isLoading}
+        selectable
+        bulkItemLabel="product"
+        exportConfig={{
+          fileName: 'Melayurveda_Product_Catalog',
+          sheetName: 'Products',
+          columns: [
+            { header: 'SKU', accessor: 'sku' },
+            { header: 'Product Name', accessor: 'name' },
+            { header: 'Category', accessor: (p: any) => p.category?.name || '' },
+            { header: 'Target Disease', accessor: (p: any) => p.targetDisease || '' },
+            { header: 'MRP (₹)', accessor: (p: any) => Number(p.mrpPrice || 0) },
+            { header: 'Selling Price (₹)', accessor: (p: any) => Number(p.sellingPrice || 0) },
+            { header: 'GST %', accessor: (p: any) => Number(p.gstRate || 12) },
+            { header: 'Available Stock', accessor: (p: any) => Number(p.inventory?.availableQuantity || 0) },
+          ],
+        }}
         emptyMessage="No Ayurvedic products found matching criteria."
       />
 

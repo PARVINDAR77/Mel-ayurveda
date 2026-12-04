@@ -7,6 +7,8 @@ import { apiClient, getErrorMessage } from '../../../lib/api-client';
 import { DataTable, Column } from '../../../components/ui/data-table';
 import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
+import { Modal } from '../../../components/ui/modal';
+import { runBulkBatch } from '../../../hooks/use-bulk-selection';
 import { CreateLeadModal } from '../../../components/sales/create-lead-modal';
 import { CreateOrderModal } from '../../../components/sales/create-order-modal';
 import { ScheduleFollowUpModal } from '../../../components/sales/schedule-follow-up-modal';
@@ -63,6 +65,36 @@ function MyAssignedLeadsContent() {
   const [statusTab, setStatusTab] = useState<string>(() => normalizeStatusTab(initialStatusParam));
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [bulkFollowUpTargets, setBulkFollowUpTargets] = useState<any[]>([]);
+  const [bulkFollowUpClearFn, setBulkFollowUpClearFn] = useState<(() => void) | null>(null);
+  const [bulkFollowUpDate, setBulkFollowUpDate] = useState('');
+  const [bulkFollowUpTime, setBulkFollowUpTime] = useState('');
+  const [bulkFollowUpNotes, setBulkFollowUpNotes] = useState('');
+  const [isBulkScheduling, setIsBulkScheduling] = useState(false);
+
+  const handleBulkScheduleFollowUpSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bulkFollowUpDate || !bulkFollowUpTime || bulkFollowUpTargets.length === 0) return;
+    const iso = new Date(`${bulkFollowUpDate}T${bulkFollowUpTime}:00`).toISOString();
+    setIsBulkScheduling(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(bulkFollowUpTargets, (lead) =>
+        apiClient.post('/follow-ups', {
+          leadId: lead.id,
+          scheduledTime: iso,
+          reminderNotes: bulkFollowUpNotes.trim() || `Bulk scheduled callback for ${lead.customerName}`,
+        }),
+      );
+      setSuccessMsg(`Scheduled follow-up popup for ${res.succeeded} lead(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      setBulkFollowUpTargets([]);
+      setBulkFollowUpNotes('');
+      bulkFollowUpClearFn?.();
+      fetchLeads();
+    } finally {
+      setIsBulkScheduling(false);
+    }
+  };
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -594,6 +626,21 @@ function MyAssignedLeadsContent() {
             ]}
             data={todaysSalesOrders}
             isLoading={isLoading}
+            selectable
+            bulkItemLabel="order"
+            exportConfig={{
+              fileName: 'Melayurveda_Todays_Sales',
+              sheetName: 'Todays Sales',
+              columns: [
+                { header: 'Order Number', accessor: 'orderNumber' },
+                { header: 'Customer Name', accessor: (o: any) => o.customer?.fullName || '' },
+                { header: 'Phone', accessor: (o: any) => o.customer?.phoneNumber || '' },
+                { header: 'City', accessor: (o: any) => o.customer?.city || '' },
+                { header: 'Amount (₹)', accessor: (o: any) => Number(o.totalAmount || 0) },
+                { header: 'Payment Mode', accessor: (o: any) => o.paymentMode || '' },
+                { header: 'Status', accessor: 'status' },
+              ],
+            }}
             emptyMessage="No sales orders booked today yet."
           />
         </div>
@@ -604,6 +651,8 @@ function MyAssignedLeadsContent() {
           searchKey="customerName"
           searchPlaceholder="Search assigned customer leads by name or phone..."
           isLoading={isLoading}
+          selectable
+          bulkItemLabel="lead"
           emptyMessage={
             statusTab === 'TODAYS_LEADS'
               ? 'No new leads assigned or registered today yet.'
@@ -617,8 +666,79 @@ function MyAssignedLeadsContent() {
             sheetName: statusTab === 'TODAYS_LEADS' ? 'Todays Leads' : 'Assigned Leads',
             columns: leadsExportColumns,
           }}
+          bulkActions={(selected, clear) => (
+            <button
+              type="button"
+              disabled={isBulkScheduling}
+              onClick={() => {
+                const d = new Date(Date.now() + 30 * 60 * 1000);
+                setBulkFollowUpDate(d.toISOString().split('T')[0]);
+                setBulkFollowUpTime(
+                  `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
+                );
+                setBulkFollowUpTargets(selected);
+                setBulkFollowUpClearFn(() => clear);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-emerald-950 text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+            >
+              <CalendarClock className="w-3.5 h-3.5" />
+              <span>Schedule Follow-Up</span>
+            </button>
+          )}
         />
       )}
+
+      {/* Bulk Schedule Follow-Up Modal */}
+      <Modal
+        isOpen={bulkFollowUpTargets.length > 0}
+        onClose={() => setBulkFollowUpTargets([])}
+        title={`Bulk Schedule Follow-Up (${bulkFollowUpTargets.length} Leads)`}
+        description="Set a callback date & exact time for all selected leads so live reminder popups trigger automatically."
+        maxWidth="md"
+      >
+        <form onSubmit={handleBulkScheduleFollowUpSubmit} className="space-y-4 text-xs">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Follow-Up Date *</label>
+              <input
+                type="date"
+                required
+                value={bulkFollowUpDate}
+                onChange={(e) => setBulkFollowUpDate(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Exact Time *</label>
+              <input
+                type="time"
+                required
+                value={bulkFollowUpTime}
+                onChange={(e) => setBulkFollowUpTime(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold text-slate-900"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Reminder Notes</label>
+            <input
+              type="text"
+              value={bulkFollowUpNotes}
+              onChange={(e) => setBulkFollowUpNotes(e.target.value)}
+              placeholder="e.g. Call back regarding Ayurvedic product kit..."
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-900"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setBulkFollowUpTargets([])}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" size="sm" isLoading={isBulkScheduling}>
+              Schedule for {bulkFollowUpTargets.length} Lead(s)
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
       {/* 6-Field Lead Ingestion Modal */}
       <CreateLeadModal

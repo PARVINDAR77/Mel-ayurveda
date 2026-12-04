@@ -544,6 +544,8 @@ function SalesOrdersContent() {
         columns={columns}
         data={filteredOrders}
         isLoading={isLoading}
+        selectable
+        bulkItemLabel="order"
         emptyMessage={
           statusFilter === 'CANCELLED'
             ? 'No cancelled orders found.'
@@ -554,6 +556,28 @@ function SalesOrdersContent() {
           sheetName: 'Booked Orders',
           columns: ordersExportColumns,
         }}
+        bulkActions={(selected) => (
+          <button
+            type="button"
+            onClick={() => {
+              const lines = selected
+                .map((o: any) =>
+                  o.shipment?.trackingAwb
+                    ? `${o.orderNumber} | AWB: ${o.shipment.trackingAwb}`
+                    : o.orderNumber,
+                )
+                .join('\n');
+              if (lines && navigator.clipboard) {
+                navigator.clipboard.writeText(lines);
+                setSuccessMsg(`Copied ${selected.length} order code(s) / AWB(s) to clipboard.`);
+                setTimeout(() => setSuccessMsg(null), 3000);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold transition cursor-pointer"
+          >
+            <span>Copy Order # &amp; AWBs</span>
+          </button>
+        )}
       />
 
       {/* Order Details Drawer */}

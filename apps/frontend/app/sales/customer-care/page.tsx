@@ -8,6 +8,9 @@ import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '../../../components/ui/card';
 import { ExportButton } from '../../../components/ui/export-button';
+import { BulkActionBar } from '../../../components/ui/bulk-action-bar';
+import { Modal } from '../../../components/ui/modal';
+import { useBulkSelection, runBulkBatch } from '../../../hooks/use-bulk-selection';
 import { ExcelColumnDef } from '../../../lib/export-excel';
 import {
   PhoneCall,
@@ -67,6 +70,14 @@ export default function CustomerCareFollowUpPage() {
   const [callDuration, setCallDuration] = useState(180);
   const [isSubmittingLog, setIsSubmittingLog] = useState(false);
 
+  // Bulk Action state
+  const [isBulkRunning, setIsBulkRunning] = useState(false);
+  const [isBulkRescheduleOpen, setIsBulkRescheduleOpen] = useState(false);
+  const [bulkRescheduleDate, setBulkRescheduleDate] = useState('');
+  const [bulkRescheduleTime, setBulkRescheduleTime] = useState('');
+  const [isBulkCompleteOpen, setIsBulkCompleteOpen] = useState(false);
+  const [bulkCompleteNotes, setBulkCompleteNotes] = useState('');
+
   const fetchFollowUps = async () => {
     try {
       setIsLoadingQueue(true);
@@ -114,6 +125,50 @@ export default function CustomerCareFollowUpPage() {
     }
     return followUps;
   }, [followUps, statusTab]);
+
+  const queueSelection = useBulkSelection(displayedFollowUps);
+
+  const handleBulkRescheduleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bulkRescheduleDate || !bulkRescheduleTime || queueSelection.selectedCount === 0) return;
+    const iso = new Date(`${bulkRescheduleDate}T${bulkRescheduleTime}:00`).toISOString();
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(queueSelection.selectedItems, (item) =>
+        apiClient.patch(`/follow-ups/customer/${item.id}/snooze`, { scheduledTime: iso }),
+      );
+      setSuccessMsg(`Bulk rescheduled ${res.succeeded} client follow-up(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      setIsBulkRescheduleOpen(false);
+      queueSelection.clearSelection();
+      fetchFollowUps();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
+
+  const handleBulkCompleteSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bulkCompleteNotes.trim() || queueSelection.selectedCount === 0) return;
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(queueSelection.selectedItems, (item) =>
+        apiClient.patch(`/customer-followups/${item.id}/status`, {
+          status: 'COMPLETED',
+          notes: bulkCompleteNotes.trim(),
+          disposition: 'CONNECTED_SATISFIED',
+        }),
+      );
+      setSuccessMsg(`Bulk marked ${res.succeeded} client follow-up(s) completed${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      setIsBulkCompleteOpen(false);
+      setBulkCompleteNotes('');
+      queueSelection.clearSelection();
+      fetchFollowUps();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
 
   useEffect(() => {
     fetchFollowUps();
@@ -367,7 +422,7 @@ export default function CustomerCareFollowUpPage() {
               </div>
 
               {/* Search in queue */}
-              <form onSubmit={handleSearchSubmit} className="mt-2">
+              <form onSubmit={handleSearchSubmit} className="mt-2 space-y-2">
                 <div className="relative">
                   <input
                     type="text"
@@ -380,8 +435,63 @@ export default function CustomerCareFollowUpPage() {
                     <Search className="w-3.5 h-3.5" />
                   </button>
                 </div>
+                {displayedFollowUps.length > 0 && (
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={queueSelection.isAllSelected}
+                      onChange={queueSelection.toggleAll}
+                      className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 cursor-pointer"
+                    />
+                    <span>Select All ({displayedFollowUps.length})</span>
+                  </label>
+                )}
               </form>
             </CardHeader>
+
+            {queueSelection.selectedCount > 0 && (
+              <div className="px-2 pt-2">
+                <BulkActionBar
+                  selectedCount={queueSelection.selectedCount}
+                  totalSelectableCount={queueSelection.totalSelectableCount}
+                  onSelectAll={queueSelection.selectAll}
+                  onClear={queueSelection.clearSelection}
+                  itemLabel="client"
+                  exportConfig={{
+                    data: queueSelection.selectedItems,
+                    columns: customerCareExportColumns,
+                    fileName: 'Melayurveda_Resell_Team_Selected',
+                    sheetName: 'Selected Follow-ups',
+                  }}
+                >
+                  <button
+                    type="button"
+                    disabled={isBulkRunning}
+                    onClick={() => setIsBulkCompleteOpen(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Mark Completed</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBulkRunning}
+                    onClick={() => {
+                      const d = new Date(Date.now() + 3600000);
+                      setBulkRescheduleDate(d.toISOString().split('T')[0]);
+                      setBulkRescheduleTime(
+                        `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
+                      );
+                      setIsBulkRescheduleOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-emerald-950 text-[11px] font-bold transition cursor-pointer"
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>Reschedule</span>
+                  </button>
+                </BulkActionBar>
+              </div>
+            )}
 
             <CardContent className="p-2 space-y-1.5 max-h-[620px] overflow-y-auto">
               {isLoadingQueue ? (
@@ -415,9 +525,19 @@ export default function CustomerCareFollowUpPage() {
                       }`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-mono text-xs font-bold text-slate-900">
-                          {cust?.customerCode || 'CLIENT'}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={queueSelection.isSelected(item.id)}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => queueSelection.toggleOne(item.id)}
+                            className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 cursor-pointer"
+                            aria-label="Select client"
+                          />
+                          <span className="font-mono text-xs font-bold text-slate-900">
+                            {cust?.customerCode || 'CLIENT'}
+                          </span>
+                        </div>
                         <div className="flex items-center gap-1.5">
                           {isDoctorRejected ? (
                             <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full border bg-red-100 text-red-900 border-red-300 flex items-center gap-1 animate-pulse">
@@ -1237,6 +1357,77 @@ export default function CustomerCareFollowUpPage() {
           </div>
         </div>
       )}
+
+      {/* Bulk Reschedule Modal */}
+      <Modal
+        isOpen={isBulkRescheduleOpen}
+        onClose={() => setIsBulkRescheduleOpen(false)}
+        title={`Bulk Reschedule (${queueSelection.selectedCount} Clients)`}
+        description="Set a new callback date & exact time for all selected Resell Team follow-ups."
+      >
+        <form onSubmit={handleBulkRescheduleSubmit} className="space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Follow-Up Date *</label>
+              <input
+                type="date"
+                required
+                value={bulkRescheduleDate}
+                onChange={(e) => setBulkRescheduleDate(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Exact Time *</label>
+              <input
+                type="time"
+                required
+                value={bulkRescheduleTime}
+                onChange={(e) => setBulkRescheduleTime(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setIsBulkRescheduleOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" size="sm" isLoading={isBulkRunning}>
+              Reschedule ({queueSelection.selectedCount})
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Bulk Complete Modal */}
+      <Modal
+        isOpen={isBulkCompleteOpen}
+        onClose={() => setIsBulkCompleteOpen(false)}
+        title={`Bulk Complete (${queueSelection.selectedCount} Clients)`}
+        description="Enter consultation summary notes to mark all selected client follow-ups completed."
+      >
+        <form onSubmit={handleBulkCompleteSubmit} className="space-y-4">
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">Consultation Summary Notes *</label>
+            <textarea
+              rows={3}
+              required
+              value={bulkCompleteNotes}
+              onChange={(e) => setBulkCompleteNotes(e.target.value)}
+              placeholder="e.g. Verified patient wellness and course satisfaction..."
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setIsBulkCompleteOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" size="sm" isLoading={isBulkRunning}>
+              Mark Completed ({queueSelection.selectedCount})
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
       {/* Refill Order Creation Modal */}
       {isRefillModalOpen && selectedFollowUp && (

@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { apiClient, getErrorMessage } from '../../../lib/api-client';
 import { DataTable, Column } from '../../../components/ui/data-table';
+import { runBulkBatch } from '../../../hooks/use-bulk-selection';
 import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import { Input } from '../../../components/ui/input';
@@ -34,6 +35,29 @@ export default function LeadSourcesAdminPage() {
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [isBulkRunning, setIsBulkRunning] = useState(false);
+
+  const handleBulkToggleSources = async (selected: any[], isActive: boolean, clear: () => void) => {
+    const targets = selected.filter((s) => Boolean(s.isActive) !== isActive);
+    if (targets.length === 0) {
+      setError(`All selected channels are already ${isActive ? 'Active' : 'Inactive'}.`);
+      return;
+    }
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(targets, (src) =>
+        apiClient.patch(`/lead-sources/${src.id}`, { isActive }),
+      );
+      setSuccessMsg(
+        `Bulk ${isActive ? 'activated' : 'deactivated'} ${res.succeeded} lead source(s)${res.failed ? ` (${res.failed} failed)` : ''}.`,
+      );
+      clear();
+      fetchData();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
 
   // Add Source Modal
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -329,6 +353,29 @@ export default function LeadSourcesAdminPage() {
           searchKey="name"
           searchPlaceholder="Search lead channels..."
           isLoading={isLoading}
+          selectable
+          bulkItemLabel="source"
+          bulkActions={(selected, clear) => (
+            <>
+              <button
+                type="button"
+                disabled={isBulkRunning}
+                onClick={() => handleBulkToggleSources(selected, true, clear)}
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1.5 text-[11px] font-bold transition disabled:opacity-50"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                Activate ({selected.length})
+              </button>
+              <button
+                type="button"
+                disabled={isBulkRunning}
+                onClick={() => handleBulkToggleSources(selected, false, clear)}
+                className="inline-flex items-center gap-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-emerald-950 px-2.5 py-1.5 text-[11px] font-bold transition disabled:opacity-50"
+              >
+                Deactivate ({selected.length})
+              </button>
+            </>
+          )}
           emptyMessage="No lead sources registered"
           exportConfig={{
             fileName: 'Melayurveda_Lead_Attribution_Sources',

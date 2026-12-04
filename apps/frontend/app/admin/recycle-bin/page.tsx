@@ -9,6 +9,7 @@ import { Modal } from '../../../components/ui/modal';
 import { Drawer } from '../../../components/ui/drawer';
 import { StatCard } from '../../../components/ui/stat-card';
 import { ExportButton } from '../../../components/ui/export-button';
+import { runBulkBatch } from '../../../hooks/use-bulk-selection';
 import { ExcelColumnDef } from '../../../lib/export-excel';
 import {
   Trash2,
@@ -52,6 +53,39 @@ export default function RecycleBinVaultPage() {
   // Purge All Expired State
   const [isPurgingExpired, setIsPurgingExpired] = useState(false);
   const [isPurgeExpiredModalOpen, setIsPurgeExpiredModalOpen] = useState(false);
+  const [isBulkRunning, setIsBulkRunning] = useState(false);
+
+  const handleBulkRestore = async (selected: any[], clear: () => void) => {
+    if (!window.confirm(`Restore ${selected.length} archived item(s) back to the live database?`)) return;
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(selected, (it) =>
+        apiClient.post(`/recycle-bin/${it.id}/restore`, {}),
+      );
+      setSuccessMsg(`Bulk restored ${res.succeeded} item(s)${res.failed ? ` (${res.failed} failed: ${res.errors[0] || ''})` : ''}.`);
+      clear();
+      fetchVaultData();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
+
+  const handleBulkPurge = async (selected: any[], clear: () => void) => {
+    if (!window.confirm(`PERMANENTLY PURGE ${selected.length} selected archived item(s)? This cannot be undone.`)) return;
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(selected, (it) =>
+        apiClient.delete(`/recycle-bin/${it.id}/purge`),
+      );
+      setSuccessMsg(`Permanently purged ${res.succeeded} item(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      clear();
+      fetchVaultData();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
 
   const fetchVaultData = async () => {
     try {
@@ -452,6 +486,8 @@ export default function RecycleBinVaultPage() {
         columns={columns}
         data={items}
         isLoading={isLoading}
+        selectable
+        bulkItemLabel="archived record"
         searchKey="displayName"
         searchPlaceholder="Filter listed records..."
         exportConfig={{
@@ -459,6 +495,28 @@ export default function RecycleBinVaultPage() {
           sheetName: 'Deleted Records',
           columns: recycleBinExportColumns,
         }}
+        bulkActions={(selected, clear) => (
+          <>
+            <button
+              type="button"
+              disabled={isBulkRunning}
+              onClick={() => handleBulkRestore(selected, clear)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Restore Selected</span>
+            </button>
+            <button
+              type="button"
+              disabled={isBulkRunning}
+              onClick={() => handleBulkPurge(selected, clear)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Permanent Purge</span>
+            </button>
+          </>
+        )}
       />
 
       {/* Snapshot Inspection Drawer */}

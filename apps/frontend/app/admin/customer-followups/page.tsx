@@ -213,10 +213,15 @@ export default function SuperAdminCustomerFollowupsPage() {
 
         <div className="flex items-center gap-2">
           <ExportButton
-            data={filteredCustomers}
+            data={selectedIds.size > 0 ? selectedCustomers : filteredCustomers}
             columns={adminFollowupsExportColumns}
-            fileName="Melayurveda_SuperAdmin_Client_Reselling_Followups"
+            fileName={
+              selectedIds.size > 0
+                ? 'Melayurveda_Selected_Reselling_Clients'
+                : 'Melayurveda_SuperAdmin_Client_Reselling_Followups'
+            }
             sheetName="Reselling Allocation"
+            label={selectedIds.size > 0 ? `Export Selected (${selectedIds.size})` : 'Export to Excel'}
           />
 
           <Button
@@ -376,6 +381,17 @@ export default function SuperAdminCustomerFollowupsPage() {
             className="px-2.5 py-1 text-[11px] font-bold rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition"
           >
             10 Clients
+          </button>
+          <button
+            type="button"
+            onClick={() => toggleSelectAll(!isAllSelected)}
+            className={`px-2.5 py-1 text-[11px] font-bold rounded-lg transition ${
+              isAllSelected
+                ? 'bg-emerald-800 text-white hover:bg-emerald-900'
+                : 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
+            }`}
+          >
+            {isAllSelected ? 'Clear All' : `Select All (${filteredCustomers.length})`}
           </button>
 
           <form onSubmit={handleSearchSubmit} className="flex items-center gap-1.5">

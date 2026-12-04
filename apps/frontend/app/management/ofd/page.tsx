@@ -7,6 +7,8 @@ import { DataTable, Column } from '../../../components/ui/data-table';
 import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import { Drawer } from '../../../components/ui/drawer';
+import { Modal } from '../../../components/ui/modal';
+import { runBulkBatch } from '../../../hooks/use-bulk-selection';
 import { ExportButton } from '../../../components/ui/export-button';
 import { ImportButton } from '../../../components/ui/import-button';
 import { OFFICIAL_SALES_ORDERS_EXPORT_COLUMNS } from '../../../lib/official-sales-export';
@@ -70,6 +72,66 @@ export default function OFDCallingPage() {
   const [callingShipment, setCallingShipment] = useState<any | null>(null);
   const [remarkShipment, setRemarkShipment] = useState<any | null>(null);
   const [inspectingShipment, setInspectingShipment] = useState<any | null>(null);
+
+  // Bulk Action state
+  const [isBulkRunning, setIsBulkRunning] = useState(false);
+  const [bulkRemarkTargets, setBulkRemarkTargets] = useState<any[]>([]);
+  const [bulkRemarkClearFn, setBulkRemarkClearFn] = useState<(() => void) | null>(null);
+  const [bulkRemarkText, setBulkRemarkText] = useState('');
+  const [bulkFollowUpDate, setBulkFollowUpDate] = useState('');
+  const [bulkFollowUpTime, setBulkFollowUpTime] = useState('');
+
+  const handleBulkConfirmDelivered = async (selected: any[], clear: () => void) => {
+    const eligible = selected.filter((s) => s.ofdCallStatus !== 'DELIVERED_CONFIRMED');
+    if (eligible.length === 0) {
+      setError('All selected consignments are already confirmed delivered.');
+      return;
+    }
+    if (!window.confirm(`Confirm delivery for ${eligible.length} selected consignment(s)?`)) return;
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(eligible, (s) =>
+        apiClient.post(`/dispatch/ofd/${s.id}/confirm-delivery`, {
+          codAmountCollected: s.order?.paymentMode === 'CASH_ON_DELIVERY' ? Number(s.order?.totalAmount || 0) : 0,
+          notes: 'Bulk delivery confirmed via OFD desk',
+        }),
+      );
+      setSuccessMsg(`Bulk delivery confirmation: ${res.succeeded} succeeded${res.failed ? `, ${res.failed} failed` : ''}.`);
+      clear();
+      refreshAll();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
+
+  const handleBulkRemarkSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bulkRemarkText.trim() || bulkRemarkTargets.length === 0) return;
+    const followUpAt =
+      bulkFollowUpDate && bulkFollowUpTime
+        ? new Date(`${bulkFollowUpDate}T${bulkFollowUpTime}:00`).toISOString()
+        : undefined;
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(bulkRemarkTargets, (s) =>
+        apiClient.post(`/dispatch/ofd/${s.id}/remarks`, {
+          remark: bulkRemarkText.trim(),
+          followUpAt,
+        }),
+      );
+      setSuccessMsg(`Bulk remark saved on ${res.succeeded} shipment(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      setBulkRemarkTargets([]);
+      setBulkRemarkText('');
+      setBulkFollowUpDate('');
+      setBulkFollowUpTime('');
+      bulkRemarkClearFn?.();
+      refreshAll();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
 
   const fetchStats = async () => {
     try {
@@ -666,8 +728,115 @@ export default function OFDCallingPage() {
           data={filteredShipments}
           isLoading={isLoading}
           emptyMessage="No shipments found in this calling queue."
+          selectable
+          bulkItemLabel="consignment"
+          exportConfig={{
+            fileName: `OFD_Consignments_${activeTab}`,
+            sheetName: 'OFD Queue',
+            columns: OFFICIAL_SALES_ORDERS_EXPORT_COLUMNS.map((c) => ({
+              header: c.header,
+              accessor: (row: any) =>
+                typeof c.accessor === 'function' ? c.accessor(row.order || row) : row.order?.[c.accessor as string] ?? '',
+            })),
+          }}
+          bulkActions={(selected, clear) => (
+            <>
+              <button
+                type="button"
+                disabled={isBulkRunning}
+                onClick={() => handleBulkConfirmDelivered(selected, clear)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Confirm Delivered</span>
+              </button>
+              <button
+                type="button"
+                disabled={isBulkRunning}
+                onClick={() => {
+                  setBulkRemarkTargets(selected);
+                  setBulkRemarkClearFn(() => clear);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-emerald-950 text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+              >
+                <MessageSquarePlus className="w-3.5 h-3.5" />
+                <span>Add Remark / Follow-up</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const awbs = selected.map((s) => s.trackingAwb).filter(Boolean).join('\n');
+                  if (awbs && navigator.clipboard) {
+                    navigator.clipboard.writeText(awbs);
+                    setSuccessMsg(`Copied ${selected.length} AWB number(s) to clipboard.`);
+                    setTimeout(() => setSuccessMsg(null), 3000);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Copy AWBs</span>
+              </button>
+            </>
+          )}
         />
       </div>
+
+      {/* Bulk Remark Modal */}
+      <Modal
+        isOpen={bulkRemarkTargets.length > 0}
+        onClose={() => setBulkRemarkTargets([])}
+        title={`Bulk Add Remark (${bulkRemarkTargets.length} Consignments)`}
+        description="Adds the same written remark and optional live follow-up reminder to all selected consignments."
+      >
+        <form onSubmit={handleBulkRemarkSubmit} className="space-y-4">
+          <div>
+            <label className="block text-xs font-bold uppercase text-slate-700 mb-1">
+              Remark Text <span className="text-red-500">*</span>
+            </label>
+            <textarea
+              rows={3}
+              required
+              value={bulkRemarkText}
+              onChange={(e) => setBulkRemarkText(e.target.value)}
+              placeholder="e.g. Called client regarding doorstep delivery availability..."
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold uppercase text-slate-700 mb-1">
+                Follow-Up Date (Optional)
+              </label>
+              <input
+                type="date"
+                value={bulkFollowUpDate}
+                onChange={(e) => setBulkFollowUpDate(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold uppercase text-slate-700 mb-1">
+                Exact Time (Optional)
+              </label>
+              <input
+                type="time"
+                value={bulkFollowUpTime}
+                onChange={(e) => setBulkFollowUpTime(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setBulkRemarkTargets([])}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" size="sm" isLoading={isBulkRunning}>
+              Save Bulk Remark ({bulkRemarkTargets.length})
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
       {/* OFD Calling Modal */}
       <OFDCallingModal

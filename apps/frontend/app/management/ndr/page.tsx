@@ -5,6 +5,8 @@ import { apiClient, getErrorMessage } from '../../../lib/api-client';
 import { DataTable, Column } from '../../../components/ui/data-table';
 import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
+import { Modal } from '../../../components/ui/modal';
+import { runBulkBatch } from '../../../hooks/use-bulk-selection';
 import { OFDCallingModal } from '../../../components/operations/ofd-calling-modal';
 import { CourierRemarkModal } from '../../../components/operations/courier-remark-modal';
 import { openCourierClientHistorySearch } from '../../../components/operations/courier-client-history-modal';
@@ -39,6 +41,59 @@ export default function NDRReattemptsPage() {
 
   const [callingShipment, setCallingShipment] = useState<any | null>(null);
   const [remarkShipment, setRemarkShipment] = useState<any | null>(null);
+  const [isBulkRunning, setIsBulkRunning] = useState(false);
+  const [bulkRemarkTargets, setBulkRemarkTargets] = useState<any[]>([]);
+  const [bulkRemarkClearFn, setBulkRemarkClearFn] = useState<(() => void) | null>(null);
+  const [bulkRemarkText, setBulkRemarkText] = useState('');
+  const [bulkFollowUpDate, setBulkFollowUpDate] = useState('');
+  const [bulkFollowUpTime, setBulkFollowUpTime] = useState('');
+
+  const handleBulkDelhiveryReattempt = async (selected: any[], clear: () => void) => {
+    if (!window.confirm(`Submit Delhivery RE-ATTEMPT instruction for ${selected.length} selected shipment(s)?`)) return;
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(selected, (s) =>
+        apiClient.post(`/delhivery/shipment/${s.id}/ndr-action`, {
+          action: 'RE-ATTEMPT',
+          remarks: s.ofdCallNotes || 'Bulk Delhivery NDR re-attempt requested by Courier Tracking',
+        }),
+      );
+      setSuccessMsg(`Bulk Delhivery RE-ATTEMPT: ${res.succeeded} submitted${res.failed ? `, ${res.failed} failed` : ''}.`);
+      clear();
+      fetchShipments();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
+
+  const handleBulkRemarkSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bulkRemarkText.trim() || bulkRemarkTargets.length === 0) return;
+    const followUpAt =
+      bulkFollowUpDate && bulkFollowUpTime
+        ? new Date(`${bulkFollowUpDate}T${bulkFollowUpTime}:00`).toISOString()
+        : undefined;
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(bulkRemarkTargets, (s) =>
+        apiClient.post(`/dispatch/ofd/${s.id}/remarks`, {
+          remark: bulkRemarkText.trim(),
+          followUpAt,
+        }),
+      );
+      setSuccessMsg(`Bulk remark saved on ${res.succeeded} NDR shipment(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      setBulkRemarkTargets([]);
+      setBulkRemarkText('');
+      setBulkFollowUpDate('');
+      setBulkFollowUpTime('');
+      bulkRemarkClearFn?.();
+      fetchShipments();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
 
   const fetchShipments = async () => {
     try {
@@ -427,8 +482,100 @@ export default function NDRReattemptsPage() {
           data={filteredShipments}
           isLoading={isLoading}
           emptyMessage="No NDR or re-attempt consignments found in this tab."
+          selectable
+          bulkItemLabel="NDR shipment"
+          exportConfig={{
+            fileName: `NDR_Reattempts_${activeTab}`,
+            sheetName: 'NDR Queue',
+            columns: [
+              { header: 'Order Number', accessor: (r: any) => r.order?.orderNumber || '' },
+              { header: 'AWB', accessor: 'trackingAwb' },
+              { header: 'Customer', accessor: (r: any) => r.order?.customer?.fullName || '' },
+              { header: 'Phone', accessor: (r: any) => r.order?.customer?.phoneNumber || '' },
+              { header: 'City', accessor: (r: any) => r.order?.customer?.city || '' },
+              { header: 'NSL Code', accessor: (r: any) => r.delhiveryNslCode || '' },
+              { header: 'OFD Call Status', accessor: (r: any) => r.ofdCallStatus || '' },
+              { header: 'Attempts', accessor: (r: any) => r.deliveryAttemptCount || 0 },
+            ],
+          }}
+          bulkActions={(selected, clear) => (
+            <>
+              <button
+                type="button"
+                disabled={isBulkRunning}
+                onClick={() => handleBulkDelhiveryReattempt(selected, clear)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Delhivery Re-Attempt</span>
+              </button>
+              <button
+                type="button"
+                disabled={isBulkRunning}
+                onClick={() => {
+                  setBulkRemarkTargets(selected);
+                  setBulkRemarkClearFn(() => clear);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-emerald-950 text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+              >
+                <MessageSquarePlus className="w-3.5 h-3.5" />
+                <span>Add Remark / Follow-up</span>
+              </button>
+            </>
+          )}
         />
       </div>
+
+      <Modal
+        isOpen={bulkRemarkTargets.length > 0}
+        onClose={() => setBulkRemarkTargets([])}
+        title={`Bulk Add NDR Remark (${bulkRemarkTargets.length} Shipments)`}
+        description="Log a remark and optional exact-time follow-up popup across all selected NDR consignments."
+      >
+        <form onSubmit={handleBulkRemarkSubmit} className="space-y-4">
+          <div>
+            <label className="block text-xs font-bold uppercase text-slate-700 mb-1">
+              Remark Text <span className="text-red-500">*</span>
+            </label>
+            <textarea
+              rows={3}
+              required
+              value={bulkRemarkText}
+              onChange={(e) => setBulkRemarkText(e.target.value)}
+              placeholder="e.g. Client asked for re-attempt tomorrow afternoon..."
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Follow-Up Date</label>
+              <input
+                type="date"
+                value={bulkFollowUpDate}
+                onChange={(e) => setBulkFollowUpDate(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold uppercase text-slate-700 mb-1">Exact Time</label>
+              <input
+                type="time"
+                value={bulkFollowUpTime}
+                onChange={(e) => setBulkFollowUpTime(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setBulkRemarkTargets([])}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" size="sm" isLoading={isBulkRunning}>
+              Save Bulk Remark ({bulkRemarkTargets.length})
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
       {/* Modals */}
       <OFDCallingModal

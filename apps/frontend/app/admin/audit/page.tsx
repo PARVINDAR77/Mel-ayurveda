@@ -300,6 +300,8 @@ export default function AuditAdminPage() {
           searchKey="action"
           searchPlaceholder="Filter by action name (e.g. CONVERT, LEAD, CALL)..."
           isLoading={isLoading}
+          selectable
+          bulkItemLabel="audit log"
           emptyMessage="No audit logs found matching criteria."
           exportConfig={{
             fileName: 'Melayurveda_Enterprise_Audit_Ledger',

@@ -17,6 +17,7 @@ import { Input } from '../../components/ui/input';
 import { Drawer } from '../../components/ui/drawer';
 import { Modal } from '../../components/ui/modal';
 import { ExportButton } from '../../components/ui/export-button';
+import { runBulkBatch } from '../../hooks/use-bulk-selection';
 import { ExcelColumnDef } from '../../lib/export-excel';
 import { TaxInvoiceDocument } from '../../components/billing/tax-invoice-document';
 import {
@@ -132,6 +133,40 @@ function BillingWorkspaceContent() {
   const [selectedQueueIds, setSelectedQueueIds] = useState<string[]>([]);
   const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<string[]>([]);
   const [isBulkBilling, setIsBulkBilling] = useState(false);
+  const [bulkStockTargets, setBulkStockTargets] = useState<any[]>([]);
+  const [bulkStockClearFn, setBulkStockClearFn] = useState<(() => void) | null>(null);
+  const [bulkStockQty, setBulkStockQty] = useState('50');
+  const [bulkStockNotes, setBulkStockNotes] = useState('');
+  const [isBulkRestocking, setIsBulkRestocking] = useState(false);
+
+  const handleBulkRestockSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const qty = parseInt(bulkStockQty, 10);
+    if (!qty || qty <= 0 || bulkStockTargets.length === 0) return;
+    setIsBulkRestocking(true);
+    setError(null);
+    try {
+      const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const exp = new Date(Date.now() + 730 * 86400000).toISOString();
+      const res = await runBulkBatch(bulkStockTargets, (inv) =>
+        apiClient.post('/inventory/restock', {
+          productId: inv.productId,
+          quantity: qty,
+          batchNumber: `BULK-${dateStr}`,
+          expiryDate: exp,
+          notes: bulkStockNotes.trim() || `Bulk restock (+${qty} units) from Billing Desk`,
+        }),
+      );
+      setSuccessMsg(`Bulk restocked +${qty} units across ${res.succeeded} SKU(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      setBulkStockTargets([]);
+      setBulkStockNotes('');
+      bulkStockClearFn?.();
+      fetchStock();
+      fetchStats();
+    } finally {
+      setIsBulkRestocking(false);
+    }
+  };
   const [isLoadingBatchLabels, setIsLoadingBatchLabels] = useState(false);
   const [isSyncingDelhivery, setIsSyncingDelhivery] = useState(false);
   const [retryingOrderId, setRetryingOrderId] = useState<string | null>(null);
@@ -1467,11 +1502,15 @@ function BillingWorkspaceContent() {
                   </Button>
                 )}
                 <ExportButton
-                  data={filteredBillingQueue}
+                  data={
+                    selectedQueueIds.length > 0
+                      ? filteredBillingQueue.filter((o: any) => selectedQueueIds.includes(o.id))
+                      : filteredBillingQueue
+                  }
                   columns={billingQueueExportColumns}
-                  fileName="Melayurveda_Billing_Queue"
+                  fileName={selectedQueueIds.length > 0 ? 'Melayurveda_Billing_Queue_Selected' : 'Melayurveda_Billing_Queue'}
                   sheetName="Awaiting Invoicing"
-                  label="Export to Excel"
+                  label={selectedQueueIds.length > 0 ? 'Export Selected' : 'Export to Excel'}
                 />
                 <span className="text-xs font-mono font-bold text-slate-700 bg-white px-3 py-1.5 rounded-xl border border-slate-200 shadow-2xs whitespace-nowrap">
                   Showing {filteredBillingQueue.length} of {billingQueue.length} orders
@@ -1541,10 +1580,72 @@ function BillingWorkspaceContent() {
               isLoading={isLoadingStock}
               emptyMessage="No inventory records found."
               hideToolbar={true}
+              selectable
+              bulkItemLabel="SKU"
+              exportConfig={{
+                fileName: 'Melayurveda_Warehouse_Stock',
+                sheetName: 'Warehouse Inventory',
+                columns: stockExportColumns,
+              }}
+              bulkActions={(selected, clear) => (
+                <button
+                  type="button"
+                  disabled={isBulkRestocking}
+                  onClick={() => {
+                    setBulkStockTargets(selected);
+                    setBulkStockClearFn(() => clear);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+                >
+                  <PlusCircle className="w-3.5 h-3.5" />
+                  <span>Bulk Restock (+Qty)</span>
+                </button>
+              )}
             />
           </div>
         </div>
       )}
+
+      {/* Bulk Warehouse Restock Modal */}
+      <Modal
+        isOpen={bulkStockTargets.length > 0}
+        onClose={() => setBulkStockTargets([])}
+        title={`Bulk Restock (${bulkStockTargets.length} SKUs)`}
+        description="Add warehouse units simultaneously to all selected products."
+        maxWidth="md"
+      >
+        <form onSubmit={handleBulkRestockSubmit} className="space-y-4 text-xs">
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Units to Add Per SKU *</label>
+            <input
+              type="number"
+              min="1"
+              required
+              value={bulkStockQty}
+              onChange={(e) => setBulkStockQty(e.target.value)}
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-bold text-slate-900"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Batch / Audit Notes</label>
+            <input
+              type="text"
+              value={bulkStockNotes}
+              onChange={(e) => setBulkStockNotes(e.target.value)}
+              placeholder="e.g. Monthly factory replenishment batch"
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setBulkStockTargets([])}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" size="sm" isLoading={isBulkRestocking}>
+              Add +{bulkStockQty || 0} Units to {bulkStockTargets.length} SKUs
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
       {/* TAB 3: ISSUED INVOICES (BILLING HISTORY) */}
       {activeTab === 'INVOICES' && (
@@ -1693,11 +1794,19 @@ function BillingWorkspaceContent() {
                   </Button>
                 )}
                 <ExportButton
-                  data={filteredInvoices}
+                  data={
+                    selectedInvoiceIds.length > 0
+                      ? filteredInvoices.filter((inv: any) => selectedInvoiceIds.includes(inv.id))
+                      : filteredInvoices
+                  }
                   columns={billingInvoicesExportColumns}
-                  fileName="Melayurveda_Billing_History_Invoices"
+                  fileName={
+                    selectedInvoiceIds.length > 0
+                      ? 'Melayurveda_Billing_History_Selected'
+                      : 'Melayurveda_Billing_History_Invoices'
+                  }
                   sheetName="Issued GST Invoices"
-                  label="Export to Excel"
+                  label={selectedInvoiceIds.length > 0 ? 'Export Selected' : 'Export to Excel'}
                 />
                 <span className="text-xs font-mono font-bold text-slate-700 bg-white px-3 py-1.5 rounded-xl border border-slate-200 shadow-2xs whitespace-nowrap">
                   Showing {filteredInvoices.length} of {invoices.length} bills

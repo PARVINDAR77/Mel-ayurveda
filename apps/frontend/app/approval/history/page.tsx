@@ -274,6 +274,8 @@ export default function ApprovalHistoryPage() {
         columns={columns}
         data={history}
         isLoading={isLoading}
+        selectable
+        bulkItemLabel="record"
         emptyMessage="No historical approval decisions found matching current criteria."
         exportConfig={{
           fileName: 'Melayurveda_Approval_Decision_History',

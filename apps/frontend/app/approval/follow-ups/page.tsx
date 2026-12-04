@@ -396,6 +396,21 @@ export default function VerificationFollowUpsPage() {
           columns={columns}
           data={cancellations}
           isLoading={isLoading}
+          selectable
+          bulkItemLabel="cancellation"
+          exportConfig={{
+            fileName: 'Melayurveda_Verification_Cancellations',
+            sheetName: 'Verification Follow-ups',
+            columns: [
+              { header: 'Lead Code', accessor: (r: any) => r.lead?.leadCode || '' },
+              { header: 'Patient Name', accessor: (r: any) => r.lead?.customerName || '' },
+              { header: 'Phone', accessor: (r: any) => r.lead?.phoneNumber || '' },
+              { header: 'City', accessor: (r: any) => r.lead?.city || '' },
+              { header: 'Reason', accessor: (r: any) => r.cancellationReason || '' },
+              { header: 'Notes', accessor: (r: any) => r.cancellationNotes || r.officerNotes || '' },
+              { header: 'Decided Date', accessor: (r: any) => (r.decidedAt ? new Date(r.decidedAt).toLocaleDateString('en-IN') : '') },
+            ],
+          }}
           emptyMessage="No verification-cancelled deals found. All verification calls cleared or active in queue."
         />
       </div>

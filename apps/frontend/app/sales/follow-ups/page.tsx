@@ -9,6 +9,7 @@ import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import { Modal } from '../../../components/ui/modal';
 import { ExportButton } from '../../../components/ui/export-button';
+import { runBulkBatch } from '../../../hooks/use-bulk-selection';
 import { ExcelColumnDef } from '../../../lib/export-excel';
 import {
   CalendarClock,
@@ -57,6 +58,65 @@ function FollowUpsAgendaContent() {
   const [rescheduleDate, setRescheduleDate] = useState('');
   const [rescheduleTime, setRescheduleTime] = useState('');
   const [isRescheduling, setIsRescheduling] = useState(false);
+
+  // Bulk Action state
+  const [isBulkRunning, setIsBulkRunning] = useState(false);
+  const [bulkRescheduleTargets, setBulkRescheduleTargets] = useState<any[]>([]);
+  const [bulkRescheduleClearFn, setBulkRescheduleClearFn] = useState<(() => void) | null>(null);
+  const [bulkRescheduleDate, setBulkRescheduleDate] = useState('');
+  const [bulkRescheduleTime, setBulkRescheduleTime] = useState('');
+
+  const handleBulkComplete = async (selected: any[], clear: () => void) => {
+    const eligible = selected.filter((f) => f.status !== 'COMPLETED' && f.status !== 'CANCELLED');
+    if (eligible.length === 0) return;
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(eligible, (f) => apiClient.patch(`/follow-ups/${f.id}/complete`, {}));
+      setSuccessMsg(`Marked ${res.succeeded} follow-up(s) completed${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      clear();
+      fetchFollowUps();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
+
+  const handleBulkCancel = async (selected: any[], clear: () => void) => {
+    const eligible = selected.filter((f) => f.status !== 'COMPLETED' && f.status !== 'CANCELLED');
+    if (eligible.length === 0) return;
+    if (!window.confirm(`Cancel ${eligible.length} selected follow-up callback(s)?`)) return;
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(eligible, (f) =>
+        apiClient.patch(`/follow-ups/${f.id}/cancel`, { reason: 'Bulk cancelled from Follow-up Agenda' }),
+      );
+      setSuccessMsg(`Cancelled ${res.succeeded} follow-up(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      clear();
+      fetchFollowUps();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
+
+  const handleBulkRescheduleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bulkRescheduleDate || !bulkRescheduleTime || bulkRescheduleTargets.length === 0) return;
+    const iso = new Date(`${bulkRescheduleDate}T${bulkRescheduleTime}:00`).toISOString();
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(bulkRescheduleTargets, (f) =>
+        apiClient.patch(`/follow-ups/${f.id}/reschedule`, { scheduledTime: iso }),
+      );
+      setSuccessMsg(`Rescheduled ${res.succeeded} follow-up(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      setBulkRescheduleTargets([]);
+      bulkRescheduleClearFn?.();
+      fetchFollowUps();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
 
   const pad2 = (n: number) => String(n).padStart(2, '0');
   const toLocalDateStr = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
@@ -568,12 +628,97 @@ function FollowUpsAgendaContent() {
         columns={columns}
         data={filteredFollowUps}
         isLoading={isLoading}
+        selectable
+        bulkItemLabel="follow-up"
+        exportConfig={{
+          fileName: `Melayurveda_Sales_FollowUps_${activeTab}`,
+          sheetName: 'Follow-Up Agenda',
+          columns: followUpsExportColumns,
+        }}
+        bulkActions={(selected, clear) => (
+          <>
+            <button
+              type="button"
+              disabled={isBulkRunning}
+              onClick={() => handleBulkComplete(selected, clear)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>Mark Completed</span>
+            </button>
+            <button
+              type="button"
+              disabled={isBulkRunning}
+              onClick={() => {
+                const dt = new Date(Date.now() + 30 * 60 * 1000);
+                setBulkRescheduleDate(toLocalDateStr(dt));
+                setBulkRescheduleTime(toLocalTimeStr(dt));
+                setBulkRescheduleTargets(selected);
+                setBulkRescheduleClearFn(() => clear);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-emerald-950 text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+            >
+              <Clock className="w-3.5 h-3.5" />
+              <span>Reschedule</span>
+            </button>
+            <button
+              type="button"
+              disabled={isBulkRunning}
+              onClick={() => handleBulkCancel(selected, clear)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600/80 hover:bg-red-600 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+            >
+              <span>Cancel Selected</span>
+            </button>
+          </>
+        )}
         emptyMessage={
           activeTab === 'VERIFICATION_CANCELLED'
             ? 'No verification-cancelled deals found! Great job maintaining deal momentum.'
             : 'No follow-ups found in this agenda view.'
         }
       />
+
+      {/* Bulk Reschedule Modal */}
+      <Modal
+        isOpen={bulkRescheduleTargets.length > 0}
+        onClose={() => setBulkRescheduleTargets([])}
+        title={`Bulk Reschedule (${bulkRescheduleTargets.length} Follow-Ups)`}
+        description="Set a new callback date & exact time for all selected follow-ups."
+        maxWidth="md"
+      >
+        <form onSubmit={handleBulkRescheduleSubmit} className="space-y-4 text-xs">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Follow-Up Date *</label>
+              <input
+                type="date"
+                required
+                value={bulkRescheduleDate}
+                onChange={(e) => setBulkRescheduleDate(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Exact Time *</label>
+              <input
+                type="time"
+                required
+                value={bulkRescheduleTime}
+                onChange={(e) => setBulkRescheduleTime(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-semibold text-slate-900"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setBulkRescheduleTargets([])}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" size="sm" isLoading={isBulkRunning}>
+              Reschedule ({bulkRescheduleTargets.length})
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
       {/* Reschedule Follow-Up Modal */}
       <Modal

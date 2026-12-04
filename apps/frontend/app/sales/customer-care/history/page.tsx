@@ -6,6 +6,8 @@ import { useSearchParams } from 'next/navigation';
 import { apiClient, getErrorMessage } from '../../../../lib/api-client';
 import { useAuth } from '../../../../context/auth-context';
 import { ExportButton } from '../../../../components/ui/export-button';
+import { BulkActionBar } from '../../../../components/ui/bulk-action-bar';
+import { useBulkSelection } from '../../../../hooks/use-bulk-selection';
 import { ExcelColumnDef } from '../../../../lib/export-excel';
 import {
   History,
@@ -171,6 +173,8 @@ function ClientHistoryContent() {
     setAppliedSearch(searchInput);
   };
 
+  const clientSelection = useBulkSelection(clients);
+
   // Excel Export Specification for Directory
   const exportColumns: ExcelColumnDef<any>[] = [
     { header: 'Customer Code', accessor: 'customerCode' },
@@ -274,13 +278,21 @@ function ClientHistoryContent() {
         {/* LEFT PANE: Sticky/Fixed Client Directory & Search (4 cols) */}
         <div className="lg:col-span-4 lg:sticky lg:top-0 lg:self-start rounded-2xl border border-slate-200/90 bg-white shadow-sm overflow-hidden flex flex-col max-h-[calc(100vh-7.5rem)]">
           <div className="p-4 border-b border-slate-100 space-y-3 bg-slate-50/60">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-black uppercase tracking-wider text-slate-700">
                 Client Directory ({clients.length})
               </span>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
-                360° Lookup
-              </span>
+              {clients.length > 0 && (
+                <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={clientSelection.isAllSelected}
+                    onChange={clientSelection.toggleAll}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 cursor-pointer"
+                  />
+                  <span>Select All</span>
+                </label>
+              )}
             </div>
 
             {/* Filter Pills */}
@@ -334,6 +346,22 @@ function ClientHistoryContent() {
                 </button>
               )}
             </form>
+
+            {clientSelection.selectedCount > 0 && (
+              <BulkActionBar
+                selectedCount={clientSelection.selectedCount}
+                totalSelectableCount={clientSelection.totalSelectableCount}
+                onSelectAll={clientSelection.selectAll}
+                onClear={clientSelection.clearSelection}
+                itemLabel="client"
+                exportConfig={{
+                  data: clientSelection.selectedItems,
+                  columns: exportColumns,
+                  fileName: 'Melayurveda_Client_History_Selected',
+                  sheetName: 'Selected Clients',
+                }}
+              />
+            )}
           </div>
 
           {/* Scrollable Client Cards */}
@@ -352,19 +380,30 @@ function ClientHistoryContent() {
             ) : (
               clients.map((c) => {
                 const isSelected = c.id === selectedClientId;
+                const isChecked = clientSelection.isSelected(c.id);
                 return (
-                  <button
+                  <div
                     key={c.id}
-                    type="button"
                     onClick={() => setSelectedClientId(c.id)}
                     className={`w-full text-left p-3.5 transition cursor-pointer ${
                       isSelected
                         ? 'bg-emerald-50/80 border-l-4 border-l-emerald-700'
+                        : isChecked
+                        ? 'bg-emerald-50/40 border-l-4 border-l-emerald-400'
                         : 'hover:bg-slate-50 border-l-4 border-l-transparent'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => clientSelection.toggleOne(c.id)}
+                          className="mt-1 h-3.5 w-3.5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 cursor-pointer shrink-0"
+                          aria-label={`Select client ${c.fullName}`}
+                        />
+                        <div className="min-w-0">
                         <span className="font-mono text-[10px] font-bold text-emerald-800 bg-emerald-100/70 px-1.5 py-0.5 rounded">
                           {c.customerCode}
                         </span>
@@ -374,6 +413,7 @@ function ClientHistoryContent() {
                         <div className="text-[11px] text-slate-500 font-mono flex items-center gap-2 mt-0.5">
                           <span>{c.phoneNumber}</span>
                           {c.city && <span className="font-sans truncate">• {c.city}</span>}
+                        </div>
                         </div>
                       </div>
                       <div className="text-right shrink-0">
@@ -421,7 +461,7 @@ function ClientHistoryContent() {
                         )}
                       </div>
                     </div>
-                  </button>
+                  </div>
                 );
               })
             )}

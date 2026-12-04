@@ -5,6 +5,8 @@ import { apiClient, getErrorMessage } from '../../../lib/api-client';
 import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import { Modal } from '../../../components/ui/modal';
+import { BulkActionBar } from '../../../components/ui/bulk-action-bar';
+import { useBulkSelection, runBulkBatch } from '../../../hooks/use-bulk-selection';
 import { CourierRemarkModal } from '../../../components/operations/courier-remark-modal';
 import { openCourierClientHistorySearch } from '../../../components/operations/courier-client-history-modal';
 import {
@@ -69,6 +71,46 @@ export default function CourierRemarkFollowUpsPage() {
   const [rescheduleDate, setRescheduleDate] = useState('');
   const [rescheduleTime, setRescheduleTime] = useState('');
   const [isRescheduling, setIsRescheduling] = useState(false);
+  const [isBulkRunning, setIsBulkRunning] = useState(false);
+
+  const selection = useBulkSelection(remarks);
+
+  const handleBulkCompleteRemarks = async () => {
+    const eligible = selection.selectedItems.filter((r) => r.status !== 'COMPLETED');
+    if (eligible.length === 0) {
+      setError('All selected remarks are already completed.');
+      return;
+    }
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(eligible, (r) =>
+        apiClient.patch(`/dispatch/remarks/${r.id}/complete`, {}),
+      );
+      setSuccessMsg(`Marked ${res.succeeded} follow-up reminder(s) completed${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      selection.clearSelection();
+      fetchData();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
+
+  const handleBulkSnoozeRemarks = async (minutes: number) => {
+    const eligible = selection.selectedItems.filter((r) => r.status !== 'COMPLETED');
+    if (eligible.length === 0) return;
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(eligible, (r) =>
+        apiClient.patch(`/dispatch/remarks/${r.id}/snooze`, { snoozeMinutes: minutes }),
+      );
+      setSuccessMsg(`Snoozed ${res.succeeded} reminder(s) by +${minutes} min${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      selection.clearSelection();
+      fetchData();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
 
   const fetchData = useCallback(async () => {
     try {
@@ -345,9 +387,22 @@ export default function CourierRemarkFollowUpsPage() {
             ))}
           </div>
 
-          <span className="text-xs text-slate-500 font-medium">
-            Showing <strong className="text-slate-900">{remarks.length}</strong> record(s)
-          </span>
+          <div className="flex items-center gap-3">
+            {remarks.length > 0 && (
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={selection.isAllSelected}
+                  onChange={selection.toggleAll}
+                  className="h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 cursor-pointer"
+                />
+                <span>Select All ({remarks.length})</span>
+              </label>
+            )}
+            <span className="text-xs text-slate-500 font-medium">
+              Showing <strong className="text-slate-900">{remarks.length}</strong> record(s)
+            </span>
+          </div>
         </div>
 
         <div className="relative">
@@ -361,6 +416,56 @@ export default function CourierRemarkFollowUpsPage() {
           />
         </div>
       </div>
+
+      <BulkActionBar
+        selectedCount={selection.selectedCount}
+        totalSelectableCount={selection.totalSelectableCount}
+        onSelectAll={selection.selectAll}
+        onClear={selection.clearSelection}
+        itemLabel="remark"
+        exportConfig={{
+          data: selection.selectedItems,
+          fileName: `Courier_Remarks_${activeFilter}`,
+          sheetName: 'Courier Remarks',
+          columns: [
+            { header: 'Order Number', accessor: (r: any) => r.shipment?.order?.orderNumber || '' },
+            { header: 'AWB', accessor: (r: any) => r.shipment?.trackingAwb || '' },
+            { header: 'Customer', accessor: (r: any) => r.shipment?.order?.customer?.fullName || '' },
+            { header: 'Phone', accessor: (r: any) => r.shipment?.order?.customer?.phoneNumber || '' },
+            { header: 'Remark', accessor: 'remark' },
+            { header: 'Status', accessor: 'status' },
+            { header: 'Follow-Up Time', accessor: (r: any) => (r.followUpAt ? new Date(r.followUpAt).toLocaleString('en-IN') : '') },
+          ],
+        }}
+      >
+        <button
+          type="button"
+          disabled={isBulkRunning}
+          onClick={handleBulkCompleteRemarks}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+        >
+          <CheckCircle2 className="w-3.5 h-3.5" />
+          <span>Mark Done</span>
+        </button>
+        <button
+          type="button"
+          disabled={isBulkRunning}
+          onClick={() => handleBulkSnoozeRemarks(15)}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-emerald-950 text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+        >
+          <Clock className="w-3.5 h-3.5" />
+          <span>Snooze +15m</span>
+        </button>
+        <button
+          type="button"
+          disabled={isBulkRunning}
+          onClick={() => handleBulkSnoozeRemarks(60)}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+        >
+          <Clock className="w-3.5 h-3.5" />
+          <span>Snooze +1 hr</span>
+        </button>
+      </BulkActionBar>
 
       {/* Remarks & Follow-ups List */}
       <div className="space-y-3">
@@ -392,18 +497,29 @@ export default function CourierRemarkFollowUpsPage() {
               item.followUpAt &&
               new Date(item.followUpAt).getTime() <= Date.now();
 
+            const isChecked = selection.isSelected(item.id);
             return (
               <div
                 key={item.id}
-                className={`rounded-xl border bg-white p-4 shadow-sm transition ${
-                  isDue
+                className={`rounded-xl border p-4 shadow-sm transition ${
+                  isChecked
+                    ? 'border-emerald-500 bg-emerald-50/40 ring-1 ring-emerald-400/40'
+                    : isDue
                     ? 'border-red-300 ring-1 ring-red-200 bg-red-50/20'
-                    : 'border-slate-200 hover:border-slate-300'
+                    : 'border-slate-200 bg-white hover:border-slate-300'
                 }`}
               >
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                  {/* Left: Client, Order, AWB, Remark */}
-                  <div className="space-y-2 min-w-0 flex-1">
+                  {/* Left: Checkbox + Client, Order, AWB, Remark */}
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => selection.toggleOne(item.id)}
+                      className="mt-1 h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 cursor-pointer shrink-0"
+                      aria-label="Select remark"
+                    />
+                    <div className="space-y-2 min-w-0 flex-1">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-black text-slate-900 text-sm">
                         {cust?.fullName || 'Customer'}
@@ -513,6 +629,7 @@ export default function CourierRemarkFollowUpsPage() {
                         </span>
                       )}
                     </div>
+                  </div>
                   </div>
 
                   {/* Right: Action Buttons */}

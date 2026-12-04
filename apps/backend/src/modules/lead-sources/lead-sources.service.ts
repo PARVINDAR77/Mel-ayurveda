@@ -51,12 +51,13 @@ export class LeadSourcesService {
 
   async update(id: string, dto: UpdateLeadSourceDto) {
     await this.findById(id);
+    const data: Record<string, any> = {};
+    if (dto.name !== undefined) data.name = dto.name.trim();
+    if (dto.description !== undefined) data.description = dto.description.trim();
+    if (dto.isActive !== undefined) data.isActive = dto.isActive;
     return this.prisma.leadSource.update({
       where: { id },
-      data: {
-        name: dto.name?.trim(),
-        description: dto.description?.trim(),
-      },
+      data,
     });
   }
 

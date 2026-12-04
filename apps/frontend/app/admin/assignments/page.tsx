@@ -173,40 +173,7 @@ export default function LeadAssignmentsAdminPage() {
     }
   };
 
-  const toggleSelectAll = () => {
-    if (selectedLeadIds.length === unassignedLeads.length) {
-      setSelectedLeadIds([]);
-    } else {
-      setSelectedLeadIds(unassignedLeads.map((l) => l.id));
-    }
-  };
-
-  const toggleSelectLead = (id: string) => {
-    setSelectedLeadIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
-    );
-  };
-
   const columns: Column<any>[] = [
-    {
-      key: 'select',
-      header: (
-        <input
-          type="checkbox"
-          checked={unassignedLeads.length > 0 && selectedLeadIds.length === unassignedLeads.length}
-          onChange={toggleSelectAll}
-          className="rounded border-slate-300 text-emerald-800 focus:ring-emerald-700 h-4 w-4"
-        />
-      ) as any,
-      render: (item) => (
-        <input
-          type="checkbox"
-          checked={selectedLeadIds.includes(item.id)}
-          onChange={() => toggleSelectLead(item.id)}
-          className="rounded border-slate-300 text-emerald-800 focus:ring-emerald-700 h-4 w-4"
-        />
-      ),
-    },
     {
       key: 'leadCode',
       header: 'Lead Code',
@@ -306,10 +273,19 @@ export default function LeadAssignmentsAdminPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <ExportButton
-            data={unassignedLeads}
+            data={
+              selectedLeadIds.length > 0
+                ? unassignedLeads.filter((l) => selectedLeadIds.includes(l.id))
+                : unassignedLeads
+            }
             columns={unassignedLeadsExportColumns}
-            fileName="Melayurveda_Unassigned_Leads_Pool"
+            fileName={
+              selectedLeadIds.length > 0
+                ? 'Melayurveda_Selected_Unassigned_Leads'
+                : 'Melayurveda_Unassigned_Leads_Pool'
+            }
             sheetName="Unassigned Leads"
+            label={selectedLeadIds.length > 0 ? `Export Selected (${selectedLeadIds.length})` : 'Export to Excel'}
           />
 
           <Button
@@ -436,6 +412,10 @@ export default function LeadAssignmentsAdminPage() {
           searchKey="customerName"
           searchPlaceholder="Search unassigned leads by customer name..."
           isLoading={isLoading}
+          selectable
+          selectedIds={selectedLeadIds}
+          onSelectionChange={setSelectedLeadIds}
+          bulkItemLabel="lead"
           emptyMessage="All leads are currently assigned! Queue is 100% clear."
           exportConfig={{
             fileName: 'Melayurveda_Unassigned_Leads_Pool',

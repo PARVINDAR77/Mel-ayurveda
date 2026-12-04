@@ -475,12 +475,27 @@ export default function CustomerCRMPage() {
         columns={columns}
         data={customers}
         isLoading={isLoading}
+        selectable
+        bulkItemLabel="customer"
         emptyMessage="No customer profiles found."
         exportConfig={{
           fileName: 'Melayurveda_Customer_Profiles',
           sheetName: 'Customers CRM',
           columns: customersExportColumns,
         }}
+        bulkActions={(selected) => (
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedCustomersForFollowup(selected);
+              setIsFollowupModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition cursor-pointer"
+          >
+            <HeartHandshake className="w-3.5 h-3.5" />
+            <span>Assign to Resell Team ({selected.length})</span>
+          </button>
+        )}
       />
 
       {/* Customer Profile & Order History Drawer */}

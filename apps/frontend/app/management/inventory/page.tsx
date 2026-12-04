@@ -6,6 +6,7 @@ import { DataTable, Column } from '../../../components/ui/data-table';
 import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import { Modal } from '../../../components/ui/modal';
+import { runBulkBatch } from '../../../hooks/use-bulk-selection';
 import { ExportButton } from '../../../components/ui/export-button';
 import { ExcelColumnDef } from '../../../lib/export-excel';
 import {
@@ -39,6 +40,39 @@ export default function WarehouseInventoryPage() {
   const [expiryDate, setExpiryDate] = useState('2028-12-31');
   const [restockNotes, setRestockNotes] = useState('');
   const [isRestocking, setIsRestocking] = useState(false);
+  const [bulkRestockTargets, setBulkRestockTargets] = useState<any[]>([]);
+  const [bulkRestockClearFn, setBulkRestockClearFn] = useState<(() => void) | null>(null);
+  const [bulkRestockQty, setBulkRestockQty] = useState('50');
+  const [bulkRestockNotes, setBulkRestockNotes] = useState('');
+  const [isBulkRestocking, setIsBulkRestocking] = useState(false);
+
+  const handleBulkRestockSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const qty = parseInt(bulkRestockQty, 10);
+    if (!qty || qty <= 0 || bulkRestockTargets.length === 0) return;
+    setIsBulkRestocking(true);
+    setError(null);
+    try {
+      const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const exp = new Date(Date.now() + 730 * 86400000).toISOString();
+      const res = await runBulkBatch(bulkRestockTargets, (inv) =>
+        apiClient.post('/inventory/restock', {
+          productId: inv.productId,
+          quantity: qty,
+          batchNumber: `BULK-${dateStr}`,
+          expiryDate: exp,
+          notes: bulkRestockNotes.trim() || `Bulk restock (+${qty} units)`,
+        }),
+      );
+      setSuccessMsg(`Bulk restocked +${qty} units across ${res.succeeded} SKU(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      setBulkRestockTargets([]);
+      setBulkRestockNotes('');
+      bulkRestockClearFn?.();
+      fetchData();
+    } finally {
+      setIsBulkRestocking(false);
+    }
+  };
 
   const fetchData = async () => {
     try {
@@ -410,11 +444,27 @@ export default function WarehouseInventoryPage() {
           searchKey="productName"
           searchPlaceholder="Search formulation or SKU..."
           emptyMessage="No inventory records found in warehouse."
+          selectable
+          bulkItemLabel="SKU"
           exportConfig={{
             fileName: 'Melayurveda_Warehouse_Inventory',
             sheetName: 'Live Inventory',
             columns: inventoryExportColumns,
           }}
+          bulkActions={(selected, clear) => (
+            <button
+              type="button"
+              disabled={isBulkRestocking}
+              onClick={() => {
+                setBulkRestockTargets(selected);
+                setBulkRestockClearFn(() => clear);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+            >
+              <PlusCircle className="w-3.5 h-3.5" />
+              <span>Bulk Restock (+Qty)</span>
+            </button>
+          )}
         />
       ) : (
         <DataTable
@@ -425,6 +475,8 @@ export default function WarehouseInventoryPage() {
           searchKey="productName"
           searchPlaceholder="Search transaction ledger..."
           emptyMessage="No ledger transactions recorded yet."
+          selectable
+          bulkItemLabel="ledger entry"
           exportConfig={{
             fileName: 'Melayurveda_Warehouse_Ledger_Transactions',
             sheetName: 'Stock Ledger',
@@ -432,6 +484,47 @@ export default function WarehouseInventoryPage() {
           }}
         />
       )}
+
+      {/* Bulk Restock Modal */}
+      <Modal
+        isOpen={bulkRestockTargets.length > 0}
+        onClose={() => setBulkRestockTargets([])}
+        title={`Bulk Restock (${bulkRestockTargets.length} SKUs)`}
+        description="Add warehouse stock units simultaneously to all selected Ayurvedic formulations."
+        maxWidth="md"
+      >
+        <form onSubmit={handleBulkRestockSubmit} className="space-y-4 text-xs">
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Units to Add Per Selected SKU *</label>
+            <input
+              type="number"
+              min="1"
+              required
+              value={bulkRestockQty}
+              onChange={(e) => setBulkRestockQty(e.target.value)}
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-bold text-slate-900"
+            />
+          </div>
+          <div>
+            <label className="block font-semibold text-slate-700 mb-1">Batch / Audit Notes</label>
+            <input
+              type="text"
+              value={bulkRestockNotes}
+              onChange={(e) => setBulkRestockNotes(e.target.value)}
+              placeholder="e.g. Monthly factory replenishment batch"
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setBulkRestockTargets([])}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" size="sm" isLoading={isBulkRestocking}>
+              Add +{bulkRestockQty || 0} Units to {bulkRestockTargets.length} SKUs
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
       {/* Restock Inventory Modal */}
       <Modal

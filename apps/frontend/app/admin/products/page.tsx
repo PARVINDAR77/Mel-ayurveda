@@ -7,6 +7,8 @@ import { StatCard } from '../../../components/ui/stat-card';
 import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import { Modal } from '../../../components/ui/modal';
+import { BulkActionBar } from '../../../components/ui/bulk-action-bar';
+import { useBulkSelection, runBulkBatch } from '../../../hooks/use-bulk-selection';
 import {
   Layers,
   Leaf,
@@ -85,6 +87,44 @@ export default function SuperAdminProductsPage() {
   const [totalCount, setTotalCount] = useState<number>(0);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [isBulkRunning, setIsBulkRunning] = useState(false);
+
+  const productSelection = useBulkSelection(products);
+
+  const handleBulkProductStatus = async (isActive: boolean) => {
+    if (productSelection.selectedCount === 0) return;
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(productSelection.selectedItems, (p) =>
+        apiClient.patch(`/products/${p.id}`, { isActive }),
+      );
+      setSuccessMsg(`${isActive ? 'Activated' : 'Deactivated'} ${res.succeeded} formulation(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      setProducts((prev) =>
+        prev.map((p) => (productSelection.isSelected(p.id) ? { ...p, isActive } : p)),
+      );
+      productSelection.clearSelection();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
+
+  const handleBulkDeleteProducts = async () => {
+    if (productSelection.selectedCount === 0) return;
+    if (!window.confirm(`Delete / Archive ${productSelection.selectedCount} selected product formulation(s)?`)) return;
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(productSelection.selectedItems, (p) =>
+        apiClient.delete(`/products/${p.id}`),
+      );
+      setSuccessMsg(`Deleted ${res.succeeded} product(s)${res.failed ? ` (${res.failed} failed: ${res.errors[0] || ''})` : ''}.`);
+      setProducts((prev) => prev.filter((p) => !productSelection.isSelected(p.id)));
+      productSelection.clearSelection();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
 
   // -------------------------------------------------------------
   // Guided 3-Step Product Creation Modal State
@@ -885,8 +925,74 @@ export default function SuperAdminProductsPage() {
               Table View
             </button>
           </div>
+
+          {products.length > 0 && (
+            <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={productSelection.isAllSelected}
+                onChange={productSelection.toggleAll}
+                className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 cursor-pointer"
+              />
+              <span>Select All ({products.length})</span>
+            </label>
+          )}
         </div>
       </div>
+
+      {/* Unified Bulk Action Bar for Products (Grid & Table) */}
+      <BulkActionBar
+        selectedCount={productSelection.selectedCount}
+        totalSelectableCount={productSelection.totalSelectableCount}
+        onSelectAll={productSelection.selectAll}
+        onClear={productSelection.clearSelection}
+        itemLabel="product"
+        exportConfig={{
+          data: productSelection.selectedItems,
+          fileName: 'Melayurveda_Products_Selected',
+          sheetName: 'Products Catalog',
+          columns: [
+            { header: 'SKU', accessor: 'sku' },
+            { header: 'Product Name', accessor: 'name' },
+            { header: 'Category', accessor: (p: any) => p.category?.name || '' },
+            { header: 'Target Disease', accessor: (p: any) => p.targetDisease || '' },
+            { header: 'Dosage Form', accessor: (p: any) => p.dosageForm || '' },
+            { header: 'MRP (₹)', accessor: (p: any) => Number(p.mrpPrice || 0) },
+            { header: 'Selling Price (₹)', accessor: (p: any) => Number(p.sellingPrice || 0) },
+            { header: 'GST %', accessor: (p: any) => Number(p.gstRate ?? 12) },
+            { header: 'Stock Units', accessor: (p: any) => Number(p.inventory?.availableQuantity || 0) },
+            { header: 'Status', accessor: (p: any) => (p.isActive ? 'ACTIVE' : 'INACTIVE') },
+          ],
+        }}
+      >
+        <button
+          type="button"
+          disabled={isBulkRunning}
+          onClick={() => handleBulkProductStatus(true)}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+        >
+          <Eye className="w-3.5 h-3.5" />
+          <span>Activate</span>
+        </button>
+        <button
+          type="button"
+          disabled={isBulkRunning}
+          onClick={() => handleBulkProductStatus(false)}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-emerald-950 text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+        >
+          <EyeOff className="w-3.5 h-3.5" />
+          <span>Deactivate</span>
+        </button>
+        <button
+          type="button"
+          disabled={isBulkRunning}
+          onClick={handleBulkDeleteProducts}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600/85 hover:bg-red-600 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+          <span>Delete Selected</span>
+        </button>
+      </BulkActionBar>
 
       {/* --------------------------------------------------------- */}
       {/* 5. Products Catalog Display (Grid vs Table)              */}
@@ -923,14 +1029,26 @@ export default function SuperAdminProductsPage() {
             const selling = Number(p.sellingPrice);
             const discountPercent = mrp > selling ? Math.round(((mrp - selling) / mrp) * 100) : 0;
 
+            const isChecked = productSelection.isSelected(p.id);
             return (
               <div
                 key={p.id}
-                className="bg-white rounded-xl border border-slate-200 shadow-sm hover:shadow-md transition-all flex flex-col justify-between overflow-hidden"
+                className={`rounded-xl border shadow-sm hover:shadow-md transition-all flex flex-col justify-between overflow-hidden ${
+                  isChecked
+                    ? 'border-emerald-500 bg-emerald-50/30 ring-2 ring-emerald-500/25'
+                    : 'bg-white border-slate-200'
+                }`}
               >
                 <div>
                   {/* Top Header Card */}
-                  <div className="p-4 pb-3 flex items-start gap-3.5 border-b border-slate-100">
+                  <div className="p-4 pb-3 flex items-start gap-3 border-b border-slate-100">
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => productSelection.toggleOne(p.id)}
+                      className="mt-1 h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 cursor-pointer shrink-0"
+                      aria-label={`Select product ${p.name}`}
+                    />
                     {/* Image / Ayurvedic Avatar */}
                     <div className="w-16 h-16 rounded-xl flex-shrink-0 overflow-hidden bg-emerald-50 border border-emerald-100 flex items-center justify-center">
                       {p.imageUrl ? (
@@ -1102,6 +1220,15 @@ export default function SuperAdminProductsPage() {
             <table className="w-full text-left text-xs text-slate-700">
               <thead className="bg-slate-50 text-[11px] uppercase font-bold text-slate-500 tracking-wider border-b border-slate-200">
                 <tr>
+                  <th className="w-10 px-3 py-3 text-center">
+                    <input
+                      type="checkbox"
+                      checked={productSelection.isAllSelected}
+                      onChange={productSelection.toggleAll}
+                      className="h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 cursor-pointer"
+                      aria-label="Select all products"
+                    />
+                  </th>
                   <th className="px-4 py-3">Formulation & SKU</th>
                   <th className="px-4 py-3">Disease Category</th>
                   <th className="px-4 py-3">Target Indication</th>
@@ -1117,8 +1244,23 @@ export default function SuperAdminProductsPage() {
                   const stock = p.inventory?.availableQuantity || 0;
                   const isLowStock = stock <= (p.inventory?.lowStockThreshold || 20);
 
+                  const isChecked = productSelection.isSelected(p.id);
                   return (
-                    <tr key={p.id} className="hover:bg-slate-50/80 transition-colors">
+                    <tr
+                      key={p.id}
+                      className={`transition-colors ${
+                        isChecked ? 'bg-emerald-50/60 hover:bg-emerald-50' : 'hover:bg-slate-50/80'
+                      }`}
+                    >
+                      <td className="w-10 px-3 py-3.5 text-center">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => productSelection.toggleOne(p.id)}
+                          className="h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 cursor-pointer"
+                          aria-label={`Select product ${p.name}`}
+                        />
+                      </td>
                       <td className="px-4 py-3.5">
                         <div className="flex items-center gap-3">
                           <div className="w-9 h-9 rounded-lg bg-emerald-50 border border-emerald-100 flex items-center justify-center flex-shrink-0 overflow-hidden">

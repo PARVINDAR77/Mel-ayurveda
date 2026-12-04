@@ -11,6 +11,7 @@ import { EditOrderModal } from '../../../components/orders/edit-order-modal';
 import { DecideOrderModal } from '../../../components/orders/decide-order-modal';
 import { ApprovalCancellationModal } from '../../../components/approval/approval-cancellation-modal';
 import { ExportButton } from '../../../components/ui/export-button';
+import { runBulkBatch } from '../../../hooks/use-bulk-selection';
 import { ExcelColumnDef } from '../../../lib/export-excel';
 import {
   FileCheck,
@@ -68,6 +69,50 @@ export default function ApprovalQueuePage() {
 
   // Client Cancellation & Follow-Up Modal
   const [cancellingItem, setCancellingItem] = useState<any | null>(null);
+  const [isBulkRunning, setIsBulkRunning] = useState(false);
+
+  const handleBulkClaim = async (selected: any[], clear: () => void) => {
+    const unclaimed = selected.filter((item) => !item.officerId);
+    if (unclaimed.length === 0) {
+      setError('All selected dossiers are already claimed.');
+      return;
+    }
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(unclaimed, (item) =>
+        apiClient.patch(`/approvals/${item.id}/claim`, {}),
+      );
+      setSuccessMsg(`Claimed ${res.succeeded} dossier(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      clear();
+      fetchQueue();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
+
+  const handleBulkApprove = async (selected: any[], clear: () => void) => {
+    if (!window.confirm(`Approve ${selected.length} selected verification request(s) and unlock for Billing?`)) return;
+    setIsBulkRunning(true);
+    setError(null);
+    try {
+      const res = await runBulkBatch(selected, async (item) => {
+        if (!item.officerId) {
+          await apiClient.patch(`/approvals/${item.id}/claim`, {}).catch(() => {});
+        }
+        return apiClient.post(`/approvals/${item.id}/decide`, {
+          decision: 'APPROVE',
+          decisionReason: 'CLINICAL_VERIFIED_PRICING_CLEARED',
+          officerNotes: 'Bulk verified and approved by Confirmation Team.',
+        });
+      });
+      setSuccessMsg(`Bulk approved ${res.succeeded} request(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      clear();
+      fetchQueue();
+    } finally {
+      setIsBulkRunning(false);
+    }
+  };
 
   const fetchQueue = async () => {
     try {
@@ -574,12 +619,36 @@ export default function ApprovalQueuePage() {
         columns={columns}
         data={queue}
         isLoading={isLoading}
+        selectable
+        bulkItemLabel="request"
         emptyMessage="No pending verification requests in this queue view."
         exportConfig={{
           fileName: 'Melayurveda_Approval_Queue',
           sheetName: 'Verification Queue',
           columns: approvalQueueExportColumns,
         }}
+        bulkActions={(selected, clear) => (
+          <>
+            <button
+              type="button"
+              disabled={isBulkRunning}
+              onClick={() => handleBulkClaim(selected, clear)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-emerald-950 text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Claim Selected</span>
+            </button>
+            <button
+              type="button"
+              disabled={isBulkRunning}
+              onClick={() => handleBulkApprove(selected, clear)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>Approve Selected</span>
+            </button>
+          </>
+        )}
       />
 
       {/* Medical & Commercial Dossier Inspection Drawer */}
