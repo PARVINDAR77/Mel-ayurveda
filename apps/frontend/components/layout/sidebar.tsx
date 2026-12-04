@@ -26,7 +26,6 @@ import {
   Leaf,
   ShieldCheck,
   UserPlus,
-  ShoppingBag,
   HeartHandshake,
   ArchiveRestore,
   Clock,
@@ -36,7 +35,6 @@ import {
   BellRing,
 } from 'lucide-react';
 import { CreateLeadModal } from '../sales/create-lead-modal';
-import { CreateOrderModal } from '../sales/create-order-modal';
 
 interface SidebarProps {
   onClose?: () => void;
@@ -70,7 +68,6 @@ function SidebarContent({ onClose }: SidebarProps) {
 
   // Sidebar Quick Action Modals
   const [isCreateLeadOpen, setIsCreateLeadOpen] = React.useState(false);
-  const [isCreateOrderOpen, setIsCreateOrderOpen] = React.useState(false);
 
   const getNavSections = (): NavSection[] => {
     if (!user) return [];
@@ -374,7 +371,7 @@ function SidebarContent({ onClose }: SidebarProps) {
 
       {/* Quick Sales Action Buttons in Sidebar (Exclusively for Salesperson role) */}
       {user && user.role === 'SALESPERSON' && (
-        <div className="p-3 border-b border-slate-800/80 bg-white/[0.015] space-y-2">
+        <div className="p-3 border-b border-slate-800/80 bg-white/[0.015]">
           <button
             type="button"
             onClick={() => setIsCreateLeadOpen(true)}
@@ -382,14 +379,6 @@ function SidebarContent({ onClose }: SidebarProps) {
           >
             <UserPlus className="h-4 w-4 text-emerald-200" />
             <span>+ Register New Lead</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setIsCreateOrderOpen(true)}
-            className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-[#e58a00] hover:bg-[#cc7a00] text-emerald-950 font-extrabold text-xs shadow-md border border-amber-300/60 transition-all active:scale-[0.98]"
-          >
-            <ShoppingBag className="h-4 w-4 text-emerald-950" />
-            <span>Create Order</span>
           </button>
         </div>
       )}
@@ -518,19 +507,6 @@ function SidebarContent({ onClose }: SidebarProps) {
           setIsCreateLeadOpen(false);
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('lead-created', { detail: newLead }));
-          }
-          router.refresh();
-        }}
-      />
-
-      {/* Disease-First Order Creation Modal with Editable Pricing */}
-      <CreateOrderModal
-        isOpen={isCreateOrderOpen}
-        onClose={() => setIsCreateOrderOpen(false)}
-        onOrderCreated={(order) => {
-          setIsCreateOrderOpen(false);
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('order-created', { detail: order }));
           }
           router.refresh();
         }}

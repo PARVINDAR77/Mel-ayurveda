@@ -322,15 +322,6 @@ function CallingWorkspaceContent() {
           >
             + Register Lead
           </Button>
-          <Button
-            variant="gold"
-            size="sm"
-            onClick={() => setIsCreateOrderOpen(true)}
-            icon={<ShoppingBag className="h-3.5 w-3.5" />}
-            className="bg-amber-500 hover:bg-amber-400 text-emerald-950 font-extrabold text-xs shadow-sm"
-          >
-            Create Order
-          </Button>
         </div>
       </div>
 

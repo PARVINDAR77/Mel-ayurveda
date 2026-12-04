@@ -390,18 +390,6 @@ function MyAssignedLeadsContent() {
           >
             + Register New Lead
           </Button>
-          <Button
-            variant="gold"
-            size="sm"
-            onClick={() => {
-              setSelectedLeadForOrder(null);
-              setIsCreateOrderOpen(true);
-            }}
-            icon={<ShoppingBag className="h-3.5 w-3.5" />}
-            className="bg-amber-500 hover:bg-amber-400 text-emerald-950 font-extrabold shadow-sm"
-          >
-            Create Order
-          </Button>
         </div>
       </div>
 

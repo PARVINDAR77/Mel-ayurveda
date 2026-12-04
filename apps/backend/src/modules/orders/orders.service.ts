@@ -120,6 +120,14 @@ export class OrdersService {
    * Create a draft order for a verified customer or lead
    */
   async createDraftOrder(dto: CreateDraftOrderDto, user: AuthenticatedUser) {
+    // STRICT APPROVAL-FIRST PIPELINE: Salesperson orders MUST originate from an assigned Lead
+    // so every sales deal enters Panel 03 (Confirmation Team / Approval Queue) BEFORE Billing.
+    if (user.role === RoleType.SALESPERSON && !dto.leadId?.trim()) {
+      throw new BadRequestException(
+        'Sales orders must be created from an assigned Lead via the Approval button so they enter Confirmation Team review first.',
+      );
+    }
+
     let customer: any = null;
 
     if (dto.customerId) {
@@ -133,6 +141,19 @@ export class OrdersService {
       leadRecord = await this.prisma.lead.findUnique({
         where: { id: dto.leadId },
       });
+
+      if (user.role === RoleType.SALESPERSON) {
+        if (!leadRecord) {
+          throw new NotFoundException(
+            'Assigned lead not found. Please select a valid lead before submitting an order for approval.',
+          );
+        }
+        if (leadRecord.assignedToId && leadRecord.assignedToId !== user.id) {
+          throw new ForbiddenException(
+            'Access denied: You can only create approval orders for your own assigned leads.',
+          );
+        }
+      }
     }
 
     // Determine target customer name safely, prioritizing lead's registered patient name to avoid autofill mixups
@@ -1653,17 +1674,20 @@ export class OrdersService {
           paymentMode = PaymentMode.PREPAID;
         }
 
-        // 6. Resolve Status
-        let orderStatus: OrderStatus = OrderStatus.CONFIRMED;
-        const stStr = String(row.status || '').toUpperCase();
-        if (stStr.includes('DELIVERED')) {
-          orderStatus = OrderStatus.DELIVERED;
-        } else if (stStr.includes('SHIP') || stStr.includes('TRANSIT')) {
-          orderStatus = OrderStatus.SHIPPED;
-        } else if (stStr.includes('DRAFT') || stStr.includes('PENDING')) {
-          orderStatus = OrderStatus.DRAFT;
-        } else if (stStr.includes('CANCEL') || stStr.includes('RTO')) {
-          orderStatus = OrderStatus.CANCELLED;
+        // 6. Resolve Status (Salesperson imports ALWAYS start in DRAFT so they cannot bypass Confirmation Team)
+        let orderStatus: OrderStatus =
+          user.role === RoleType.SALESPERSON ? OrderStatus.DRAFT : OrderStatus.CONFIRMED;
+        if (user.role !== RoleType.SALESPERSON) {
+          const stStr = String(row.status || '').toUpperCase();
+          if (stStr.includes('DELIVERED')) {
+            orderStatus = OrderStatus.DELIVERED;
+          } else if (stStr.includes('SHIP') || stStr.includes('TRANSIT')) {
+            orderStatus = OrderStatus.SHIPPED;
+          } else if (stStr.includes('DRAFT') || stStr.includes('PENDING')) {
+            orderStatus = OrderStatus.DRAFT;
+          } else if (stStr.includes('CANCEL') || stStr.includes('RTO')) {
+            orderStatus = OrderStatus.CANCELLED;
+          }
         }
 
         // 7. Resolve Products

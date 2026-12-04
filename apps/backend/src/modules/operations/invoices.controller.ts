@@ -102,7 +102,7 @@ export class InvoicesController {
   }
 
   @Post('generate/:orderId')
-  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.BILLING_EXECUTIVE, RoleType.SALESPERSON)
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.BILLING_EXECUTIVE)
   @ApiOperation({
     summary:
       'Generate compliant GST tax invoice with GST Plus/Minus and automatic CGST/SGST vs IGST calculation',

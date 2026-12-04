@@ -585,6 +585,13 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
     e.preventDefault();
     setError(null);
 
+    if (user?.role === 'SALESPERSON' && (!lead?.id || typeof lead.id !== 'string' || lead.id.length <= 10)) {
+      setError(
+        'Sales orders must be submitted from an assigned Lead via the Approval button so they enter Confirmation Team review first.',
+      );
+      return;
+    }
+
     if (orderItems.length === 0) {
       setError('Please prescribe at least one Ayurvedic formulation product before submitting.');
       return;
@@ -668,9 +675,12 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
             <div className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-amber-100 text-amber-950 border-2 border-amber-400 shadow-sm">
               <span className="text-base font-mono font-extrabold tracking-wider">{createdOrderNumber}</span>
             </div>
-            <h3 className="text-xl font-bold text-slate-900 mt-3">Order Confirmed Successfully!</h3>
+            <h3 className="text-xl font-bold text-slate-900 mt-3">Order Submitted for Approval!</h3>
             <p className="text-xs text-slate-500 mt-1">
               Customer: <span className="font-semibold text-slate-800">{customerName}</span> (+91 {phoneNumber})
+            </p>
+            <p className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-1.5 mt-2.5">
+              Forwarded to Panel 03 (Confirmation Team) first. Once approved, it will move automatically to Panel 04 (Billing Queue).
             </p>
           </div>
 
@@ -743,9 +753,9 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h3 className="text-base sm:text-lg font-bold tracking-tight">Create Customer Order</h3>
+                <h3 className="text-base sm:text-lg font-bold tracking-tight">Create Order for Approval</h3>
                 <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-400/20 text-amber-300 border border-amber-400/30">
-                  Panel 02 • Negotiated Deal Closing
+                  Step 1 • Confirmation Team Queue
                 </span>
               </div>
               <p className="text-[11px] sm:text-xs text-emerald-200/80">Select disease indication, pick formulations, and adjust agreed selling price</p>
@@ -1368,7 +1378,7 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
                 <div className="border-t border-emerald-800/80 pt-3 flex justify-between items-center">
                   <div>
                     <span className="text-xs font-bold text-white block uppercase tracking-wider">Final Agreed Payable:</span>
-                    <span className="text-[10px] text-amber-300">Locked for Order Dispatch</span>
+                    <span className="text-[10px] text-amber-300">Pending Confirmation Team Approval</span>
                   </div>
                   <span className="text-2xl font-extrabold text-amber-400 font-mono">
                     ₹{finalPayableAmount.toLocaleString('en-IN')}
@@ -1383,7 +1393,7 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
                 isLoading={isSubmitting}
                 className="mt-4 w-full bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-emerald-950 font-extrabold text-xs py-3 rounded-xl shadow-lg transition-all flex items-center justify-center gap-2"
               >
-                <span>Confirm &amp; Dispatch Order</span>
+                <span>Submit Order for Approval</span>
                 <span>→</span>
               </Button>
             </div>

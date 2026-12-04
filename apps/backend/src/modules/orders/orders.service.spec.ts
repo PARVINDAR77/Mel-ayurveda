@@ -2,8 +2,8 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { OrdersService } from './orders.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { OrderStatus, RoleType } from '@prisma/client';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { LeadStatus, OrderStatus, RoleType } from '@prisma/client';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 
 describe('OrdersService Unit Tests', () => {
   let service: OrdersService;
@@ -21,6 +21,16 @@ describe('OrdersService Unit Tests', () => {
     firstName: 'Neha',
     lastName: 'Mehta',
     role: RoleType.MANAGEMENT,
+    isActive: true,
+  };
+
+  const mockUserSales = {
+    id: 'user-sal-1',
+    employeeCode: 'MEL-SAL-001',
+    email: 'ramesh.patel@melayurveda.com',
+    firstName: 'Ramesh',
+    lastName: 'Patel',
+    role: RoleType.SALESPERSON,
     isActive: true,
   };
 
@@ -43,6 +53,22 @@ describe('OrdersService Unit Tests', () => {
     prisma = {
       customer: {
         findUnique: jest.fn(),
+        findFirst: jest.fn(),
+        create: jest.fn(),
+        update: jest.fn(),
+        count: jest.fn().mockResolvedValue(1),
+      },
+      lead: {
+        findUnique: jest.fn(),
+        update: jest.fn(),
+      },
+      leadStatusHistory: {
+        create: jest.fn(),
+      },
+      approvalRequest: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn(),
+        update: jest.fn(),
       },
       product: {
         findMany: jest.fn(),
@@ -127,6 +153,100 @@ describe('OrdersService Unit Tests', () => {
       expect(res.orderNumber).toBe('MEL-ORD-2026-000101');
       expect(res.status).toBe(OrderStatus.DRAFT);
       expect(prisma.order.create).toHaveBeenCalled();
+    });
+
+    it('should reject SALESPERSON order creation without a leadId so orders cannot bypass Confirmation Team', async () => {
+      await expect(
+        service.createDraftOrder(
+          {
+            customerName: 'Direct Client',
+            phoneNumber: '9876543210',
+            items: [{ productId: 'prod-1', quantity: 1 }],
+          },
+          mockUserSales,
+        ),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.order.create).not.toHaveBeenCalled();
+    });
+
+    it('should reject SALESPERSON order creation for a lead assigned to another consultant', async () => {
+      prisma.lead.findUnique.mockResolvedValue({
+        id: 'lead-other',
+        leadCode: 'MEL-LEAD-000999',
+        customerName: 'Other Client',
+        phoneNumber: '9876543210',
+        assignedToId: 'user-sal-OTHER',
+        status: LeadStatus.ASSIGNED,
+      });
+
+      await expect(
+        service.createDraftOrder(
+          {
+            leadId: 'lead-other',
+            customerName: 'Other Client',
+            phoneNumber: '9876543210',
+            items: [{ productId: 'prod-1', quantity: 1 }],
+          },
+          mockUserSales,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+      expect(prisma.order.create).not.toHaveBeenCalled();
+    });
+
+    it('should route SALESPERSON lead order to DRAFT + ApprovalRequest (Confirmation Team FIRST, NOT Billing)', async () => {
+      const assignedLead = {
+        id: 'lead-1',
+        leadCode: 'MEL-LEAD-000101',
+        customerName: 'Aarav Patel',
+        phoneNumber: '9876543210',
+        assignedToId: mockUserSales.id,
+        status: LeadStatus.INTERESTED,
+      };
+      prisma.lead.findUnique.mockResolvedValue(assignedLead);
+      prisma.customer.findFirst.mockResolvedValue(mockCustomer);
+      prisma.customer.update.mockResolvedValue(mockCustomer);
+      prisma.product.findMany.mockResolvedValue([mockProduct]);
+      prisma.order.findMany.mockResolvedValue([]);
+      prisma.order.create.mockResolvedValue({
+        id: 'ord-sales-1',
+        orderNumber: 'MEL-ORD-2026-000105',
+        status: OrderStatus.DRAFT,
+        subtotal: 999,
+        totalAmount: 1118.88,
+      });
+      prisma.approvalRequest.findFirst.mockResolvedValue(null);
+
+      const res = await service.createDraftOrder(
+        {
+          leadId: 'lead-1',
+          customerName: 'Aarav Patel',
+          phoneNumber: '9876543210',
+          items: [{ productId: 'prod-1', quantity: 1 }],
+        },
+        mockUserSales,
+      );
+
+      expect(res.status).toBe(OrderStatus.DRAFT);
+      expect(prisma.order.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: OrderStatus.DRAFT }),
+        }),
+      );
+      expect(prisma.lead.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'lead-1' },
+          data: expect.objectContaining({ status: LeadStatus.APPROVAL_REQUESTED }),
+        }),
+      );
+      expect(prisma.approvalRequest.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ leadId: 'lead-1' }),
+        }),
+      );
+      expect(mockNotifications.dispatchToRole).toHaveBeenCalledWith(
+        [RoleType.APPROVAL_OFFICER, RoleType.SUPER_ADMIN],
+        expect.objectContaining({ link: '/approval/queue' }),
+      );
     });
   });
 

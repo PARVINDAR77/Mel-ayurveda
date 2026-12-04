@@ -269,8 +269,16 @@ export class ApprovalsService {
         },
       });
 
+      // Prioritize DRAFT orders awaiting approval ahead of older historical orders (e.g. repeat clients)
+      const prioritizedOrders = [...orders].sort((a, b) => {
+        const aDraft = a.status === OrderStatus.DRAFT ? 0 : 1;
+        const bDraft = b.status === OrderStatus.DRAFT ? 0 : 1;
+        if (aDraft !== bDraft) return aDraft - bDraft;
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      });
+
       // Map orders to leads accurately
-      for (const order of orders) {
+      for (const order of prioritizedOrders) {
         // 1. Direct convertedFromId match
         if (order.customer?.convertedFromId && !ordersByLeadId.has(order.customer.convertedFromId)) {
           ordersByLeadId.set(order.customer.convertedFromId, order);
