@@ -36,6 +36,8 @@ interface CreateOrderModalProps {
   isOpen: boolean;
   onClose: () => void;
   lead?: any;
+  approvalRequest?: any;
+  existingOrder?: any;
   onOrderCreated?: (order: any) => void;
 }
 
@@ -363,8 +365,18 @@ const FALLBACK_PRODUCTS = [
   },
 ];
 
-export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: CreateOrderModalProps) {
+export function CreateOrderModal({
+  isOpen,
+  onClose,
+  lead,
+  approvalRequest,
+  existingOrder,
+  onOrderCreated,
+}: CreateOrderModalProps) {
   const { user } = useAuth();
+  const isApprovalMode = Boolean(approvalRequest);
+  const effectiveLead = lead || approvalRequest?.lead || null;
+  const effectiveExistingOrder = existingOrder || approvalRequest?.order || null;
 
   // Booking Dossier State
   const [orderDate, setOrderDate] = useState(() => new Date().toISOString().split('T')[0]);
@@ -464,24 +476,142 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
     };
   }, [pincode]);
 
-  // Sync lead details & user info when opened
+  // Sync lead, existing draft order, Excel pending sheet & user info when opened
   useEffect(() => {
+    if (!isOpen) return;
+    setError(null);
+    setCreatedOrderNumber(null);
+
     if (user) {
       const fullName = `${user.firstName || ''} ${user.lastName || ''}`.trim() || 'Sales Consultant';
       const code = user.employeeCode || 'MEL-SAL-001';
       setAgentName(`${fullName} (${code})`);
     }
 
-    if (lead) {
-      setCustomerName(lead.customerName || '');
-      setPhoneNumber(lead.phoneNumber || '');
-      setAlternatePhone(lead.alternatePhone || '');
-      setShippingAddress(lead.address || '');
-      setPincode(lead.pincode || '');
-      setCity(lead.city || '');
-      setState(lead.state || 'Gujarat');
+    const cust = effectiveExistingOrder?.customer || {};
+    const srcLead = effectiveLead || {};
+
+    // Helper to extract any fallback value from an imported Excel Pending Sheet row
+    const ps = approvalRequest?.pendingSheet || srcLead?.rawPayload?.pendingSheet;
+    const pickFromSheet = (aliases: string[]): string => {
+      if (!ps || !Array.isArray(ps.headers) || !Array.isArray(ps.cells)) return '';
+      const normHeaders = ps.headers.map((h: string) => h.toLowerCase().replace(/[^a-z0-9]/g, ''));
+      for (const alias of aliases) {
+        const idx = normHeaders.findIndex((k: string) => k === alias || k.includes(alias));
+        if (idx >= 0 && ps.cells[idx]?.trim()) return ps.cells[idx].trim();
+      }
+      return '';
+    };
+
+    if (effectiveLead || effectiveExistingOrder) {
+      const rawPhone =
+        cust.phoneNumber ||
+        srcLead.phoneNumber ||
+        pickFromSheet(['mobile', 'phone', 'contact']) ||
+        '';
+      const cleanPhoneDigits = String(rawPhone).replace(/\D/g, '').slice(-10);
+
+      const rawAlt =
+        cust.alternatePhone ||
+        srcLead.alternatePhone ||
+        pickFromSheet(['almobile', 'altmobile', 'alternate']) ||
+        '';
+      const cleanAltDigits = String(rawAlt).replace(/\D/g, '').slice(-10);
+
+      setCustomerName(
+        cust.fullName ||
+          srcLead.customerName ||
+          pickFromSheet(['customersname', 'customername', 'patientname', 'name']) ||
+          '',
+      );
+      setPhoneNumber(cleanPhoneDigits);
+      setAlternatePhone(cleanAltDigits);
+      setShippingAddress(
+        cust.address ||
+          srcLead.address ||
+          pickFromSheet(['address', 'shippingaddress']) ||
+          '',
+      );
+      setPincode(
+        String(
+          cust.pincode ||
+            srcLead.pincode ||
+            pickFromSheet(['pincode', 'pin', 'zipcode']) ||
+            '',
+        )
+          .replace(/\D/g, '')
+          .slice(0, 6),
+      );
+      setCity(cust.city || srcLead.city || pickFromSheet(['city', 'district']) || '');
+      const resolvedState =
+        cust.state || srcLead.state || pickFromSheet(['state']) || 'Gujarat';
+      setState(resolvedState);
+
+      if (effectiveExistingOrder?.paymentMode) {
+        setPaymentMode(effectiveExistingOrder.paymentMode);
+      } else {
+        setPaymentMode('CASH_ON_DELIVERY');
+      }
+
+      // Clean human-readable notes (strip internal system tags)
+      const rawNotes: string = effectiveExistingOrder?.notes || '';
+      const cleanHumanNotes = rawNotes
+        .split('|')
+        .map((s) => s.trim())
+        .filter(
+          (s) =>
+            s &&
+            !s.startsWith('[LEAD:') &&
+            !s.startsWith('[MEL-') &&
+            !s.startsWith('[PENDING_SHEET:') &&
+            !s.startsWith('[LEAD_CUSTOMER:') &&
+            !s.startsWith('Booking Date:') &&
+            !s.startsWith('Booking Agent:'),
+        )
+        .join(' | ');
+      setNotes(cleanHumanNotes);
+
+      // Pre-fill line items from existing DRAFT order if present
+      if (Array.isArray(effectiveExistingOrder?.items) && effectiveExistingOrder.items.length > 0) {
+        const mappedItems: OrderItemLine[] = effectiveExistingOrder.items.map((it: any) => ({
+          productId: it.productId || it.product?.id || it.product?.sku || '',
+          sku: it.product?.sku || '',
+          name: it.product?.name || 'Ayurvedic Formulation',
+          disease:
+            it.product?.targetDisease ||
+            srcLead.productInterest ||
+            'Skin Care',
+          mrpPrice: Number(it.product?.mrpPrice || it.unitPrice || 0),
+          unitPrice: Number(it.unitPrice ?? it.product?.sellingPrice ?? 0),
+          quantity: Math.max(1, Number(it.quantity) || 1),
+          gstRate:
+            it.gstRate !== undefined && it.gstRate !== null
+              ? Number(it.gstRate)
+              : it.product?.gstRate !== undefined && it.product?.gstRate !== null
+              ? Number(it.product.gstRate)
+              : 12,
+        }));
+        setOrderItems(mappedItems);
+
+        const firstDisease = (
+          mappedItems[0]?.disease ||
+          srcLead.productInterest ||
+          ''
+        ).toLowerCase();
+        const matchedCat = CORE_DISEASE_CATEGORIES.find(
+          (c) =>
+            firstDisease.includes(c.id.toLowerCase()) ||
+            c.id.toLowerCase().includes(firstDisease),
+        );
+        if (matchedCat) setSelectedDisease(matchedCat.id);
+      } else {
+        setOrderItems([]);
+      }
+    } else {
+      setOrderItems([]);
+      setNotes('');
     }
-  }, [lead, user, isOpen]);
+  }, [effectiveLead, effectiveExistingOrder, approvalRequest, user, isOpen]);
 
   // Fetch products from backend or merge with fallback
   useEffect(() => {
@@ -585,7 +715,7 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
     e.preventDefault();
     setError(null);
 
-    if (user?.role === 'SALESPERSON' && (!lead?.id || typeof lead.id !== 'string' || lead.id.length <= 10)) {
+    if (!isApprovalMode && user?.role === 'SALESPERSON' && (!effectiveLead?.id || typeof effectiveLead.id !== 'string' || effectiveLead.id.length <= 10)) {
       setError(
         'Sales orders must be submitted from an assigned Lead via the Approval button so they enter Confirmation Team review first.',
       );
@@ -615,35 +745,109 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
 
     try {
       setIsSubmitting(true);
-      const payload: any = {
-        customerName: customerName.trim(),
-        phoneNumber: cleanPhone,
-        alternatePhone: alternatePhone.trim() || undefined,
-        shippingAddress: shippingAddress.trim(),
-        city: city.trim(),
-        state: state.trim() || 'Gujarat',
-        pincode: pincode.trim() || undefined,
-        paymentMode,
-        notes: [
-          notes.trim(),
-          `Booking Date: ${orderDate}`,
-          `Booking Agent: ${agentName}`,
-        ].filter(Boolean).join(' | '),
-        items: orderItems.map((item) => ({
-          productId: item.productId,
-          quantity: Number(item.quantity) || 1,
-          unitPrice: Number(item.unitPrice), // Preserved agent negotiated price!
-          dosageInstructions: `Prescribed for ${item.disease}`,
-        })),
-      };
+      const mappedItems = orderItems.map((item) => ({
+        productId:
+          item.productId.startsWith('prod-') && item.sku
+            ? item.sku
+            : item.productId,
+        quantity: Number(item.quantity) || 1,
+        unitPrice: Number(item.unitPrice), // Preserved agent/officer negotiated price
+        dosageInstructions: `Prescribed for ${item.disease}`,
+      }));
 
-      if (lead?.id && typeof lead.id === 'string' && lead.id.length > 10) {
-        payload.leadId = lead.id;
+      let resData: any = null;
+
+      if (isApprovalMode && approvalRequest?.id) {
+        // CONFIRMATION TEAM FLOW:
+        // 1. Update existing DRAFT order (or create if lead had no order yet) — ZERO duplicate orders!
+        if (effectiveExistingOrder?.id && effectiveExistingOrder.status === 'DRAFT') {
+          const updRes = await apiClient.patch(`/orders/${effectiveExistingOrder.id}`, {
+            customerName: customerName.trim(),
+            phoneNumber: cleanPhone,
+            alternatePhone: alternatePhone.trim() || undefined,
+            shippingAddress: shippingAddress.trim(),
+            city: city.trim(),
+            state: state.trim() || 'Gujarat',
+            pincode: pincode.trim() || undefined,
+            paymentMode,
+            approverRemarks: `Verified & approved by ${user?.employeeCode || 'Confirmation Team'}${
+              notes.trim() ? ` — ${notes.trim()}` : ''
+            }`,
+            items: mappedItems,
+          });
+          resData = updRes.data?.data || updRes.data || effectiveExistingOrder;
+        } else if (!effectiveExistingOrder?.id) {
+          const draftRes = await apiClient.post('/orders/draft', {
+            leadId: effectiveLead?.id || undefined,
+            customerName: customerName.trim(),
+            phoneNumber: cleanPhone,
+            alternatePhone: alternatePhone.trim() || undefined,
+            shippingAddress: shippingAddress.trim(),
+            city: city.trim(),
+            state: state.trim() || 'Gujarat',
+            pincode: pincode.trim() || undefined,
+            paymentMode,
+            notes: [
+              notes.trim(),
+              `Booking Date: ${orderDate}`,
+              `Verified By: ${agentName}`,
+            ]
+              .filter(Boolean)
+              .join(' | '),
+            items: mappedItems,
+          });
+          resData = draftRes.data?.data || draftRes.data;
+        } else {
+          resData = effectiveExistingOrder;
+        }
+
+        // 2. Claim if unclaimed, then execute APPROVE decision (promotes DRAFT -> CONFIRMED in Billing Queue)
+        if (!approvalRequest.officerId) {
+          await apiClient.patch(`/approvals/${approvalRequest.id}/claim`, {}).catch(() => {});
+        }
+
+        await apiClient.post(`/approvals/${approvalRequest.id}/decide`, {
+          decision: 'APPROVE',
+          decisionReason: 'CLINICAL_VERIFIED_PRICING_CLEARED',
+          officerNotes:
+            notes.trim() ||
+            `Order verified and commercially approved for billing by ${user?.employeeCode || 'Confirmation Team'}.`,
+        });
+      } else {
+        // SALESPERSON FLOW: Create DRAFT order & send to Panel 03 Confirmation Team FIRST
+        const payload: any = {
+          customerName: customerName.trim(),
+          phoneNumber: cleanPhone,
+          alternatePhone: alternatePhone.trim() || undefined,
+          shippingAddress: shippingAddress.trim(),
+          city: city.trim(),
+          state: state.trim() || 'Gujarat',
+          pincode: pincode.trim() || undefined,
+          paymentMode,
+          notes: [
+            notes.trim(),
+            `Booking Date: ${orderDate}`,
+            `Booking Agent: ${agentName}`,
+          ]
+            .filter(Boolean)
+            .join(' | '),
+          items: mappedItems,
+        };
+
+        if (effectiveLead?.id && typeof effectiveLead.id === 'string' && effectiveLead.id.length > 10) {
+          payload.leadId = effectiveLead.id;
+        }
+
+        const res = await apiClient.post('/orders/draft', payload);
+        resData = res.data?.data || res.data;
       }
 
-      const res = await apiClient.post('/orders/draft', payload);
-      const resData = res.data?.data || res.data;
-      const orderToken = resData?.orderNumber || resData?.orderCode || resData?.id;
+      const orderToken =
+        resData?.orderNumber ||
+        effectiveExistingOrder?.orderNumber ||
+        resData?.orderCode ||
+        effectiveLead?.leadCode ||
+        resData?.id;
       setCreatedOrderNumber(orderToken);
 
       if (onOrderCreated) {
@@ -675,12 +879,16 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
             <div className="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-amber-100 text-amber-950 border-2 border-amber-400 shadow-sm">
               <span className="text-base font-mono font-extrabold tracking-wider">{createdOrderNumber}</span>
             </div>
-            <h3 className="text-xl font-bold text-slate-900 mt-3">Order Submitted for Approval!</h3>
+            <h3 className="text-xl font-bold text-slate-900 mt-3">
+              {isApprovalMode ? 'Order Approved & Sent to Billing!' : 'Order Submitted for Approval!'}
+            </h3>
             <p className="text-xs text-slate-500 mt-1">
               Customer: <span className="font-semibold text-slate-800">{customerName}</span> (+91 {phoneNumber})
             </p>
             <p className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-1.5 mt-2.5">
-              Forwarded to Panel 03 (Confirmation Team) first. Once approved, it will move automatically to Panel 04 (Billing Queue).
+              {isApprovalMode
+                ? 'Verified & confirmed by Confirmation Team. Order has been released directly to Panel 04 (Billing Queue) for GST billing & Delhivery label.'
+                : 'Forwarded to Panel 03 (Confirmation Team) first. Once approved, it will move automatically to Panel 04 (Billing Queue).'}
             </p>
           </div>
 
@@ -752,10 +960,14 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
               📦
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-base sm:text-lg font-bold tracking-tight">Create Order for Approval</h3>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-base sm:text-lg font-bold tracking-tight">
+                  {isApprovalMode ? 'Verify & Approve Customer Order' : 'Create Order for Approval'}
+                </h3>
                 <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-400/20 text-amber-300 border border-amber-400/30">
-                  Step 1 • Confirmation Team Queue
+                  {isApprovalMode
+                    ? `Panel 03 • Confirmation Approval${effectiveExistingOrder?.orderNumber ? ` (${effectiveExistingOrder.orderNumber})` : ''}`
+                    : 'Step 1 • Confirmation Team Queue'}
                 </span>
               </div>
               <p className="text-[11px] sm:text-xs text-emerald-200/80">Select disease indication, pick formulations, and adjust agreed selling price</p>
@@ -805,10 +1017,10 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
               <span className="font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
                 <span>📋</span> Client Contact Details & Delivery Destination
               </span>
-              {lead && (
+              {effectiveLead && (
                 <div className="flex items-center gap-1.5">
                   <span className="text-emerald-900 bg-emerald-100 font-extrabold px-2.5 py-0.5 rounded-lg text-[11px] border border-emerald-300 shadow-2xs">
-                    Linked Lead: {lead.customerName} ({lead.leadCode || `#LEAD-${lead.id?.slice(0, 6)}`})
+                    {isApprovalMode ? 'Verifying Dossier' : 'Linked Lead'}: {effectiveLead.customerName} ({effectiveLead.leadCode || `#LEAD-${effectiveLead.id?.slice(0, 6)}`})
                   </span>
                 </div>
               )}
@@ -849,9 +1061,9 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
               <div>
                 <label className="text-[11px] font-bold text-slate-700 flex items-center justify-between mb-1">
                   <span className="flex items-center gap-1">👤 Client Full Name <span className="text-red-500">*</span></span>
-                  {lead?.customerName && (
+                  {effectiveLead?.customerName && (
                     <span className="text-[10px] text-emerald-800 font-bold bg-emerald-50 px-1 rounded border border-emerald-200">
-                      Lead: {lead.customerName}
+                      Lead: {effectiveLead.customerName}
                     </span>
                   )}
                 </label>
@@ -1378,7 +1590,11 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
                 <div className="border-t border-emerald-800/80 pt-3 flex justify-between items-center">
                   <div>
                     <span className="text-xs font-bold text-white block uppercase tracking-wider">Final Agreed Payable:</span>
-                    <span className="text-[10px] text-amber-300">Pending Confirmation Team Approval</span>
+                    <span className="text-[10px] text-amber-300">
+                      {isApprovalMode
+                        ? 'Verified & Ready to Release to Billing'
+                        : 'Pending Confirmation Team Approval'}
+                    </span>
                   </div>
                   <span className="text-2xl font-extrabold text-amber-400 font-mono">
                     ₹{finalPayableAmount.toLocaleString('en-IN')}
@@ -1393,7 +1609,7 @@ export function CreateOrderModal({ isOpen, onClose, lead, onOrderCreated }: Crea
                 isLoading={isSubmitting}
                 className="mt-4 w-full bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-emerald-950 font-extrabold text-xs py-3 rounded-xl shadow-lg transition-all flex items-center justify-center gap-2"
               >
-                <span>Submit Order for Approval</span>
+                <span>{isApprovalMode ? 'Approve & Send to Billing' : 'Submit Order for Approval'}</span>
                 <span>→</span>
               </Button>
             </div>

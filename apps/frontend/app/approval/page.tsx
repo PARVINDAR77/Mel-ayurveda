@@ -12,6 +12,7 @@ import { useBulkSelection, runBulkBatch } from '../../hooks/use-bulk-selection';
 import { ExcelColumnDef } from '../../lib/export-excel';
 import { PendingSheetImportModal } from '../../components/approval/pending-sheet-import-modal';
 import { ApprovalCancellationModal } from '../../components/approval/approval-cancellation-modal';
+import { CreateOrderModal } from '../../components/sales/create-order-modal';
 import { resolvePendingSheetCellValue } from '../../lib/pending-sheet-utils';
 import {
   CheckCircle2,
@@ -37,11 +38,11 @@ export default function ApprovalDashboardPage() {
   const [sheetSearch, setSheetSearch] = useState('');
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [cancellingItem, setCancellingItem] = useState<any | null>(null);
+  const [approvingItem, setApprovingItem] = useState<any | null>(null);
 
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
   const [isBulkApproving, setIsBulkApproving] = useState(false);
 
   const fetchDashboard = async () => {
@@ -63,24 +64,6 @@ export default function ApprovalDashboardPage() {
       setError(getErrorMessage(err));
     } finally {
       setIsLoading(false);
-    }
-  };
-
-  const handleQuickApprove = async (req: any) => {
-    try {
-      setActionLoadingId(req.id);
-      setError(null);
-      await apiClient.post(`/approvals/${req.id}/decide`, {
-        decision: 'APPROVE',
-        decisionReason: 'CLINICAL_VERIFIED_PRICING_CLEARED',
-        officerNotes: 'Medically cross-verified and commercially approved for order fulfillment',
-      });
-      setSuccessMsg(`Lead ${req.lead?.leadCode || req.leadId?.slice(0, 8)} approved and moved to Billing Queue!`);
-      fetchDashboard();
-    } catch (err: any) {
-      setError(getErrorMessage(err));
-    } finally {
-      setActionLoadingId(null);
     }
   };
 
@@ -497,10 +480,10 @@ export default function ApprovalDashboardPage() {
                             <Button
                               variant="primary"
                               size="sm"
-                              onClick={() => handleQuickApprove(req)}
-                              isLoading={actionLoadingId === req.id}
+                              onClick={() => setApprovingItem(req)}
                               className="bg-emerald-700 hover:bg-emerald-800 text-white font-medium text-xs px-2 py-1 h-7"
                               icon={<CheckCircle2 className="h-3 w-3" />}
+                              title="Open Order Box to review/edit details and approve for Billing"
                             >
                               Approve
                             </Button>
@@ -589,6 +572,21 @@ export default function ApprovalDashboardPage() {
         approvalItem={cancellingItem}
         onSuccess={() => {
           setSuccessMsg('Deal cancelled in verification. Follow-up routed to salesperson successfully!');
+          fetchDashboard();
+        }}
+      />
+
+      {/* Same Disease-First Order Box pre-filled for Confirmation Team Verification & Approval */}
+      <CreateOrderModal
+        isOpen={Boolean(approvingItem)}
+        onClose={() => setApprovingItem(null)}
+        approvalRequest={approvingItem}
+        lead={approvingItem?.lead}
+        existingOrder={approvingItem?.order}
+        onOrderCreated={(order) => {
+          setSuccessMsg(
+            `Order ${order?.orderNumber || approvingItem?.lead?.leadCode || ''} verified, approved & released to Billing Queue!`,
+          );
           fetchDashboard();
         }}
       />

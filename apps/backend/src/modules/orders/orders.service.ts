@@ -1146,11 +1146,23 @@ export class OrdersService {
         dto.pincode ||
         dto.alternatePhone
       ) {
+        let safePhoneToUpdate: string | undefined = undefined;
+        const trimmedPhone = dto.phoneNumber?.trim();
+        if (trimmedPhone && trimmedPhone !== order.customer?.phoneNumber) {
+          const conflicting = await tx.customer.findFirst({
+            where: { phoneNumber: trimmedPhone, id: { not: order.customerId } },
+            select: { id: true },
+          });
+          if (!conflicting) {
+            safePhoneToUpdate = trimmedPhone;
+          }
+        }
+
         await tx.customer.update({
           where: { id: order.customerId },
           data: {
             fullName: dto.customerName?.trim() || undefined,
-            phoneNumber: dto.phoneNumber?.trim() || undefined,
+            phoneNumber: safePhoneToUpdate,
             alternatePhone: dto.alternatePhone?.trim() || undefined,
             address: dto.shippingAddress?.trim() || undefined,
             city: dto.city?.trim() || undefined,
@@ -1172,8 +1184,10 @@ export class OrdersService {
           where: { orderId: order.id },
         });
 
-        // Fetch products and calculate per-item GST-inclusive totals
+        // Fetch products (by UUID id or SKU) and calculate per-item GST totals
         let newSubtotal = 0;
+        const isUuid = (str: string) =>
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(str);
         const rawUpdateLines: Array<{
           productId: string;
           quantity: number;
@@ -1184,9 +1198,29 @@ export class OrdersService {
         }> = [];
 
         for (const itemDto of dto.items) {
-          const product = await tx.product.findUnique({
-            where: { id: itemDto.productId },
-          });
+          let product = isUuid(itemDto.productId)
+            ? await tx.product.findUnique({ where: { id: itemDto.productId } })
+            : await tx.product.findFirst({ where: { sku: itemDto.productId } });
+
+          if (!product && /^MEL-[A-Z0-9-]+$/i.test(itemDto.productId)) {
+            let defaultCategory = await tx.productCategory.findFirst();
+            if (!defaultCategory) {
+              defaultCategory = await tx.productCategory.create({
+                data: { name: 'Ayurvedic Formulations', description: 'Standard Formulations' },
+              });
+            }
+            product = await tx.product.create({
+              data: {
+                sku: itemDto.productId,
+                name: itemDto.dosageInstructions?.replace(/^Prescribed for /, '') || 'Ayurvedic Formulation',
+                sellingPrice: itemDto.unitPrice || 1850,
+                mrpPrice: (itemDto.unitPrice || 1850) * 1.25,
+                categoryId: defaultCategory.id,
+                isActive: true,
+              },
+            });
+          }
+
           if (!product) {
             throw new NotFoundException(`Product with ID ${itemDto.productId} not found`);
           }

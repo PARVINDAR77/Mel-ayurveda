@@ -11,6 +11,7 @@ import { EditOrderModal } from '../../../components/orders/edit-order-modal';
 import { DecideOrderModal } from '../../../components/orders/decide-order-modal';
 import { ApprovalCancellationModal } from '../../../components/approval/approval-cancellation-modal';
 import { PendingSheetImportModal } from '../../../components/approval/pending-sheet-import-modal';
+import { CreateOrderModal } from '../../../components/sales/create-order-modal';
 import { resolvePendingSheetCellValue } from '../../../lib/pending-sheet-utils';
 import { ExportButton } from '../../../components/ui/export-button';
 import { runBulkBatch } from '../../../hooks/use-bulk-selection';
@@ -79,6 +80,7 @@ export default function ApprovalQueuePage() {
 
   // Client Cancellation & Follow-Up Modal
   const [cancellingItem, setCancellingItem] = useState<any | null>(null);
+  const [approvingItem, setApprovingItem] = useState<any | null>(null);
   const [isBulkRunning, setIsBulkRunning] = useState(false);
 
   const handleBulkClaim = async (selected: any[], clear: () => void) => {
@@ -263,10 +265,10 @@ export default function ApprovalQueuePage() {
           <Button
             variant="primary"
             size="sm"
-            onClick={() => handleQuickApprove(item)}
-            isLoading={isDeciding}
+            onClick={() => setApprovingItem(item)}
             className="bg-emerald-700 hover:bg-emerald-800 text-white font-medium text-[11px] px-2.5 py-1 h-7 whitespace-nowrap shrink-0"
             icon={<CheckCircle2 className="h-3 w-3" />}
+            title="Open Order Box to review/edit details and approve for Billing"
           >
             Approve
           </Button>
@@ -1340,6 +1342,21 @@ export default function ApprovalQueuePage() {
             `Imported ${result.importedCount} row(s) from "${result.fileName}" with ${result.headers.length} dynamic Excel columns!`,
           );
           setViewMode('SHEET');
+          fetchQueue();
+        }}
+      />
+
+      {/* Same Disease-First Order Box pre-filled for Confirmation Team Verification & Approval */}
+      <CreateOrderModal
+        isOpen={Boolean(approvingItem)}
+        onClose={() => setApprovingItem(null)}
+        approvalRequest={approvingItem}
+        lead={approvingItem?.lead}
+        existingOrder={approvingItem?.order}
+        onOrderCreated={(order) => {
+          setSuccessMsg(
+            `Order ${order?.orderNumber || approvingItem?.lead?.leadCode || ''} verified, approved & released to Billing Queue!`,
+          );
           fetchQueue();
         }}
       />

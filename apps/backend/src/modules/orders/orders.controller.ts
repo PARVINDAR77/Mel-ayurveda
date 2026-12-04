@@ -29,7 +29,13 @@ export class OrdersController {
   constructor(private readonly ordersService: OrdersService) {}
 
   @Post('draft')
-  @Roles(RoleType.SUPER_ADMIN, RoleType.SALESPERSON, RoleType.MANAGEMENT, RoleType.FOLLOWUP_EXECUTIVE)
+  @Roles(
+    RoleType.SUPER_ADMIN,
+    RoleType.SALESPERSON,
+    RoleType.MANAGEMENT,
+    RoleType.FOLLOWUP_EXECUTIVE,
+    RoleType.APPROVAL_OFFICER,
+  )
   @ApiOperation({
     summary:
       'Create a draft order for a verified customer with Ayurvedic formulations and dosage instructions',
