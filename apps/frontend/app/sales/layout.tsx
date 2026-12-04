@@ -13,11 +13,11 @@ function SalesScopeGuard({ children }: { children: React.ReactNode }) {
   const router = useRouter();
 
   const cleanPath = (pathname || '').split('?')[0];
-  // Block SALESPERSON from Resell Team Desk (/sales/customer-care) unless explicitly granted FOLLOWUP_CARE extra right.
+  // Block SALESPERSON from Resell Team Desk & Calling Workspace unless explicitly granted FOLLOWUP_CARE extra right.
   // Note: /sales/customer-care/history (Client History) remains accessible to SALESPERSON.
   const isBlockedResellDesk =
     user?.role === 'SALESPERSON' &&
-    cleanPath === '/sales/customer-care' &&
+    (cleanPath === '/sales/customer-care' || cleanPath === '/sales/customer-care/calling') &&
     !(Array.isArray(user.extraPermissions) && user.extraPermissions.includes('FOLLOWUP_CARE'));
 
   useEffect(() => {

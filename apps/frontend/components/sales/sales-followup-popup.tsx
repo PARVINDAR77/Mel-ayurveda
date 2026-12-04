@@ -77,6 +77,7 @@ export function SalesFollowUpPopup() {
   const isSalesSection = cleanPath === '/sales' || cleanPath.startsWith('/sales/');
   const isResellDeskRoute =
     cleanPath === '/sales/customer-care' ||
+    cleanPath === '/sales/customer-care/calling' ||
     (cleanPath.startsWith('/sales/customer-care/') && user?.role === 'FOLLOWUP_EXECUTIVE');
 
   // Strict route + role scope: Sales Panel gets ONLY SALES follow-ups; Resell Team gets ONLY RESELL follow-ups
@@ -332,7 +333,7 @@ export function SalesFollowUpPopup() {
               }}
               className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer"
             >
-              <span>{isResell ? 'Open Resell Desk' : 'Open Calling'}</span>
+              <span>{isResell ? 'Open Resell Calling' : 'Open Calling'}</span>
               <ExternalLink className="w-3 h-3" />
             </button>
           </div>

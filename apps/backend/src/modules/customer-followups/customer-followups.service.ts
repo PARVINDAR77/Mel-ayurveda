@@ -448,17 +448,37 @@ export class CustomerFollowupsService {
         },
       });
 
-      // 2. Update follow-up record
-      const nextStatus = nextDate
-        ? CustomerFollowUpStatus.RESCHEDULED
-        : CustomerFollowUpStatus.COMPLETED;
+      // 2. Determine next status cleanly by outcome & next follow-up date
+      const upperDisp = dto.disposition.trim().toUpperCase();
+      let nextStatus: CustomerFollowUpStatus;
+      if (nextDate) {
+        nextStatus = CustomerFollowUpStatus.RESCHEDULED;
+      } else if (upperDisp === 'NOT_INTERESTED' || upperDisp === 'INVALID_NUMBER') {
+        nextStatus = CustomerFollowUpStatus.CANCELLED;
+      } else if (
+        upperDisp === 'NO_ANSWER' ||
+        upperDisp === 'BUSY_CALL_LATER' ||
+        upperDisp === 'FOLLOW_UP_REQUIRED' ||
+        upperDisp === 'CONNECTED_REFILL_NEEDED' ||
+        upperDisp === 'CONNECTED_CONCERN'
+      ) {
+        nextStatus = CustomerFollowUpStatus.IN_PROGRESS;
+      } else {
+        nextStatus = CustomerFollowUpStatus.COMPLETED;
+      }
 
       const updatedFollowUp = await tx.customerFollowUp.update({
         where: { id: followUp.id },
         data: {
           status: nextStatus,
-          completedAt: new Date(),
+          completedAt:
+            nextStatus === CustomerFollowUpStatus.COMPLETED ||
+            nextStatus === CustomerFollowUpStatus.CANCELLED
+              ? new Date()
+              : null,
           scheduledTime: nextDate || followUp.scheduledTime,
+          // CRITICAL: Reset reminderTriggeredAt whenever rescheduled so live exact-time popup fires again!
+          ...(nextDate ? { reminderTriggeredAt: null } : {}),
         },
       });
 

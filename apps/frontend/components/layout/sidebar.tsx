@@ -197,6 +197,7 @@ function SidebarContent({ onClose }: SidebarProps) {
             title: 'Resell Team',
             items: [
               { href: '/sales/customer-care', label: 'Resell Team Desk', icon: HeartHandshake },
+              { href: '/sales/customer-care/calling', label: 'Calling Workspace', icon: PhoneCall },
               { href: '/sales/customer-care/history', label: 'Client History', icon: History },
             ],
           },
@@ -444,6 +445,7 @@ function SidebarContent({ onClose }: SidebarProps) {
                     item.href !== '/management' &&
                     item.href !== '/approval' &&
                     item.href !== '/sales' &&
+                    item.href !== '/sales/customer-care' &&
                     item.href !== '/billing' &&
                     pathname?.startsWith(`${item.href}/`)
                   ) {

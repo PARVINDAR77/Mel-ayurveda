@@ -590,23 +590,40 @@ export class FollowUpsService {
           assignedTo: {
             select: { id: true, employeeCode: true, firstName: true, lastName: true },
           },
+          logs: {
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+            select: {
+              patientFeedback: true,
+              consultationNotes: true,
+              disposition: true,
+            },
+          },
         },
       });
 
       for (const c of careDue) {
+        const latestLog = Array.isArray((c as any).logs) ? (c as any).logs[0] : null;
+        const freshNote =
+          latestLog?.patientFeedback?.trim() ||
+          latestLog?.consultationNotes?.trim() ||
+          c.adminDirectives ||
+          c.campaignObjective ||
+          'Scheduled Resell / Care Call';
+
         results.push({
           kind: 'CUSTOMER_FOLLOWUP',
           id: c.id,
           scheduledTime: c.scheduledTime,
           status: c.status,
-          reminderNotes: c.adminDirectives || c.campaignObjective || 'Scheduled Resell / Care Call',
+          reminderNotes: freshNote,
           customerId: c.customerId,
           customerName: c.customer?.fullName || 'Patient',
           phoneNumber: c.customer?.phoneNumber || '',
           referenceCode: c.customer?.customerCode || '',
           subtitle: c.campaignObjective || 'Resell Team Follow-Up',
           assignedTo: c.assignedTo,
-          targetLink: '/sales/customer-care',
+          targetLink: `/sales/customer-care/calling?followUpId=${c.id}`,
           agendaLink: '/sales/customer-care',
         });
       }
@@ -718,7 +735,7 @@ export class FollowUpsService {
           title: `⏰ Resell Follow-Up Due: ${item.customer?.fullName || 'Patient'}`,
           message: `${item.customer?.phoneNumber ? `Ph: ${item.customer.phoneNumber} • ` : ''}${item.campaignObjective || 'Scheduled care callback'}`,
           type: NotificationType.URGENT,
-          link: '/sales/customer-care',
+          link: `/sales/customer-care/calling?followUpId=${item.id}`,
         });
         fired += 1;
       } catch (err) {

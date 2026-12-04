@@ -230,7 +230,23 @@ export default function CustomerCareFollowUpPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <Link
+            href={
+              selectedFollowUp?.id
+                ? `/sales/customer-care/calling?followUpId=${selectedFollowUp.id}`
+                : '/sales/customer-care/calling'
+            }
+          >
+            <Button
+              variant="primary"
+              size="sm"
+              className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold"
+              icon={<PhoneCall className="h-3.5 w-3.5" />}
+            >
+              Calling Workspace
+            </Button>
+          </Link>
           <ExportButton
             data={followUps}
             columns={customerCareExportColumns}

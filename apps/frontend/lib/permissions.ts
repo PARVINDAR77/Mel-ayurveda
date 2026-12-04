@@ -76,9 +76,9 @@ export const STAFF_PERMISSIONS: StaffPermissionMeta[] = [
     key: 'FOLLOWUP_CARE',
     label: 'Resell Team Desk',
     category: 'Patient Care & CRM',
-    description: 'Post-sales patient care calls, relief ratings, and refill orders',
+    description: 'Post-sales patient care calls, calling workspace, relief ratings, and refill orders',
     href: '/sales/customer-care',
-    routes: ['/sales/customer-care'],
+    routes: ['/sales/customer-care', '/sales/customer-care/calling'],
   },
   {
     key: 'CLIENT_HISTORY',
