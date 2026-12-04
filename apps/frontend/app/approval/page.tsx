@@ -16,7 +16,6 @@ import {
   ArrowRight,
   TrendingUp,
   Package,
-  Layers,
   FileCheck,
 } from 'lucide-react';
 
@@ -129,7 +128,7 @@ export default function ApprovalDashboardPage() {
       )}
 
       {/* KPI StatCards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <StatCard
           title="Pending Approvals"
           value={data?.queue?.totalPendingApproval ?? 0}
@@ -144,14 +143,6 @@ export default function ApprovalDashboardPage() {
           subtitle={`${data?.todayActivity?.approvalRate ?? 0}% sign-off rate`}
           icon={CheckCircle2}
           colorTheme="emerald"
-        />
-
-        <StatCard
-          title="Sign-Off Decisions"
-          value={data?.todayActivity?.totalDecidedToday ?? 0}
-          subtitle={`${data?.todayActivity?.rejectedToday ?? 0} rejected • ${data?.todayActivity?.sendBackToday ?? 0} returned`}
-          icon={Layers}
-          colorTheme="blue"
         />
 
         <StatCard
