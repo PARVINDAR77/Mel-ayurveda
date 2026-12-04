@@ -34,11 +34,17 @@ describe('FollowUpsService Unit Tests', () => {
       },
       followUp: {
         create: jest.fn(),
-        findMany: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
         findUnique: jest.fn(),
         update: jest.fn(),
         updateMany: jest.fn(),
         count: jest.fn(),
+      },
+      customerFollowUp: {
+        findMany: jest.fn().mockResolvedValue([]),
+        findUnique: jest.fn(),
+        update: jest.fn(),
+        updateMany: jest.fn(),
       },
       leadStatusHistory: {
         create: jest.fn(),
@@ -146,5 +152,58 @@ describe('FollowUpsService Unit Tests', () => {
     const completed = await service.completeFollowUp('fu-1', mockUserSales);
     expect(completed.status).toBe(FollowUpStatus.COMPLETED);
     expect(prisma.followUp.update).toHaveBeenCalled();
+  });
+
+  it('getDueFollowUps strictly isolates SALES vs RESELL scopes and filters by assignedToId even for SUPER_ADMIN', async () => {
+    const mockAdmin = {
+      ...mockUserSales,
+      id: 'admin-1',
+      role: RoleType.SUPER_ADMIN,
+    };
+
+    prisma.followUp.findMany.mockResolvedValue([
+      {
+        id: 'fu-admin-1',
+        leadId: 'lead-1',
+        scheduledTime: new Date(Date.now() - 60000),
+        status: FollowUpStatus.SCHEDULED,
+        reminderNotes: 'Admin test callback',
+        lead: { customerName: 'Test Client', phoneNumber: '9999999999', leadCode: 'MEL-L-1' },
+      },
+    ]);
+    prisma.customerFollowUp.findMany.mockResolvedValue([
+      {
+        id: 'cfu-admin-1',
+        customerId: 'cust-1',
+        scheduledTime: new Date(Date.now() - 60000),
+        status: 'PENDING',
+        campaignObjective: 'Refill check',
+        customer: { fullName: 'Resell Patient', phoneNumber: '8888888888', customerCode: 'MEL-C-1' },
+      },
+    ]);
+
+    // SALES scope: must query ONLY FollowUp with assignedToId = admin-1 and NEVER CustomerFollowUp
+    const salesDue = await service.getDueFollowUps(mockAdmin, 'SALES');
+    expect(prisma.followUp.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ assignedToId: 'admin-1' }),
+      }),
+    );
+    expect(prisma.customerFollowUp.findMany).not.toHaveBeenCalled();
+    expect(salesDue).toHaveLength(1);
+    expect(salesDue[0].kind).toBe('SALES_FOLLOWUP');
+
+    // RESELL scope: must query ONLY CustomerFollowUp with assignedToId = admin-1 and NEVER FollowUp
+    prisma.followUp.findMany.mockClear();
+    prisma.customerFollowUp.findMany.mockClear();
+    const resellDue = await service.getDueFollowUps(mockAdmin, 'RESELL');
+    expect(prisma.customerFollowUp.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ assignedToId: 'admin-1' }),
+      }),
+    );
+    expect(prisma.followUp.findMany).not.toHaveBeenCalled();
+    expect(resellDue).toHaveLength(1);
+    expect(resellDue[0].kind).toBe('CUSTOMER_FOLLOWUP');
   });
 });

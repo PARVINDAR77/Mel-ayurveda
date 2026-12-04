@@ -59,11 +59,14 @@ export class FollowUpsController {
     RoleType.MANAGEMENT,
   )
   @ApiOperation({
-    summary: 'List currently due/overdue follow-up reminders for live in-app popup alerting',
+    summary: 'List currently due/overdue follow-up reminders owned by the current user, strictly filtered by panel scope (SALES or RESELL)',
   })
   @ApiResponse({ status: 200, description: 'Due follow-ups returned' })
-  async getDueFollowUps(@CurrentUser() user: AuthenticatedUser) {
-    return this.followUpsService.getDueFollowUps(user);
+  async getDueFollowUps(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('scope') scope?: string,
+  ) {
+    return this.followUpsService.getDueFollowUps(user, scope);
   }
 
   @Get('all')

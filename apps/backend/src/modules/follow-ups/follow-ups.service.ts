@@ -495,21 +495,34 @@ export class FollowUpsService {
   }
 
   /**
-   * Returns currently DUE / OVERDUE uncompleted follow-ups for live popup alerts across Sales & Resell Team
+   * Returns currently DUE / OVERDUE uncompleted follow-ups strictly owned by `user.id`
+   * and strictly filtered to the active panel scope (`SALES` vs `RESELL`).
    */
-  async getDueFollowUps(user: AuthenticatedUser) {
+  async getDueFollowUps(user: AuthenticatedUser, rawScope?: string) {
     const now = new Date();
+    const upperScope = String(rawScope || '').trim().toUpperCase();
+    const scope: 'SALES' | 'RESELL' | 'AUTO' =
+      upperScope === 'SALES' || upperScope === 'RESELL' ? upperScope : 'AUTO';
+
     const isAdmin = user.role === RoleType.SUPER_ADMIN;
     const isSales = user.role === RoleType.SALESPERSON;
     const isResell = user.role === RoleType.FOLLOWUP_EXECUTIVE;
 
+    const allowSales =
+      (scope === 'SALES' || (scope === 'AUTO' && !isResell)) &&
+      (isSales || isAdmin || Boolean(user.extraPermissions?.includes('SALES_LEADS')));
+
+    const allowResell =
+      (scope === 'RESELL' || (scope === 'AUTO' && isResell)) &&
+      (isResell || isAdmin || Boolean(user.extraPermissions?.includes('FOLLOWUP_CARE')));
+
     const results: any[] = [];
 
-    // 1. Sales Lead Follow-Ups (FollowUp table)
-    if (isSales || isAdmin || user.extraPermissions?.includes('SALES_LEADS')) {
+    // 1. Panel 02: Sales Lead Follow-Ups (strictly owned by current user — even for SUPER_ADMIN)
+    if (allowSales) {
       const salesDue = await this.prisma.followUp.findMany({
         where: {
-          ...(isAdmin ? {} : { assignedToId: user.id }),
+          assignedToId: user.id,
           status: { in: [FollowUpStatus.SCHEDULED, FollowUpStatus.OVERDUE] },
           scheduledTime: { lte: now },
         },
@@ -554,11 +567,11 @@ export class FollowUpsService {
       }
     }
 
-    // 2. Resell Team / Customer Care Follow-Ups (CustomerFollowUp table)
-    if (isResell || isAdmin || user.extraPermissions?.includes('FOLLOWUP_CARE')) {
+    // 2. Panel 06: Resell Team / Customer Care Follow-Ups (strictly owned by current user — even for SUPER_ADMIN)
+    if (allowResell) {
       const careDue = await this.prisma.customerFollowUp.findMany({
         where: {
-          ...(isAdmin ? {} : { assignedToId: user.id }),
+          assignedToId: user.id,
           status: { in: [CustomerFollowUpStatus.PENDING, CustomerFollowUpStatus.RESCHEDULED] },
           scheduledTime: { lte: now },
         },

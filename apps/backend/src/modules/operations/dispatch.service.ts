@@ -894,7 +894,7 @@ export class DispatchService {
   private getRemarkInclude() {
     return {
       createdBy: {
-        select: { id: true, employeeCode: true, firstName: true, lastName: true },
+        select: { id: true, employeeCode: true, firstName: true, lastName: true, isActive: true },
       },
       shipment: {
         include: {
@@ -1071,12 +1071,24 @@ export class DispatchService {
   }
 
   /**
-   * Returns all currently DUE / OVERDUE uncompleted courier follow-ups for live popup alerting
+   * Returns currently DUE / OVERDUE uncompleted courier follow-ups strictly scoped to the current user
+   * (with fallback to orphaned reminders from deactivated creators for active MANAGEMENT staff).
    */
-  async getDueCourierRemarks() {
+  async getDueCourierRemarks(user: AuthenticatedUser) {
     const now = new Date();
+    const ownerWhere =
+      user?.role === RoleType.MANAGEMENT
+        ? {
+            OR: [
+              { createdById: user.id },
+              { createdBy: { isActive: false } },
+            ],
+          }
+        : { createdById: user.id };
+
     return this.prisma.shipmentRemark.findMany({
       where: {
+        ...ownerWhere,
         followUpAt: { lte: now },
         status: { in: [ShipmentRemarkStatus.OPEN, ShipmentRemarkStatus.REMINDER_SENT] },
       },
@@ -1239,15 +1251,8 @@ export class DispatchService {
 
     if (dueList.length === 0) return 0;
 
-    // Fetch active MANAGEMENT (Courier Tracking) and SUPER_ADMIN recipients once
-    const teamUsers = await this.prisma.user.findMany({
-      where: {
-        role: { in: [RoleType.MANAGEMENT, RoleType.SUPER_ADMIN] },
-        isActive: true,
-      },
-      select: { id: true },
-    });
-    const teamIds = teamUsers.map((u) => u.id);
+    // Lazy fallback cache of active MANAGEMENT users ONLY if a remark creator was deactivated
+    let fallbackManagementIds: string[] | null = null;
 
     let fired = 0;
     for (const item of dueList) {
@@ -1271,7 +1276,23 @@ export class DispatchService {
       const orderNumber = item.shipment?.order?.orderNumber || '';
       const awb = item.shipment?.trackingAwb || '';
 
-      const recipients = [...new Set([item.createdById, ...teamIds].filter(Boolean))];
+      // Target strictly the staff member who scheduled the follow-up (never broadcast to SUPER_ADMIN or unrelated staff)
+      let recipients: string[] = [];
+      if (item.createdById && item.createdBy?.isActive !== false) {
+        recipients = [item.createdById];
+      } else {
+        if (fallbackManagementIds === null) {
+          const mgmtUsers = await this.prisma.user.findMany({
+            where: { role: RoleType.MANAGEMENT, isActive: true },
+            select: { id: true },
+          });
+          fallbackManagementIds = mgmtUsers.map((u) => u.id);
+        }
+        recipients = fallbackManagementIds;
+      }
+
+      if (recipients.length === 0) continue;
+
       try {
         await this.notificationsService.dispatchToUsers(recipients, {
           title: `⏰ Follow-Up Call Due: ${customerName} (${orderNumber || awb})`,

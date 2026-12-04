@@ -1,10 +1,9 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRouter, usePathname } from 'next/navigation';
 import { apiClient } from '../../lib/api-client';
 import { useAuth } from '../../context/auth-context';
-import { useNotifications } from '../../context/notification-context';
 import {
   BellRing,
   PhoneCall,
@@ -44,37 +43,94 @@ function playSalesFollowUpChime() {
   }
 }
 
+function readSessionSet(storageKey: string): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.sessionStorage.getItem(storageKey);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function writeSessionSet(storageKey: string, set: Set<string>) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(storageKey, JSON.stringify(Array.from(set).slice(-100)));
+  } catch {
+    // Ignore storage quota / private-mode restrictions
+  }
+}
+
 export function SalesFollowUpPopup() {
   const { user, isAuthenticated } = useAuth();
-  const { activeToast } = useNotifications();
   const router = useRouter();
+  const pathname = usePathname();
 
   const [dueItems, setDueItems] = useState<any[]>([]);
   const [dismissedKeys, setDismissedKeys] = useState<Record<string, boolean>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const announcedKeysRef = useRef<Set<string>>(new Set());
 
+  const cleanPath = (pathname || '').split('?')[0];
+  const isSalesSection = cleanPath === '/sales' || cleanPath.startsWith('/sales/');
+  const isResellDeskRoute =
+    cleanPath === '/sales/customer-care' ||
+    (cleanPath.startsWith('/sales/customer-care/') && user?.role === 'FOLLOWUP_EXECUTIVE');
+
+  // Strict route + role scope: Sales Panel gets ONLY SALES follow-ups; Resell Team gets ONLY RESELL follow-ups
+  const activeScope: 'SALES' | 'RESELL' | null = !isSalesSection
+    ? null
+    : user?.role === 'FOLLOWUP_EXECUTIVE' || isResellDeskRoute
+    ? 'RESELL'
+    : 'SALES';
+
+  const dismissedStorageKey =
+    user?.id && activeScope ? `mel_followup_dismissed_${user.id}_${activeScope}` : '';
+  const announcedStorageKey =
+    user?.id && activeScope ? `mel_followup_announced_${user.id}_${activeScope}` : '';
+
+  useEffect(() => {
+    if (!dismissedStorageKey || !announcedStorageKey) {
+      setDismissedKeys({});
+      announcedKeysRef.current = new Set();
+      return;
+    }
+    const savedDismissed = readSessionSet(dismissedStorageKey);
+    const map: Record<string, boolean> = {};
+    savedDismissed.forEach((k) => {
+      map[k] = true;
+    });
+    setDismissedKeys(map);
+    announcedKeysRef.current = readSessionSet(announcedStorageKey);
+  }, [dismissedStorageKey, announcedStorageKey]);
+
   const canPollFollowUps =
+    Boolean(activeScope) &&
     isAuthenticated &&
     Boolean(user) &&
-    (user?.role === 'SALESPERSON' ||
-      user?.role === 'FOLLOWUP_EXECUTIVE' ||
-      user?.role === 'SUPER_ADMIN' ||
-      (Array.isArray(user?.extraPermissions) &&
-        (user.extraPermissions.includes('SALES_LEADS') ||
-          user.extraPermissions.includes('FOLLOWUP_CARE'))));
+    (activeScope === 'SALES'
+      ? user?.role === 'SALESPERSON' ||
+        user?.role === 'SUPER_ADMIN' ||
+        (Array.isArray(user?.extraPermissions) && user.extraPermissions.includes('SALES_LEADS'))
+      : user?.role === 'FOLLOWUP_EXECUTIVE' ||
+        user?.role === 'SUPER_ADMIN' ||
+        (Array.isArray(user?.extraPermissions) && user.extraPermissions.includes('FOLLOWUP_CARE')));
 
   const fetchDue = useCallback(async () => {
-    if (!canPollFollowUps) return;
+    if (!canPollFollowUps || !activeScope) return;
     try {
-      const res = await apiClient.get('/follow-ups/due');
-      setDueItems(Array.isArray(res.data) ? res.data : []);
+      const res = await apiClient.get(`/follow-ups/due?scope=${activeScope}`);
+      const raw: any[] = Array.isArray(res.data) ? res.data : [];
+      const expectedKind = activeScope === 'RESELL' ? 'CUSTOMER_FOLLOWUP' : 'SALES_FOLLOWUP';
+      setDueItems(raw.filter((it) => it.kind === expectedKind));
     } catch {
       // Quiet fail on transient network issues
     }
-  }, [canPollFollowUps]);
+  }, [canPollFollowUps, activeScope]);
 
-  // Poll every 10 seconds for exact-time popup triggering
+  // Poll every 10 seconds strictly while inside the matching panel
   useEffect(() => {
     if (!canPollFollowUps) {
       setDueItems([]);
@@ -86,12 +142,19 @@ export function SalesFollowUpPopup() {
     return () => clearInterval(timer);
   }, [canPollFollowUps, fetchDue]);
 
-  // Also trigger instant fetch whenever an URGENT SSE notification arrives
+  // Instant refresh when a matching panel follow-up SSE notification arrives
   useEffect(() => {
-    if (canPollFollowUps && activeToast?.type === 'URGENT') {
-      fetchDue();
-    }
-  }, [canPollFollowUps, activeToast, fetchDue]);
+    if (!canPollFollowUps || !activeScope) return;
+    const handleReminderDue = (e: Event) => {
+      const panel = (e as CustomEvent)?.detail?.panel;
+      if (panel === activeScope) {
+        fetchDue();
+      }
+    };
+    window.addEventListener('melayurveda:followup-reminder-due', handleReminderDue);
+    return () =>
+      window.removeEventListener('melayurveda:followup-reminder-due', handleReminderDue);
+  }, [canPollFollowUps, activeScope, fetchDue]);
 
   const activeItems = dueItems.filter((item) => {
     const key = `${item.kind}_${item.id}_${item.scheduledTime || ''}`;
@@ -101,13 +164,16 @@ export function SalesFollowUpPopup() {
   const current = activeItems[0] || null;
 
   useEffect(() => {
-    if (!current) return;
+    if (!canPollFollowUps || !current) return;
     const key = `${current.kind}_${current.id}_${current.scheduledTime || ''}`;
     if (!announcedKeysRef.current.has(key)) {
       announcedKeysRef.current.add(key);
+      if (announcedStorageKey) {
+        writeSessionSet(announcedStorageKey, announcedKeysRef.current);
+      }
       playSalesFollowUpChime();
     }
-  }, [current]);
+  }, [canPollFollowUps, current, announcedStorageKey]);
 
   if (!canPollFollowUps || !current) return null;
 
@@ -118,7 +184,13 @@ export function SalesFollowUpPopup() {
     : 0;
 
   const handleDismiss = () => {
-    setDismissedKeys((prev) => ({ ...prev, [currentKey]: true }));
+    setDismissedKeys((prev) => {
+      const next = { ...prev, [currentKey]: true };
+      if (dismissedStorageKey) {
+        writeSessionSet(dismissedStorageKey, new Set(Object.keys(next).filter((k) => next[k])));
+      }
+      return next;
+    });
   };
 
   const handleComplete = async () => {
@@ -153,11 +225,7 @@ export function SalesFollowUpPopup() {
     }
   };
 
-  // Avoid overlapping CourierFollowUpPopup (bottom-right) for SUPER_ADMIN
-  const positionClass =
-    user?.role === 'SUPER_ADMIN'
-      ? 'fixed bottom-5 left-4 sm:left-6'
-      : 'fixed bottom-5 right-4 sm:right-6';
+  const positionClass = 'fixed bottom-5 right-4 sm:right-6';
 
   return (
     <div
@@ -173,7 +241,7 @@ export function SalesFollowUpPopup() {
             </span>
             <BellRing className="w-4 h-4 shrink-0 text-amber-300 animate-bounce" />
             <span className="text-xs font-black uppercase tracking-wider truncate">
-              {isResell ? 'Resell Follow-Up Due' : 'Live Follow-Up Callback'}
+              {isResell ? 'Resell Team Follow-Up' : 'Sales Follow-Up Callback'}
             </span>
             {activeItems.length > 1 && (
               <span className="px-1.5 py-0.5 rounded-full bg-white/20 text-[10px] font-extrabold shrink-0">

@@ -249,11 +249,21 @@ export class NotificationsService {
     }
 
     if (user && (user.role === RoleType.SUPER_ADMIN || user.role === RoleType.MANAGEMENT)) {
+      const courierDueWhere =
+        user.role === RoleType.MANAGEMENT
+          ? {
+              OR: [{ createdById: userId }, { createdBy: { isActive: false } }],
+              followUpAt: { lte: new Date() },
+              status: { in: ['OPEN', 'REMINDER_SENT'] as any },
+            }
+          : {
+              createdById: userId,
+              followUpAt: { lte: new Date() },
+              status: { in: ['OPEN', 'REMINDER_SENT'] as any },
+            };
+
       const dueFollowUpsCount = await this.prisma.shipmentRemark.count({
-        where: {
-          followUpAt: { lte: new Date() },
-          status: { in: ['OPEN', 'REMINDER_SENT'] as any },
-        },
+        where: courierDueWhere,
       });
 
       if (dueFollowUpsCount > 0) {

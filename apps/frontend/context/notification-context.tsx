@@ -68,6 +68,21 @@ function playNotificationChime() {
   }
 }
 
+function detectFollowUpReminderPanel(
+  notif: NotificationItem,
+): 'COURIER' | 'SALES' | 'RESELL' | null {
+  if (notif.type !== 'URGENT') return null;
+  const link = notif.link || '';
+  const title = notif.title || '';
+  if (link.startsWith('/management/follow-ups')) return 'COURIER';
+  if (link.startsWith('/sales/customer-care')) return 'RESELL';
+  if (link.startsWith('/sales/calling') || link.startsWith('/sales/follow-ups')) return 'SALES';
+  if (title.startsWith('⏰')) {
+    return title.toLowerCase().includes('resell') ? 'RESELL' : 'SALES';
+  }
+  return null;
+}
+
 export function NotificationProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
   const router = useRouter();
@@ -160,7 +175,17 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
                 }));
               }
 
-              triggerToast(newNotif);
+              // Scheduled follow-up reminders are sounded & rendered exclusively by the matching panel's popup
+              const followUpPanel = detectFollowUpReminderPanel(newNotif);
+              if (followUpPanel) {
+                window.dispatchEvent(
+                  new CustomEvent('melayurveda:followup-reminder-due', {
+                    detail: { panel: followUpPanel, notification: newNotif },
+                  }),
+                );
+              } else {
+                triggerToast(newNotif);
+              }
             }
           } catch {
             // Ignore heartbeat or non-json message

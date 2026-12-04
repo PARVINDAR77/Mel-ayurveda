@@ -5,6 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '../../context/auth-context';
 import { RoleGuard } from '../../components/auth/role-guard';
 import { AppLayout } from '../../components/layout/app-layout';
+import { SalesFollowUpPopup } from '../../components/sales/sales-followup-popup';
 
 function SalesScopeGuard({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
@@ -42,7 +43,10 @@ export default function SalesLayout({ children }: { children: React.ReactNode })
   return (
     <RoleGuard allowedRoles={['SUPER_ADMIN', 'SALESPERSON', 'FOLLOWUP_EXECUTIVE']}>
       <SalesScopeGuard>
-        <AppLayout title={title}>{children}</AppLayout>
+        <AppLayout title={title}>
+          <SalesFollowUpPopup />
+          {children}
+        </AppLayout>
       </SalesScopeGuard>
     </RoleGuard>
   );

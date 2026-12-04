@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRouter, usePathname } from 'next/navigation';
 import { apiClient } from '../../lib/api-client';
 import { useAuth } from '../../context/auth-context';
 import {
@@ -43,16 +43,61 @@ function playFollowUpAlarmChime() {
   }
 }
 
+function readSessionSet(storageKey: string): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.sessionStorage.getItem(storageKey);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function writeSessionSet(storageKey: string, set: Set<string>) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(storageKey, JSON.stringify(Array.from(set).slice(-100)));
+  } catch {
+    // Ignore storage quota / private-mode restrictions
+  }
+}
+
 export function CourierFollowUpPopup() {
   const { user, isAuthenticated } = useAuth();
   const router = useRouter();
+  const pathname = usePathname();
 
   const [dueReminders, setDueReminders] = useState<any[]>([]);
   const [dismissedKeys, setDismissedKeys] = useState<Record<string, boolean>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const announcedKeysRef = useRef<Set<string>>(new Set());
 
+  const cleanPath = (pathname || '').split('?')[0];
+  const isCourierTrackingRoute =
+    cleanPath === '/management' || cleanPath.startsWith('/management/');
+
+  const dismissedStorageKey = user?.id ? `mel_courier_dismissed_${user.id}` : '';
+  const announcedStorageKey = user?.id ? `mel_courier_announced_${user.id}` : '';
+
+  // Hydrate dismissed & already-rung keys from sessionStorage so navigating sub-pages never re-rings
+  useEffect(() => {
+    if (!dismissedStorageKey || !announcedStorageKey) {
+      setDismissedKeys({});
+      announcedKeysRef.current = new Set();
+      return;
+    }
+    const savedDismissed = readSessionSet(dismissedStorageKey);
+    const map: Record<string, boolean> = {};
+    savedDismissed.forEach((k) => {
+      map[k] = true;
+    });
+    setDismissedKeys(map);
+    announcedKeysRef.current = readSessionSet(announcedStorageKey);
+  }, [dismissedStorageKey, announcedStorageKey]);
+
   const canPollCourierReminders =
+    isCourierTrackingRoute &&
     isAuthenticated &&
     Boolean(user) &&
     (user?.role === 'MANAGEMENT' ||
@@ -79,8 +124,22 @@ export function CourierFollowUpPopup() {
     }
 
     fetchDueReminders();
-    const timer = setInterval(fetchDueReminders, 10000); // Poll every 10 seconds for exact-time popup
+    const timer = setInterval(fetchDueReminders, 10000); // Poll every 10 seconds inside Courier Tracking only
     return () => clearInterval(timer);
+  }, [canPollCourierReminders, fetchDueReminders]);
+
+  // Trigger instant refresh when a Courier Tracking follow-up SSE arrives
+  useEffect(() => {
+    if (!canPollCourierReminders) return;
+    const handleReminderDue = (e: Event) => {
+      const panel = (e as CustomEvent)?.detail?.panel;
+      if (panel === 'COURIER') {
+        fetchDueReminders();
+      }
+    };
+    window.addEventListener('melayurveda:followup-reminder-due', handleReminderDue);
+    return () =>
+      window.removeEventListener('melayurveda:followup-reminder-due', handleReminderDue);
   }, [canPollCourierReminders, fetchDueReminders]);
 
   const activeReminders = dueReminders.filter((item) => {
@@ -90,15 +149,18 @@ export function CourierFollowUpPopup() {
 
   const current = activeReminders[0] || null;
 
-  // Trigger audio chime once per newly surfaced reminder key
+  // Trigger audio chime once per newly surfaced reminder key (persisted in sessionStorage)
   useEffect(() => {
-    if (!current) return;
+    if (!canPollCourierReminders || !current) return;
     const key = `${current.id}_${current.followUpAt || ''}`;
     if (!announcedKeysRef.current.has(key)) {
       announcedKeysRef.current.add(key);
+      if (announcedStorageKey) {
+        writeSessionSet(announcedStorageKey, announcedKeysRef.current);
+      }
       playFollowUpAlarmChime();
     }
-  }, [current]);
+  }, [canPollCourierReminders, current, announcedStorageKey]);
 
   if (!canPollCourierReminders || !current) return null;
 
@@ -113,7 +175,13 @@ export function CourierFollowUpPopup() {
     : 0;
 
   const handleDismiss = () => {
-    setDismissedKeys((prev) => ({ ...prev, [currentKey]: true }));
+    setDismissedKeys((prev) => {
+      const next = { ...prev, [currentKey]: true };
+      if (dismissedStorageKey) {
+        writeSessionSet(dismissedStorageKey, new Set(Object.keys(next).filter((k) => next[k])));
+      }
+      return next;
+    });
   };
 
   const handleComplete = async () => {
@@ -154,7 +222,7 @@ export function CourierFollowUpPopup() {
             </span>
             <BellRing className="w-4 h-4 shrink-0 animate-bounce" />
             <span className="text-xs font-black uppercase tracking-wider truncate">
-              Live Follow-Up Reminder
+              Courier Tracking Follow-Up
             </span>
             {activeReminders.length > 1 && (
               <span className="px-1.5 py-0.5 rounded-full bg-white/25 text-[10px] font-extrabold shrink-0">

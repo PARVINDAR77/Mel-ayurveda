@@ -5,6 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { RoleGuard } from '../../components/auth/role-guard';
 import { AppLayout } from '../../components/layout/app-layout';
 import { CourierClientHistoryTrigger } from '../../components/operations/courier-client-history-modal';
+import { CourierFollowUpPopup } from '../../components/operations/courier-followup-popup';
 import { useAuth } from '../../context/auth-context';
 import { COURIER_TRACKING_ALLOWED_ROUTES } from '../../lib/permissions';
 
@@ -42,6 +43,7 @@ export default function ManagementLayout({ children }: { children: React.ReactNo
           title="Panel 05: Courier Tracking"
           headerAction={<CourierClientHistoryTrigger />}
         >
+          <CourierFollowUpPopup />
           {children}
         </AppLayout>
       </CourierTrackingScopeGuard>

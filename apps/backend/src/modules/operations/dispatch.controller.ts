@@ -179,10 +179,10 @@ export class DispatchController {
 
   @Get('remarks/due')
   @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
-  @ApiOperation({ summary: 'List currently due/overdue scheduled courier follow-up reminders for live popup' })
+  @ApiOperation({ summary: 'List currently due/overdue scheduled courier follow-up reminders owned by the current user for live popup' })
   @ApiResponse({ status: 200, description: 'Due follow-up reminders returned' })
-  async getDueCourierRemarks() {
-    return this.dispatchService.getDueCourierRemarks();
+  async getDueCourierRemarks(@CurrentUser() user: AuthenticatedUser) {
+    return this.dispatchService.getDueCourierRemarks(user);
   }
 
   @Get('remarks/stats')

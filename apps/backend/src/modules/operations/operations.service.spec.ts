@@ -87,6 +87,13 @@ describe('OperationsModule Unit Tests (Bundle 13)', () => {
       lead: {
         findMany: jest.fn().mockResolvedValue([]),
       },
+      shipmentRemark: {
+        findMany: jest.fn().mockResolvedValue([]),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      user: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       auditLog: {
         create: jest.fn(),
       },
@@ -273,6 +280,62 @@ describe('OperationsModule Unit Tests (Bundle 13)', () => {
       expect(res.totalMatches).toBe(0);
       expect(res.clients).toEqual([]);
       expect(prisma.customer.findMany).not.toHaveBeenCalled();
+    });
+
+    it('getDueCourierRemarks strictly scopes reminders to current user (preventing cross-panel/admin leakage)', async () => {
+      const mockAdmin = {
+        ...mockUserMgmt,
+        id: 'admin-1',
+        role: RoleType.SUPER_ADMIN,
+      };
+
+      await dispatchService.getDueCourierRemarks(mockAdmin);
+      expect(prisma.shipmentRemark.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            createdById: 'admin-1',
+          }),
+        }),
+      );
+
+      prisma.shipmentRemark.findMany.mockClear();
+      await dispatchService.getDueCourierRemarks(mockUserMgmt);
+      expect(prisma.shipmentRemark.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            OR: [{ createdById: mockUserMgmt.id }, { createdBy: { isActive: false } }],
+          }),
+        }),
+      );
+    });
+
+    it('processDueCourierReminders dispatches SSE only to the creator and never broadcasts to SUPER_ADMIN', async () => {
+      mockNotifications.dispatchToUsers.mockClear();
+      prisma.shipmentRemark.findMany.mockResolvedValue([
+        {
+          id: 'rem-99',
+          createdById: 'user-mgt-1',
+          createdBy: { id: 'user-mgt-1', isActive: true },
+          remark: 'Call client at 4 PM for COD parcel',
+          shipment: {
+            trackingAwb: '36636310283710',
+            order: {
+              orderNumber: 'MEL-ORD-2026-00109',
+              customer: { fullName: 'Hareshbhai', phoneNumber: '8000004445' },
+            },
+          },
+        },
+      ]);
+
+      const fired = await dispatchService.processDueCourierReminders();
+      expect(fired).toBe(1);
+      expect(prisma.user.findMany).not.toHaveBeenCalled();
+      expect(mockNotifications.dispatchToUsers).toHaveBeenCalledWith(
+        ['user-mgt-1'],
+        expect.objectContaining({
+          link: '/management/follow-ups',
+        }),
+      );
     });
   });
 });

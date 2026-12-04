@@ -3,8 +3,6 @@ import './globals.css';
 import { AuthProvider } from '../context/auth-context';
 import { NotificationProvider } from '../context/notification-context';
 import { LiveNotificationToast } from '../components/layout/live-notification-toast';
-import { CourierFollowUpPopup } from '../components/operations/courier-followup-popup';
-import { SalesFollowUpPopup } from '../components/sales/sales-followup-popup';
 
 export const metadata: Metadata = {
   title: 'MELAYURVEDA CRM – Enterprise Lead & Operations System',
@@ -25,8 +23,6 @@ export default function RootLayout({
         <AuthProvider>
           <NotificationProvider>
             <LiveNotificationToast />
-            <CourierFollowUpPopup />
-            <SalesFollowUpPopup />
             {children}
           </NotificationProvider>
         </AuthProvider>
