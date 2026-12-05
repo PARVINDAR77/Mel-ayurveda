@@ -7,6 +7,11 @@ import {
   computeMultiItemGstPreview,
   FrontendGstMode,
 } from '../../lib/gst-calculator';
+import {
+  isNonDelhiveryPaymentMode,
+  getPaymentModeLabel,
+  getPaymentModeShortLabel,
+} from '../../lib/payment-mode';
 import { Button } from '../ui/button';
 import {
   X,
@@ -915,13 +920,9 @@ export function CreateOrderModal({
             <div className="flex justify-between text-slate-600">
               <span>Payment Mode:</span>
               <span className="font-bold text-slate-900">
-                {paymentMode === 'CASH_ON_DELIVERY'
-                  ? 'Cash on Delivery (COD)'
-                  : paymentMode === 'FACE_TO_FACE'
-                  ? 'Face to Face'
-                  : paymentMode === 'HOLD'
+                {paymentMode === 'HOLD'
                   ? 'Order on Hold (Pending Confirmation)'
-                  : 'Prepaid'}
+                  : getPaymentModeLabel(paymentMode)}
               </span>
             </div>
             <div className="flex justify-between text-slate-600">
@@ -1477,37 +1478,39 @@ export function CreateOrderModal({
             
             {/* Logistics & Payment Options */}
             <div className="bg-slate-50/90 rounded-2xl p-4.5 border border-slate-200 space-y-4 shadow-xs">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h5 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
-                  <span>🚚</span> Payment Mode & Dispatch
+                  <span>🚚</span> Payment Mode &amp; Dispatch
                 </h5>
                 <span
                   className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
                     paymentMode === 'HOLD'
                       ? 'bg-amber-100 text-amber-900 border-amber-300'
+                      : isNonDelhiveryPaymentMode(paymentMode)
+                      ? 'bg-indigo-100 text-indigo-900 border-indigo-300'
                       : 'bg-emerald-100 text-emerald-900 border-emerald-300'
                   }`}
                 >
                   {paymentMode === 'CASH_ON_DELIVERY'
                     ? 'COD Selected'
-                    : paymentMode === 'FACE_TO_FACE'
-                    ? 'Face to Face'
+                    : isNonDelhiveryPaymentMode(paymentMode)
+                    ? `${getPaymentModeShortLabel(paymentMode)} • Label Only`
                     : paymentMode === 'HOLD'
                     ? 'Hold Order'
-                    : 'Prepaid'}
+                    : getPaymentModeShortLabel(paymentMode)}
                 </span>
               </div>
 
-              {/* 4-Button Payment Method Selector */}
+              {/* 6-Button Payment & Dispatch Method Selector */}
               <div>
                 <label className="text-[11px] font-bold text-slate-700 block mb-1.5">
-                  Payment Method <span className="text-red-500">*</span>
+                  Payment &amp; Dispatch Method <span className="text-red-500">*</span>
                 </label>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   <button
                     type="button"
                     onClick={() => setPaymentMode('CASH_ON_DELIVERY')}
-                    className={`py-2 px-2 rounded-xl text-xs font-bold transition-all text-center border flex items-center justify-center gap-1.5 shadow-xs ${
+                    className={`py-2 px-2 rounded-xl text-xs font-bold transition-all text-center border flex items-center justify-center gap-1.5 shadow-xs cursor-pointer ${
                       paymentMode === 'CASH_ON_DELIVERY'
                         ? 'bg-emerald-800 text-white border-emerald-900 ring-2 ring-emerald-600/40 shadow-emerald-900/20'
                         : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100 hover:text-slate-900'
@@ -1519,21 +1522,8 @@ export function CreateOrderModal({
 
                   <button
                     type="button"
-                    onClick={() => setPaymentMode('FACE_TO_FACE')}
-                    className={`py-2 px-2 rounded-xl text-xs font-bold transition-all text-center border flex items-center justify-center gap-1.5 shadow-xs ${
-                      paymentMode === 'FACE_TO_FACE'
-                        ? 'bg-emerald-800 text-white border-emerald-900 ring-2 ring-emerald-600/40 shadow-emerald-900/20'
-                        : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100 hover:text-slate-900'
-                    }`}
-                  >
-                    <span className="text-sm">🤝</span>
-                    <span className="leading-tight">Face to Face</span>
-                  </button>
-
-                  <button
-                    type="button"
                     onClick={() => setPaymentMode('PREPAID')}
-                    className={`py-2 px-2 rounded-xl text-xs font-bold transition-all text-center border flex items-center justify-center gap-1.5 shadow-xs ${
+                    className={`py-2 px-2 rounded-xl text-xs font-bold transition-all text-center border flex items-center justify-center gap-1.5 shadow-xs cursor-pointer ${
                       paymentMode === 'PREPAID'
                         ? 'bg-emerald-800 text-white border-emerald-900 ring-2 ring-emerald-600/40 shadow-emerald-900/20'
                         : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100 hover:text-slate-900'
@@ -1545,8 +1535,47 @@ export function CreateOrderModal({
 
                   <button
                     type="button"
+                    onClick={() => setPaymentMode('FACE_TO_FACE')}
+                    className={`py-2 px-2 rounded-xl text-xs font-bold transition-all text-center border flex items-center justify-center gap-1.5 shadow-xs cursor-pointer ${
+                      paymentMode === 'FACE_TO_FACE'
+                        ? 'bg-indigo-800 text-white border-indigo-900 ring-2 ring-indigo-600/40 shadow-indigo-900/20'
+                        : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100 hover:text-slate-900'
+                    }`}
+                  >
+                    <span className="text-sm">🤝</span>
+                    <span className="leading-tight">Face to Face</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMode('INDIAN_POST')}
+                    className={`py-2 px-2 rounded-xl text-xs font-bold transition-all text-center border flex items-center justify-center gap-1.5 shadow-xs cursor-pointer ${
+                      paymentMode === 'INDIAN_POST'
+                        ? 'bg-indigo-800 text-white border-indigo-900 ring-2 ring-indigo-600/40 shadow-indigo-900/20'
+                        : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100 hover:text-slate-900'
+                    }`}
+                  >
+                    <span className="text-sm">📮</span>
+                    <span className="leading-tight">Indian Post</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMode('NANDAN_COURIER')}
+                    className={`py-2 px-2 rounded-xl text-xs font-bold transition-all text-center border flex items-center justify-center gap-1.5 shadow-xs cursor-pointer ${
+                      paymentMode === 'NANDAN_COURIER'
+                        ? 'bg-indigo-800 text-white border-indigo-900 ring-2 ring-indigo-600/40 shadow-indigo-900/20'
+                        : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100 hover:text-slate-900'
+                    }`}
+                  >
+                    <span className="text-sm">📦</span>
+                    <span className="leading-tight">Nandan Courier</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setPaymentMode('HOLD')}
-                    className={`py-2 px-2 rounded-xl text-xs font-bold transition-all text-center border flex items-center justify-center gap-1.5 shadow-xs ${
+                    className={`py-2 px-2 rounded-xl text-xs font-bold transition-all text-center border flex items-center justify-center gap-1.5 shadow-xs cursor-pointer ${
                       paymentMode === 'HOLD'
                         ? 'bg-amber-700 text-white border-amber-800 ring-2 ring-amber-500/40 shadow-amber-900/20'
                         : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100 hover:text-slate-900'
@@ -1556,6 +1585,12 @@ export function CreateOrderModal({
                     <span className="leading-tight">Hold</span>
                   </button>
                 </div>
+
+                {isNonDelhiveryPaymentMode(paymentMode) && (
+                  <p className="mt-2 text-[11px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-1.5">
+                    ℹ️ No Delhivery AWB will be generated for <strong>{getPaymentModeShortLabel(paymentMode)}</strong>. When billed, only the Shipping Label &amp; GST Bill will be created for printing.
+                  </p>
+                )}
               </div>
 
               {/* Special Notes */}

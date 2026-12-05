@@ -25,6 +25,11 @@ import {
   invoiceToDelhiveryLabelRecord,
 } from '../../../components/billing/delhivery-shipping-label-document';
 import {
+  isNonDelhiveryPaymentMode,
+  getPaymentModeShortLabel,
+  getNonDelhiveryCarrierEmoji,
+} from '../../../lib/payment-mode';
+import {
   FileText,
   RefreshCw,
   Search,
@@ -410,10 +415,16 @@ function GSTInvoicingContent() {
       const res = await apiClient.post(`/invoices/generate/${selectedOrderForBilling.id}`, payload);
       const createdInvoice = res.data;
       const awb = createdInvoice?.shipment?.trackingAwb || createdInvoice?.order?.shipment?.trackingAwb;
+      const mode = selectedOrderForBilling?.paymentMode || createdInvoice?.order?.paymentMode;
+      const isNonDelhivery = Boolean(
+        createdInvoice?.nonDelhiveryMode || isNonDelhiveryPaymentMode(mode),
+      );
 
       setSuccessMsg(
         awb
           ? `GST Bill ${createdInvoice?.invoiceNumber || ''} & Delhivery Shipping Label (AWB# ${awb}) created! Ready to print.`
+          : isNonDelhivery
+          ? `GST Bill ${createdInvoice?.invoiceNumber || ''} & ${getPaymentModeShortLabel(mode)} Shipping Label created! (No Delhivery AWB required — ready to print).`
           : `GST Tax Bill ${createdInvoice?.invoiceNumber || ''} generated (₹${Number(
               createdInvoice?.grandTotal || 0,
             ).toLocaleString('en-IN')})!${
@@ -425,7 +436,7 @@ function GSTInvoicingContent() {
       refreshAll();
 
       if (createdInvoice?.id) {
-        openInvoiceDetail(createdInvoice.id, awb ? 'LABEL' : 'INVOICE');
+        openInvoiceDetail(createdInvoice.id, awb || isNonDelhivery ? 'LABEL' : 'INVOICE');
       }
     } catch (err: any) {
       setError(getErrorMessage(err));
@@ -763,6 +774,19 @@ function GSTInvoicingContent() {
             </div>
           );
         }
+        if (isNonDelhiveryPaymentMode(item.order?.paymentMode)) {
+          return (
+            <div className="space-y-0.5">
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-900 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200 whitespace-nowrap">
+                <span>{getNonDelhiveryCarrierEmoji(item.order?.paymentMode)}</span>
+                <span>{getPaymentModeShortLabel(item.order?.paymentMode)}</span>
+              </span>
+              <span className="block text-[10px] font-semibold text-slate-500">
+                Label &amp; Bill Only (No AWB)
+              </span>
+            </div>
+          );
+        }
         return (
           <Button
             size="sm"
@@ -925,9 +949,13 @@ function GSTInvoicingContent() {
                 <span className="inline-block px-1.5 py-0.2 rounded text-[9px] font-extrabold uppercase tracking-wider bg-rose-100 text-rose-800 border border-rose-300">
                   HOLD
                 </span>
+              ) : isNonDelhiveryPaymentMode(order.paymentMode) ? (
+                <span className="inline-block px-1.5 py-0.2 rounded text-[9px] font-extrabold uppercase tracking-wider bg-indigo-50 text-indigo-800 border border-indigo-200">
+                  {getPaymentModeShortLabel(order.paymentMode)} • No AWB
+                </span>
               ) : (
                 <span className="inline-block px-1.5 py-0.2 rounded text-[9px] font-extrabold uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-300">
-                  {order.paymentMode || 'COD'}
+                  {getPaymentModeShortLabel(order.paymentMode)}
                 </span>
               )}
             </div>
@@ -2184,7 +2212,11 @@ function GSTInvoicingContent() {
                   }`}
                 >
                   <Truck className="h-3.5 w-3.5" />
-                  <span>Delhivery Shipping Label</span>
+                  <span>
+                    {isNonDelhiveryPaymentMode(invoiceDetail.order?.paymentMode)
+                      ? `Shipping Label (${getPaymentModeShortLabel(invoiceDetail.order?.paymentMode)})`
+                      : 'Delhivery Shipping Label'}
+                  </span>
                   {invoiceDetail.order?.shipment?.trackingAwb && (
                     <span className="font-mono text-[10px] bg-black/20 px-1.5 py-0.5 rounded">
                       {invoiceDetail.order.shipment.trackingAwb}
@@ -2205,7 +2237,8 @@ function GSTInvoicingContent() {
                 </button>
               </div>
 
-              {!invoiceDetail.order?.shipment?.trackingAwb && (
+              {!invoiceDetail.order?.shipment?.trackingAwb &&
+                !isNonDelhiveryPaymentMode(invoiceDetail.order?.paymentMode) && (
                 <Button
                   size="sm"
                   variant="outline"

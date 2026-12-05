@@ -1828,7 +1828,19 @@ export class OrdersService {
         // 5. Resolve Payment Mode
         let paymentMode: PaymentMode = PaymentMode.CASH_ON_DELIVERY;
         const pModeStr = String(row.paymentMode || '').toUpperCase();
-        if (pModeStr.includes('UPI')) {
+        if (
+          (pModeStr.includes('INDIA') && pModeStr.includes('POST')) ||
+          pModeStr === 'POST' ||
+          pModeStr.includes('SPEED POST')
+        ) {
+          paymentMode = PaymentMode.INDIAN_POST;
+        } else if (pModeStr.includes('NANDAN')) {
+          paymentMode = PaymentMode.NANDAN_COURIER;
+        } else if (pModeStr.includes('FACE') || pModeStr.includes('F2F')) {
+          paymentMode = PaymentMode.FACE_TO_FACE;
+        } else if (pModeStr.includes('HOLD')) {
+          paymentMode = PaymentMode.HOLD;
+        } else if (pModeStr.includes('UPI')) {
           paymentMode = PaymentMode.UPI;
         } else if (pModeStr.includes('NET_BANKING') || pModeStr.includes('NET BANKING')) {
           paymentMode = PaymentMode.NET_BANKING;

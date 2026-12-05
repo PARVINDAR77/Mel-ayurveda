@@ -11,6 +11,12 @@ import { Drawer } from '../../../components/ui/drawer';
 import { ExportButton } from '../../../components/ui/export-button';
 import { ExcelColumnDef } from '../../../lib/export-excel';
 import {
+  getDefaultManualCourierPartner,
+  getPaymentModeLabel,
+  getPaymentModeShortLabel,
+  isNonDelhiveryPaymentMode,
+} from '../../../lib/payment-mode';
+import {
   Truck,
   PlusCircle,
   RefreshCw,
@@ -195,9 +201,10 @@ export default function CourierDispatchPage() {
   };
 
   const openManifestForOrder = (order: any) => {
+    const isManualOnly = isNonDelhiveryPaymentMode(order?.paymentMode);
     setSelectedOrderId(order.id);
-    setManifestMode('DELHIVERY_API');
-    setCourierPartner('Delhivery');
+    setManifestMode(isManualOnly ? 'MANUAL' : 'DELHIVERY_API');
+    setCourierPartner(isManualOnly ? getDefaultManualCourierPartner(order.paymentMode) : 'Delhivery');
     setTrackingAwb('');
     setTrackingUrl('');
     setShippingMode('Surface');
@@ -226,6 +233,12 @@ export default function CourierDispatchPage() {
       return;
     }
     const ord = readyOrders.find((o) => o.id === selectedOrderId);
+    if (isNonDelhiveryPaymentMode(ord?.paymentMode)) {
+      setPinCheck(null);
+      setRateEstimate(null);
+      setIsCheckingLogistics(false);
+      return;
+    }
     const pin = String(ord?.customer?.pincode || '').replace(/\D/g, '');
     if (pin.length !== 6) {
       setPinCheck({ configured: true, serviceable: false, remarks: 'Customer pincode missing or not 6 digits' });
@@ -453,6 +466,27 @@ export default function CourierDispatchPage() {
         </span>
       );
     }
+    if (c.includes('india') && c.includes('post')) {
+      return (
+        <span className="inline-flex items-center gap-1 rounded bg-orange-50 text-orange-800 border border-orange-200 px-2 py-0.5 text-[10px] font-bold whitespace-nowrap">
+          {courier}
+        </span>
+      );
+    }
+    if (c.includes('nandan')) {
+      return (
+        <span className="inline-flex items-center gap-1 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 px-2 py-0.5 text-[10px] font-bold whitespace-nowrap">
+          {courier}
+        </span>
+      );
+    }
+    if (c.includes('face')) {
+      return (
+        <span className="inline-flex items-center gap-1 rounded bg-teal-50 text-teal-800 border border-teal-200 px-2 py-0.5 text-[10px] font-bold whitespace-nowrap">
+          {courier}
+        </span>
+      );
+    }
     // Safe read-only fallback for any legacy historical shipment already in DB
     return (
       <span className="inline-flex items-center gap-1 rounded bg-slate-100 text-slate-600 border border-slate-200 px-2 py-0.5 text-[10px] font-bold whitespace-nowrap">
@@ -620,7 +654,7 @@ export default function CourierDispatchPage() {
           )}
           <span className="text-[11px] font-semibold text-slate-600 block">
             ₹{Number(item.order?.totalAmount || 0).toFixed(2)} •{' '}
-            {item.order?.paymentMode === 'CASH_ON_DELIVERY' ? 'COD' : item.order?.paymentMode === 'HOLD' ? 'HOLD' : item.order?.paymentMode === 'FACE_TO_FACE' ? 'Face to Face' : 'PREPAID'}
+            {getPaymentModeShortLabel(item.order?.paymentMode)}
           </span>
         </div>
       ),
@@ -752,7 +786,7 @@ export default function CourierDispatchPage() {
     { header: 'Pincode', accessor: 'customer.pincode' },
     { header: 'Prescribed Items', accessor: (o: any) => o.items?.map((it: any) => `${it.product?.name || it.productName || 'Item'} (x${it.quantity})`).join(', ') || '' },
     { header: 'Total Value (₹)', accessor: (o: any) => Number(o.grandTotal || o.totalAmount || 0) },
-    { header: 'Payment Mode', accessor: 'paymentMode' },
+    { header: 'Payment Mode', accessor: (o: any) => getPaymentModeLabel(o.paymentMode) },
     { header: 'Invoice Reference', accessor: (o: any) => o.invoice?.invoiceNumber || 'Standard' },
   ];
 
@@ -767,7 +801,7 @@ export default function CourierDispatchPage() {
     { header: 'State', accessor: 'order.customer.state' },
     { header: 'Pincode', accessor: 'order.customer.pincode' },
     { header: 'Consignment Value (₹)', accessor: (s: any) => Number(s.order?.totalAmount || 0) },
-    { header: 'Payment Mode', accessor: (s: any) => s.order?.paymentMode || 'COD' },
+    { header: 'Payment Mode', accessor: (s: any) => getPaymentModeLabel(s.order?.paymentMode) },
     { header: 'Dispatch Status', accessor: 'status' },
     { header: 'Dispatched Date', accessor: (s: any) => s.dispatchedAt ? new Date(s.dispatchedAt).toLocaleString('en-IN') : '' },
     { header: 'Delivered Date', accessor: (s: any) => s.deliveredAt ? new Date(s.deliveredAt).toLocaleString('en-IN') : '' },
@@ -1093,24 +1127,33 @@ export default function CourierDispatchPage() {
 
             {/* Ready Orders Search & Bulk Delhivery Action */}
             <div className="flex flex-wrap items-center gap-2">
-              {filteredReadyOrders.length > 0 && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    if (selectedReadyIds.length === filteredReadyOrders.length) {
-                      setSelectedReadyIds([]);
-                    } else {
-                      setSelectedReadyIds(filteredReadyOrders.map((o: any) => o.id));
-                    }
-                  }}
-                >
-                  {selectedReadyIds.length === filteredReadyOrders.length
-                    ? 'Clear Selection'
-                    : `Select All (${filteredReadyOrders.length})`}
-                </Button>
-              )}
+              {(() => {
+                const delhiveryEligibleReady = filteredReadyOrders.filter(
+                  (o: any) => !isNonDelhiveryPaymentMode(o.paymentMode),
+                );
+                if (delhiveryEligibleReady.length === 0) return null;
+                const allEligibleSelected =
+                  selectedReadyIds.length === delhiveryEligibleReady.length &&
+                  delhiveryEligibleReady.every((o: any) => selectedReadyIds.includes(o.id));
+                return (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      if (allEligibleSelected) {
+                        setSelectedReadyIds([]);
+                      } else {
+                        setSelectedReadyIds(delhiveryEligibleReady.map((o: any) => o.id));
+                      }
+                    }}
+                  >
+                    {allEligibleSelected
+                      ? 'Clear Selection'
+                      : `Select Delhivery (${delhiveryEligibleReady.length})`}
+                  </Button>
+                );
+              })()}
 
               {selectedReadyIds.length > 0 && (
                 <Button
@@ -1171,6 +1214,7 @@ export default function CourierDispatchPage() {
             <div className="overflow-x-auto divide-y divide-slate-100">
               {filteredReadyOrders.map((ord: any) => {
                 const customer = ord.customer;
+                const isManualOnly = isNonDelhiveryPaymentMode(ord.paymentMode);
                 const addressStr = [customer?.address, customer?.city, customer?.state, customer?.pincode]
                   .filter(Boolean)
                   .join(', ');
@@ -1184,16 +1228,24 @@ export default function CourierDispatchPage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <input
                           type="checkbox"
-                          checked={selectedReadyIds.includes(ord.id)}
+                          disabled={isManualOnly}
+                          checked={!isManualOnly && selectedReadyIds.includes(ord.id)}
                           onChange={(e) => {
+                            if (isManualOnly) return;
                             if (e.target.checked) {
                               setSelectedReadyIds([...selectedReadyIds, ord.id]);
                             } else {
                               setSelectedReadyIds(selectedReadyIds.filter((id) => id !== ord.id));
                             }
                           }}
-                          className="rounded border-slate-300 text-emerald-700 cursor-pointer"
-                          title="Select for Bulk Delhivery Manifest"
+                          className={`rounded border-slate-300 text-emerald-700 ${
+                            isManualOnly ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
+                          }`}
+                          title={
+                            isManualOnly
+                              ? `Delhivery bulk AWB disabled for ${getPaymentModeLabel(ord.paymentMode)}`
+                              : 'Select for Bulk Delhivery Manifest'
+                          }
                         />
                         <span className="font-mono text-xs font-black text-slate-900 bg-slate-100 px-2.5 py-0.5 rounded border border-slate-300">
                           {ord.orderNumber}
@@ -1209,10 +1261,21 @@ export default function CourierDispatchPage() {
                             Inv: {ord.invoice.invoiceNumber}
                           </span>
                         )}
-                        <span className="text-[11px] font-bold text-forest-800 bg-forest-50 px-2 py-0.5 rounded">
-                          {ord.paymentMode === 'CASH_ON_DELIVERY' ? 'COD' : ord.paymentMode === 'HOLD' ? 'HOLD' : ord.paymentMode === 'FACE_TO_FACE' ? 'Face to Face' : 'PREPAID'} • ₹
+                        <span
+                          className={`text-[11px] font-bold px-2 py-0.5 rounded ${
+                            isManualOnly
+                              ? 'text-indigo-800 bg-indigo-50 border border-indigo-200'
+                              : 'text-forest-800 bg-forest-50'
+                          }`}
+                        >
+                          {getPaymentModeShortLabel(ord.paymentMode)} • ₹
                           {Number(ord.totalAmount).toFixed(2)}
                         </span>
+                        {isManualOnly && (
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded">
+                            No Delhivery AWB
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-4 text-xs text-slate-700 font-medium">
@@ -1497,7 +1560,7 @@ export default function CourierDispatchPage() {
                 <div>
                   <span className="text-[10px] text-slate-400 block">Payment Method</span>
                   <span className="font-bold text-slate-800 text-xs">
-                    {inspectingShipment.order?.paymentMode === 'CASH_ON_DELIVERY' ? 'Cash on Delivery (COD)' : inspectingShipment.order?.paymentMode === 'HOLD' ? 'On Hold' : inspectingShipment.order?.paymentMode === 'FACE_TO_FACE' ? 'Face to Face' : 'Prepaid Online'}
+                    {getPaymentModeLabel(inspectingShipment.order?.paymentMode)}
                   </span>
                 </div>
                 <div>
@@ -1729,7 +1792,7 @@ export default function CourierDispatchPage() {
                     </span>
                     <span className="font-mono font-bold text-forest-900 text-xs">
                       ₹{Number(selectedManifestOrder.totalAmount).toFixed(2)} (
-                      {selectedManifestOrder.paymentMode === 'CASH_ON_DELIVERY' ? 'COD' : selectedManifestOrder.paymentMode === 'HOLD' ? 'HOLD' : selectedManifestOrder.paymentMode === 'FACE_TO_FACE' ? 'Face to Face' : 'PREPAID'})
+                      {getPaymentModeShortLabel(selectedManifestOrder.paymentMode)})
                     </span>
                   </div>
 
@@ -1801,7 +1864,14 @@ export default function CourierDispatchPage() {
                       <div
                         key={ord.id}
                         onClick={() => {
+                          const isManualOnly = isNonDelhiveryPaymentMode(ord.paymentMode);
                           setSelectedOrderId(ord.id);
+                          setManifestMode(isManualOnly ? 'MANUAL' : 'DELHIVERY_API');
+                          setCourierPartner(
+                            isManualOnly ? getDefaultManualCourierPartner(ord.paymentMode) : 'Delhivery',
+                          );
+                          setTrackingAwb('');
+                          setTrackingUrl('');
                           setIsSelectingManifestOrder(false);
                           setManifestSearchQuery('');
                         }}
@@ -1834,37 +1904,53 @@ export default function CourierDispatchPage() {
             )}
           </div>
 
-          {/* Mode Toggle: Live Delhivery B2C API vs Manual Other Courier */}
-          <div className="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-xl border border-slate-200">
-            <button
-              type="button"
-              onClick={() => setManifestMode('DELHIVERY_API')}
-              className={`py-2 px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
-                manifestMode === 'DELHIVERY_API'
-                  ? 'bg-emerald-800 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              ⚡ Auto-Manifest via Delhivery API
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setManifestMode('MANUAL');
-                setCourierPartner('Delhivery');
-                if (trackingAwb) {
-                  setTrackingUrl(`https://www.delhivery.com/track/package/${trackingAwb}`);
-                }
-              }}
-              className={`py-2 px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
-                manifestMode === 'MANUAL'
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              ✍️ Link Existing Delhivery AWB
-            </button>
-          </div>
+          {/* Mode Toggle: Live Delhivery B2C API vs Manual Courier */}
+          {selectedManifestOrder && isNonDelhiveryPaymentMode(selectedManifestOrder.paymentMode) ? (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-[11px] text-indigo-900 space-y-1">
+              <div className="font-bold flex items-center gap-1.5">
+                <Package className="h-3.5 w-3.5 text-indigo-700" />
+                <span>
+                  {getPaymentModeLabel(selectedManifestOrder.paymentMode)} — No Delhivery AWB
+                </span>
+              </div>
+              <p className="text-indigo-800/90 leading-relaxed">
+                Delhivery auto-manifest is disabled for Face to Face, Indian Post, and Nandan Courier
+                orders. You can print the Label &amp; GST Bill directly from Billing, or optionally
+                log a manual handover/courier receipt number below.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-xl border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setManifestMode('DELHIVERY_API')}
+                className={`py-2 px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  manifestMode === 'DELHIVERY_API'
+                    ? 'bg-emerald-800 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                ⚡ Auto-Manifest via Delhivery API
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setManifestMode('MANUAL');
+                  setCourierPartner('Delhivery');
+                  if (trackingAwb) {
+                    setTrackingUrl(`https://www.delhivery.com/track/package/${trackingAwb}`);
+                  }
+                }}
+                className={`py-2 px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  manifestMode === 'MANUAL'
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                ✍️ Link Existing Delhivery AWB
+              </button>
+            </div>
+          )}
 
           {manifestMode === 'DELHIVERY_API' ? (
             <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
@@ -1976,51 +2062,81 @@ export default function CourierDispatchPage() {
               </div>
             </div>
           ) : (
-            <>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Official Courier Partner
-                  </label>
-                  <div className="w-full rounded-md border border-red-200 bg-red-50/70 px-3 py-1.5 text-xs font-black text-red-800 flex items-center gap-1.5">
-                    <Truck className="h-3.5 w-3.5 text-red-700" />
-                    <span>Delhivery (API Connected)</span>
+            (() => {
+              const isManualOnly =
+                selectedManifestOrder &&
+                isNonDelhiveryPaymentMode(selectedManifestOrder.paymentMode);
+              return (
+                <>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        {isManualOnly ? 'Dispatch Partner' : 'Official Courier Partner'}
+                      </label>
+                      {isManualOnly ? (
+                        <input
+                          type="text"
+                          required
+                          value={courierPartner}
+                          onChange={(e) => setCourierPartner(e.target.value)}
+                          placeholder="e.g. India Post / Nandan Courier"
+                          className="w-full rounded-md border border-indigo-200 bg-indigo-50/60 px-3 py-1.5 text-xs font-bold text-indigo-950 focus:border-indigo-500 focus:outline-none"
+                        />
+                      ) : (
+                        <div className="w-full rounded-md border border-red-200 bg-red-50/70 px-3 py-1.5 text-xs font-black text-red-800 flex items-center gap-1.5">
+                          <Truck className="h-3.5 w-3.5 text-red-700" />
+                          <span>Delhivery (API Connected)</span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        {isManualOnly ? 'Receipt / Tracking Ref # *' : 'Delhivery AWB Number *'}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={trackingAwb}
+                        placeholder={
+                          isManualOnly ? 'e.g. INDPOST-982311 or F2F-HANDOVER' : 'e.g. 36636310281573'
+                        }
+                        onChange={(e) => {
+                          const val = e.target.value.trim();
+                          setTrackingAwb(val);
+                          if (!isManualOnly) {
+                            setCourierPartner('Delhivery');
+                            setTrackingUrl(
+                              val ? `https://www.delhivery.com/track/package/${val}` : '',
+                            );
+                          }
+                        }}
+                        className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-forest-600 focus:outline-none uppercase font-mono"
+                      />
+                    </div>
                   </div>
-                </div>
 
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Delhivery AWB Number *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={trackingAwb}
-                    placeholder="e.g. 36636310281573"
-                    onChange={(e) => {
-                      const val = e.target.value.trim();
-                      setCourierPartner('Delhivery');
-                      setTrackingAwb(val);
-                      setTrackingUrl(val ? `https://www.delhivery.com/track/package/${val}` : '');
-                    }}
-                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-forest-600 focus:outline-none uppercase font-mono"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Delhivery Tracking URL (Auto-Generated)
-                </label>
-                <input
-                  type="url"
-                  value={trackingUrl}
-                  placeholder="https://www.delhivery.com/track/package/36636310281573"
-                  onChange={(e) => setTrackingUrl(e.target.value)}
-                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-forest-600 focus:outline-none font-mono text-[11px]"
-                />
-              </div>
-            </>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">
+                      {isManualOnly
+                        ? 'Tracking URL (Optional)'
+                        : 'Delhivery Tracking URL (Auto-Generated)'}
+                    </label>
+                    <input
+                      type="url"
+                      value={trackingUrl}
+                      placeholder={
+                        isManualOnly
+                          ? 'Optional courier tracking link'
+                          : 'https://www.delhivery.com/track/package/36636310281573'
+                      }
+                      onChange={(e) => setTrackingUrl(e.target.value)}
+                      className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-forest-600 focus:outline-none font-mono text-[11px]"
+                    />
+                  </div>
+                </>
+              );
+            })()
           )}
 
           <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">

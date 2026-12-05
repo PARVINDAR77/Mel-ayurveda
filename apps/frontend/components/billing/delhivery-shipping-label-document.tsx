@@ -4,6 +4,11 @@ import React, { useState } from 'react';
 import { Printer, ExternalLink, X, Grid2X2, Square } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Code128Barcode } from './code128-barcode';
+import {
+  isNonDelhiveryPaymentMode,
+  getNonDelhiveryCarrierTitle,
+  getPaymentModeShortLabel,
+} from '../../lib/payment-mode';
 
 export interface DelhiveryLabelSellerConfig {
   sellerName: string;
@@ -22,6 +27,7 @@ export interface DelhiveryLabelRecord {
   invoiceNumber?: string | null;
   issuedAt?: string | Date;
   paymentMode?: string;
+  isNonDelhivery?: boolean;
   collectibleAmount: number;
   customer: {
     fullName: string;
@@ -100,6 +106,7 @@ export function invoiceToDelhiveryLabelRecord(invoice: any): DelhiveryLabelRecor
   const items = Array.isArray(order.items) ? order.items : [];
   const paymentMode = order.paymentMode || 'CASH_ON_DELIVERY';
   const isCod = paymentMode === 'CASH_ON_DELIVERY';
+  const isNonDelhivery = isNonDelhiveryPaymentMode(paymentMode);
 
   return {
     orderId: order.id || invoice?.orderId || '',
@@ -107,7 +114,9 @@ export function invoiceToDelhiveryLabelRecord(invoice: any): DelhiveryLabelRecor
     invoiceNumber: invoice?.invoiceNumber || null,
     issuedAt: invoice?.issuedAt || order.createdAt || new Date().toISOString(),
     paymentMode,
-    collectibleAmount: isCod ? Number(invoice?.grandTotal ?? order.totalAmount ?? 0) : 0,
+    isNonDelhivery,
+    collectibleAmount:
+      isCod || isNonDelhivery ? Number(invoice?.grandTotal ?? order.totalAmount ?? 0) : 0,
     customer: {
       fullName: customer.fullName || 'Patient',
       phoneNumber: customer.phoneNumber || '',
@@ -145,14 +154,21 @@ function SingleDelhiveryLabelCard({
   label: DelhiveryLabelRecord;
   seller: DelhiveryLabelSellerConfig;
 }) {
+  const isNonDelhivery = Boolean(
+    label.isNonDelhivery || isNonDelhiveryPaymentMode(label.paymentMode),
+  );
+  const carrierTitle = getNonDelhiveryCarrierTitle(label.paymentMode);
   const awb = label.shipment?.trackingAwb || `PENDING-${getShortOrderCode(label.orderNumber)}`;
   const isLiveAwb = Boolean(label.shipment?.trackingAwb);
   const pincode = (label.customer.pincode || '').replace(/\D/g, '').slice(0, 6);
   const sortCode = label.shipment?.sortCode || (label.customer.state || 'GUJ').slice(0, 3).toUpperCase();
   const shippingMode = label.shipment?.shippingMode || 'Surface';
   const isCod = (label.paymentMode || 'CASH_ON_DELIVERY') === 'CASH_ON_DELIVERY';
-  const displayCollectible = isCod ? Math.round(Number(label.collectibleAmount || 0)) : 0;
-  const paymentHeader = `${isCod ? 'COD' : 'Pre-paid'} - ${shippingMode}`;
+  const displayCollectible =
+    isCod || isNonDelhivery ? Math.round(Number(label.collectibleAmount || 0)) : 0;
+  const paymentHeader = isNonDelhivery
+    ? getPaymentModeShortLabel(label.paymentMode)
+    : `${isCod ? 'COD' : 'Pre-paid'} - ${shippingMode}`;
   const destCenter =
     label.shipment?.destinationCenter ||
     (label.customer.city
@@ -171,7 +187,7 @@ function SingleDelhiveryLabelCard({
   return (
     <div className="bg-white text-black border border-black flex flex-col justify-between text-[9.5px] leading-snug font-sans h-full min-h-[465px]">
       <div>
-        {/* 1. Brand Logo + DELHIVERY Header */}
+        {/* 1. Brand Logo + Carrier Header (Delhivery OR India Post / Nandan Courier / Face to Face) */}
         <div className="flex items-center justify-between px-2.5 py-2 border-b border-slate-300">
           <div className="flex items-center gap-1.5">
             <img
@@ -180,21 +196,32 @@ function SingleDelhiveryLabelCard({
               className="h-7 w-auto object-contain max-w-[95px]"
             />
           </div>
-          <div className="flex items-center select-none">
-            <span className="font-black text-[20px] tracking-tighter leading-none text-black">
-              DELHIVE
-            </span>
-            <span className="relative font-black text-[20px] tracking-tighter leading-none text-black">
-              R
-              <span className="inline-block w-1.5 h-1.5 bg-red-600 align-top ml-0.5 -mt-0.5" />
-            </span>
-            <span className="font-black text-[20px] tracking-tighter leading-none text-black">
-              Y
-            </span>
-          </div>
+          {isNonDelhivery && carrierTitle ? (
+            <div className="text-right select-none">
+              <div className="font-black text-[15px] tracking-tight leading-none text-black uppercase border-2 border-black px-2 py-0.5">
+                {carrierTitle}
+              </div>
+              <div className="text-[7.5px] font-bold uppercase tracking-wider text-slate-700 mt-0.5">
+                Direct Dispatch Label
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center select-none">
+              <span className="font-black text-[20px] tracking-tighter leading-none text-black">
+                DELHIVE
+              </span>
+              <span className="relative font-black text-[20px] tracking-tighter leading-none text-black">
+                R
+                <span className="inline-block w-1.5 h-1.5 bg-red-600 align-top ml-0.5 -mt-0.5" />
+              </span>
+              <span className="font-black text-[20px] tracking-tighter leading-none text-black">
+                Y
+              </span>
+            </div>
+          )}
         </div>
 
-        {/* 2. Primary AWB Barcode Block (Locked until a real Dispatch/Delhivery AWB exists) */}
+        {/* 2. Primary Barcode Block (Live AWB for Delhivery; Order Ref Barcode for Non-Delhivery modes) */}
         <div className="px-2.5 pt-1.5 pb-1 border-b border-black">
           {isLiveAwb ? (
             <>
@@ -205,6 +232,23 @@ function SingleDelhiveryLabelCard({
               <div className="flex items-center justify-between text-[9px] mt-0.5">
                 <span className="font-mono font-semibold">{pincode || 'PIN N/A'}</span>
                 <span className="font-mono font-black">AWB# {awb}</span>
+                <span className="font-mono font-bold">{sortCode}</span>
+              </div>
+            </>
+          ) : isNonDelhivery ? (
+            <>
+              <div className="flex items-center justify-between text-[9px] font-bold text-black mb-1">
+                <span>ORDER# {label.orderNumber}</span>
+                <span className="uppercase">{carrierTitle} • NO DELHIVERY AWB</span>
+              </div>
+              <div className="px-4 py-0.5">
+                <Code128Barcode value={label.orderNumber || shortOrderRef} height={44} className="w-full h-[44px]" />
+              </div>
+              <div className="flex items-center justify-between text-[9px] mt-0.5">
+                <span className="font-mono font-semibold">{pincode || 'PIN N/A'}</span>
+                <span className="font-mono font-black">
+                  {label.invoiceNumber ? `BILL# ${label.invoiceNumber}` : `REF# ${shortOrderRef}`}
+                </span>
                 <span className="font-mono font-bold">{sortCode}</span>
               </div>
             </>
@@ -220,13 +264,18 @@ function SingleDelhiveryLabelCard({
           )}
         </div>
 
-        {/* 3. Consignee (Left) + COD/Prepaid & Date (Right) */}
+        {/* 3. Consignee (Left) + COD/Prepaid/Carrier Value & Date (Right) */}
         <div className="grid grid-cols-12 border-b border-black">
           <div className="col-span-8 p-2 border-r border-black space-y-1">
             <div className="text-[10.5px] font-black text-black">
               Ship to - {label.customer.fullName}
             </div>
             <p className="text-[9px] text-black leading-tight break-words">{addressStr}</p>
+            {label.customer.phoneNumber && (
+              <div className="text-[9.5px] font-bold font-mono text-black">
+                Ph: {label.customer.phoneNumber}
+              </div>
+            )}
             <div className="text-[11px] font-black text-black pt-0.5 leading-tight">
               {destCenter}
             </div>
@@ -237,7 +286,7 @@ function SingleDelhiveryLabelCard({
             <div className="p-2">
               <div className="text-[9.5px] font-bold text-black">{paymentHeader}</div>
               <div className="text-[12px] font-black text-black mt-0.5">
-                {isCod ? `INR ${displayCollectible}` : 'INR 0 (PREPAID)'}
+                {isCod || isNonDelhivery ? `INR ${displayCollectible}` : 'INR 0 (PREPAID)'}
               </div>
             </div>
             <div className="p-2">
@@ -336,8 +385,14 @@ export function DelhiveryShippingLabelDocument({
   const singleOfficialPdf =
     officialPdfUrl || (labels.length === 1 ? labels[0].shipment?.labelPdfUrl : null);
 
-  const missingAwbCount = labels.filter((l) => !l.shipment?.trackingAwb).length;
-  const hasAnyLiveAwb = labels.length > missingAwbCount;
+  const isLabelPrintable = (l: DelhiveryLabelRecord) =>
+    Boolean(l.shipment?.trackingAwb || l.isNonDelhivery || isNonDelhiveryPaymentMode(l.paymentMode));
+
+  const missingAwbCount = labels.filter((l) => !isLabelPrintable(l)).length;
+  const hasAnyPrintable = labels.length > missingAwbCount;
+  const hasAnyNonDelhivery = labels.some((l) =>
+    Boolean(l.isNonDelhivery || isNonDelhiveryPaymentMode(l.paymentMode)),
+  );
 
   return (
     <div className="w-full">
@@ -347,7 +402,7 @@ export function DelhiveryShippingLabelDocument({
           <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-100 p-3 rounded-2xl border border-slate-200 shadow-xs">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-mono text-xs font-black text-slate-900 bg-white border border-slate-300 px-2.5 py-1 rounded-lg">
-                {labels.length} Delhivery Label{labels.length > 1 ? 's' : ''}
+                {labels.length} {hasAnyNonDelhivery ? 'Shipping' : 'Delhivery'} Label{labels.length > 1 ? 's' : ''}
               </span>
               <div className="flex items-center bg-white rounded-lg border border-slate-300 p-0.5">
                 <button
@@ -393,13 +448,13 @@ export function DelhiveryShippingLabelDocument({
               <Button
                 variant="outline"
                 size="sm"
-                disabled={!hasAnyLiveAwb}
+                disabled={!hasAnyPrintable}
                 onClick={() => window.print()}
                 className="bg-emerald-800 hover:bg-emerald-900 disabled:bg-slate-300 disabled:text-slate-500 text-white font-extrabold flex items-center gap-1.5 shadow-sm cursor-pointer disabled:cursor-not-allowed"
               >
                 <Printer className="w-4 h-4" />
                 <span>
-                  {hasAnyLiveAwb
+                  {hasAnyPrintable
                     ? `Print ${layout === 'A4_4UP' ? `A4 Sheet (${pages4Up.length} pg)` : '4R Thermal'}`
                     : 'Awaiting Live AWB to Print'}
                 </span>

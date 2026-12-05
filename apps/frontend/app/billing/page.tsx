@@ -27,6 +27,11 @@ import {
   invoiceToDelhiveryLabelRecord,
 } from '../../components/billing/delhivery-shipping-label-document';
 import {
+  isNonDelhiveryPaymentMode,
+  getPaymentModeShortLabel,
+  getNonDelhiveryCarrierEmoji,
+} from '../../lib/payment-mode';
+import {
   FileText,
   Boxes,
   PackageCheck,
@@ -604,10 +609,16 @@ function BillingWorkspaceContent() {
       const res = await apiClient.post(`/invoices/generate/${selectedOrderForBilling.id}`, payload);
       const createdInvoice = res.data;
       const awb = createdInvoice?.shipment?.trackingAwb || createdInvoice?.order?.shipment?.trackingAwb;
+      const mode = selectedOrderForBilling?.paymentMode || createdInvoice?.order?.paymentMode;
+      const isNonDelhivery = Boolean(
+        createdInvoice?.nonDelhiveryMode || isNonDelhiveryPaymentMode(mode),
+      );
 
       setSuccessMsg(
         awb
           ? `GST Bill ${createdInvoice?.invoiceNumber || ''} & Delhivery Shipping Label (AWB# ${awb}) created! Ready to print.`
+          : isNonDelhivery
+          ? `GST Bill ${createdInvoice?.invoiceNumber || ''} & ${getPaymentModeShortLabel(mode)} Shipping Label created! (No Delhivery AWB required — ready to print).`
           : `GST Tax Bill ${createdInvoice?.invoiceNumber || ''} generated!${
               createdInvoice?.delhiveryWarning ? ` (${createdInvoice.delhiveryWarning})` : ''
             }`,
@@ -619,9 +630,9 @@ function BillingWorkspaceContent() {
       fetchInvoices();
       fetchStock();
 
-      // Automatically open the unified Bill + Delhivery Label drawer
+      // Automatically open the unified Bill + Shipping Label drawer
       if (createdInvoice?.id) {
-        openInvoiceDetail(createdInvoice.id, awb ? 'LABEL' : 'INVOICE');
+        openInvoiceDetail(createdInvoice.id, awb || isNonDelhivery ? 'LABEL' : 'INVOICE');
       }
     } catch (err: any) {
       setError(getErrorMessage(err));
@@ -960,7 +971,7 @@ function BillingWorkspaceContent() {
         let paymentBadgeVariant: any = 'success';
         if (mode === 'HOLD') paymentBadgeVariant = 'warning';
         else if (mode === 'PREPAID') paymentBadgeVariant = 'info';
-        else if (mode === 'FACE_TO_FACE') paymentBadgeVariant = 'role';
+        else if (isNonDelhiveryPaymentMode(mode)) paymentBadgeVariant = 'role';
 
         return (
           <div className="space-y-1">
@@ -971,7 +982,8 @@ function BillingWorkspaceContent() {
               Tax: ₹{Number(order.taxAmount).toFixed(2)} ({isGujarat ? 'CGST+SGST 12%' : 'IGST 12%'})
             </span>
             <Badge variant={paymentBadgeVariant} className="text-[10px] px-1.5 py-0.2">
-              {mode.replace(/_/g, ' ')}
+              {getPaymentModeShortLabel(mode)}
+              {isNonDelhiveryPaymentMode(mode) ? ' • No AWB' : ''}
             </Badge>
           </div>
         );
@@ -1403,6 +1415,19 @@ function BillingWorkspaceContent() {
             </div>
           );
         }
+        if (isNonDelhiveryPaymentMode(inv.order?.paymentMode)) {
+          return (
+            <div className="space-y-0.5">
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-900 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200 whitespace-nowrap">
+                <span>{getNonDelhiveryCarrierEmoji(inv.order?.paymentMode)}</span>
+                <span>{getPaymentModeShortLabel(inv.order?.paymentMode)}</span>
+              </span>
+              <span className="block text-[10px] font-semibold text-slate-500">
+                Label &amp; Bill Only (No AWB)
+              </span>
+            </div>
+          );
+        }
         return (
           <Button
             size="sm"
@@ -1526,8 +1551,15 @@ function BillingWorkspaceContent() {
     { header: 'IGST (₹)', accessor: (inv: any) => Number(inv.igstAmount || 0) },
     { header: 'Total GST (₹)', accessor: (inv: any) => Number(inv.totalTax || 0) },
     { header: 'Grand Total (₹)', accessor: (inv: any) => Number(inv.grandTotal || 0) },
-    { header: 'Payment Mode', accessor: (inv: any) => inv.order?.paymentMode || 'COD' },
-    { header: 'Delhivery AWB', accessor: (inv: any) => inv.order?.shipment?.trackingAwb || 'Not Manifested' },
+    { header: 'Payment Mode', accessor: (inv: any) => getPaymentModeShortLabel(inv.order?.paymentMode || 'CASH_ON_DELIVERY') },
+    {
+      header: 'Delhivery AWB',
+      accessor: (inv: any) =>
+        inv.order?.shipment?.trackingAwb ||
+        (isNonDelhiveryPaymentMode(inv.order?.paymentMode)
+          ? `No AWB (${getPaymentModeShortLabel(inv.order?.paymentMode)})`
+          : 'Not Manifested'),
+    },
     {
       header: 'Order Status',
       accessor: (inv: any) => {
@@ -2929,7 +2961,11 @@ function BillingWorkspaceContent() {
                       }`}
                     >
                       <Truck className="h-3.5 w-3.5" />
-                      <span>Delhivery Shipping Label</span>
+                      <span>
+                        {isNonDelhiveryPaymentMode(invoiceDetail.order?.paymentMode)
+                          ? `Shipping Label (${getPaymentModeShortLabel(invoiceDetail.order?.paymentMode)})`
+                          : 'Delhivery Shipping Label'}
+                      </span>
                       {invoiceDetail.order?.shipment?.trackingAwb && (
                         <span className="font-mono text-[10px] bg-black/20 px-1.5 py-0.5 rounded">
                           {invoiceDetail.order.shipment.trackingAwb}
@@ -2952,7 +2988,9 @@ function BillingWorkspaceContent() {
                 </div>
 
                 <div className="flex items-center gap-2">
-                  {!detailCancelInfo.isCancelled && !invoiceDetail.order?.shipment?.trackingAwb && (
+                  {!detailCancelInfo.isCancelled &&
+                    !invoiceDetail.order?.shipment?.trackingAwb &&
+                    !isNonDelhiveryPaymentMode(invoiceDetail.order?.paymentMode) && (
                     <Button
                       size="sm"
                       variant="outline"

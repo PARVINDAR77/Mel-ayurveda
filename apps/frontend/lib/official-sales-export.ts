@@ -1,4 +1,5 @@
 import { ExcelColumnDef } from './export-excel';
+import { getPaymentModeShortLabel } from './payment-mode';
 
 /**
  * Official 27-Column Melayurveda Sales Excel Export Definition for Orders
@@ -48,11 +49,7 @@ export const OFFICIAL_SALES_ORDERS_EXPORT_COLUMNS: ExcelColumnDef[] = [
   {
     header: 'PAYMENT MODE',
     width: 16,
-    accessor: (o: any) => {
-      const mode = o.paymentMode || o.paymentMethod || 'COD';
-      if (mode === 'CASH_ON_DELIVERY') return 'COD';
-      return String(mode).replace(/_/g, ' ');
-    },
+    accessor: (o: any) => getPaymentModeShortLabel(o.paymentMode || o.paymentMethod || 'CASH_ON_DELIVERY'),
   },
   {
     header: 'DELIVERED / INTRANSIT/RTO/SHIPPED',
@@ -226,7 +223,7 @@ export const OFFICIAL_SALES_LEADS_EXPORT_COLUMNS: ExcelColumnDef[] = [
   {
     header: 'PAYMENT MODE',
     width: 16,
-    accessor: (l: any) => l.paymentMode || 'COD',
+    accessor: (l: any) => getPaymentModeShortLabel(l.paymentMode || 'CASH_ON_DELIVERY'),
   },
   {
     header: 'DELIVERED / INTRANSIT/RTO/SHIPPED',

@@ -1,5 +1,6 @@
 import ExcelJS from 'exceljs';
 import { parseCSVToGrid } from './spreadsheet-parser';
+import { getPaymentModeShortLabel } from './payment-mode';
 
 export interface ParsedPendingSheet {
   headers: string[];
@@ -536,9 +537,7 @@ export function resolvePendingSheetCellValue(
   }
   if (key.includes('payment') || key.includes('mode')) {
     if (!order?.paymentMode) return '—';
-    return order.paymentMode === 'CASH_ON_DELIVERY'
-      ? 'COD'
-      : String(order.paymentMode).replace(/_/g, ' ');
+    return getPaymentModeShortLabel(order.paymentMode);
   }
   if (key.includes('amount') || key.includes('total') || key.includes('price')) {
     return order?.totalAmount ? `₹${Number(order.totalAmount).toLocaleString('en-IN')}` : '—';

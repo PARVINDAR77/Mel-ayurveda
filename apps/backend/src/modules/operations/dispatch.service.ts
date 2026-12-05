@@ -19,6 +19,10 @@ import {
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { syncLeadOnOrderRejection } from '../../common/utils/lead-order-sync.util';
 import {
+  getPaymentModeDisplayName,
+  isNonDelhiveryPaymentMode,
+} from '../../common/utils/payment-mode.util';
+import {
   fulfillOrderInventoryIdempotent,
   restockOrderInventoryIdempotent,
 } from './utils/inventory-guard.util';
@@ -232,9 +236,15 @@ export class DispatchService {
     }
 
     const cleanAwb = dto.trackingAwb.trim();
-    const resolvedCourier = dto.courierPartner?.trim() || 'Delhivery';
+    const isNonDelhivery = isNonDelhiveryPaymentMode(order.paymentMode);
+    const resolvedCourier =
+      dto.courierPartner?.trim() ||
+      (isNonDelhivery ? getPaymentModeDisplayName(order.paymentMode) : 'Delhivery');
     const resolvedTrackingUrl =
-      dto.trackingUrl?.trim() || `https://www.delhivery.com/track/package/${cleanAwb}`;
+      dto.trackingUrl?.trim() ||
+      (!isNonDelhivery && resolvedCourier.toLowerCase().includes('delhivery')
+        ? `https://www.delhivery.com/track/package/${cleanAwb}`
+        : null);
 
     const createdShipment = await this.prisma.$transaction(async (tx) => {
       // 1. Create Shipment

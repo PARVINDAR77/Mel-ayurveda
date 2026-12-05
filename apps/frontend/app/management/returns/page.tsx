@@ -13,6 +13,7 @@ import { useBulkSelection, runBulkBatch } from '../../../hooks/use-bulk-selectio
 import { ExcelColumnDef } from '../../../lib/export-excel';
 import { CourierRemarkModal } from '../../../components/operations/courier-remark-modal';
 import { openCourierClientHistorySearch } from '../../../components/operations/courier-client-history-modal';
+import { getPaymentModeShortLabel } from '../../../lib/payment-mode';
 import {
   RotateCcw,
   PhoneCall,
@@ -939,7 +940,7 @@ export default function ReturnOrdersPage() {
                           </span>
                         )}
                         <span className="text-[11px] font-bold text-forest-800 bg-forest-50 px-2 py-0.5 rounded">
-                          {item.order?.paymentMode === 'CASH_ON_DELIVERY' ? 'COD' : 'PREPAID'} • ₹
+                          {getPaymentModeShortLabel(item.order?.paymentMode)} • ₹
                           {Number(item.order?.totalAmount || 0).toFixed(2)}
                         </span>
                       </div>
@@ -1173,7 +1174,7 @@ export default function ReturnOrdersPage() {
                 <div className="text-right sm:text-right">
                   <span className="font-mono text-xs font-bold text-forest-900 block">
                     ₹{Number(activeReturn.order?.totalAmount || 0).toFixed(2)} (
-                    {activeReturn.order?.paymentMode === 'CASH_ON_DELIVERY' ? 'COD' : 'PREPAID'})
+                    {getPaymentModeShortLabel(activeReturn.order?.paymentMode)})
                   </span>
                   {activeReturn.order?.invoice?.invoiceNumber && (
                     <span className="font-mono text-[10px] text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
@@ -1600,7 +1601,7 @@ export default function ReturnOrdersPage() {
                     </div>
                     <span className="font-mono font-bold text-forest-900 text-xs">
                       ₹{Number(selectedOrderDetails.totalAmount).toFixed(2)} (
-                      {selectedOrderDetails.paymentMode === 'CASH_ON_DELIVERY' ? 'COD' : 'PREPAID'})
+                      {getPaymentModeShortLabel(selectedOrderDetails.paymentMode)})
                     </span>
                   </div>
 

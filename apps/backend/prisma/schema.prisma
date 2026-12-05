@@ -453,6 +453,8 @@ enum OrderStatus {
 enum PaymentMode {
   CASH_ON_DELIVERY
   FACE_TO_FACE
+  INDIAN_POST
+  NANDAN_COURIER
   PREPAID
   HOLD
   UPI

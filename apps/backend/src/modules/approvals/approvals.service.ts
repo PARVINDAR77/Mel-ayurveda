@@ -1680,12 +1680,16 @@ export class ApprovalsService {
 
     const parsePaymentMode = (raw: string): PaymentMode => {
       const s = raw.toUpperCase();
+      if (s.includes('INDIAN') && s.includes('POST')) return PaymentMode.INDIAN_POST;
+      if (s.includes('INDIA') && s.includes('POST')) return PaymentMode.INDIAN_POST;
+      if (s === 'POST' || s.includes('SPEED POST')) return PaymentMode.INDIAN_POST;
+      if (s.includes('NANDAN')) return PaymentMode.NANDAN_COURIER;
+      if (s.includes('FACE') || s.includes('F2F')) return PaymentMode.FACE_TO_FACE;
+      if (s.includes('HOLD')) return PaymentMode.HOLD;
       if (s.includes('UPI')) return PaymentMode.UPI;
       if (s.includes('NET') && s.includes('BANK')) return PaymentMode.NET_BANKING;
       if (s.includes('CARD')) return PaymentMode.CARD;
       if (s.includes('PREPAID') || s.includes('ONLINE')) return PaymentMode.PREPAID;
-      if (s.includes('FACE') || s.includes('F2F')) return PaymentMode.FACE_TO_FACE;
-      if (s.includes('HOLD')) return PaymentMode.HOLD;
       return PaymentMode.CASH_ON_DELIVERY;
     };
 

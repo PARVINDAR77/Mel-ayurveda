@@ -946,7 +946,9 @@ export default function FormulationOrdersPage() {
                 <option value="UPI">UPI / QR Payment</option>
                 <option value="NET_BANKING">Net Banking / NEFT / RTGS</option>
                 <option value="CARD">Credit / Debit Card</option>
-                <option value="FACE_TO_FACE">Face to Face</option>
+                <option value="FACE_TO_FACE">Face to Face (No AWB)</option>
+                <option value="INDIAN_POST">Indian Post (No AWB)</option>
+                <option value="NANDAN_COURIER">Nandan Courier (No AWB)</option>
                 <option value="HOLD">Hold</option>
               </select>
             </div>

@@ -1,5 +1,5 @@
-import { UnauthorizedException } from '@nestjs/common';
-import { OrderStatus, RoleType, ShipmentStatus } from '@prisma/client';
+import { BadRequestException, UnauthorizedException } from '@nestjs/common';
+import { OrderStatus, PaymentMode, RoleType, ShipmentStatus } from '@prisma/client';
 import { DelhiveryService } from './delhivery.service';
 import { mapDelhiveryCompositeStatus } from './utils/delhivery-status-mapper.util';
 
@@ -660,5 +660,123 @@ describe('DelhiveryService — Live Scan Push Webhook & Diagnostics', () => {
         '172.18.0.2',
       ),
     ).rejects.toThrow(UnauthorizedException);
+  });
+
+  describe('Non-Delhivery Dispatch Modes (FACE_TO_FACE, INDIAN_POST, NANDAN_COURIER)', () => {
+    const actor = {
+      id: 'bill-1',
+      employeeCode: 'MEL-BIL-001',
+      email: 'billing@melayurveda.com',
+      firstName: 'Ram',
+      lastName: 'Patel',
+      role: RoleType.BILLING_EXECUTIVE,
+      isActive: true,
+    } as any;
+
+    it.each([
+      PaymentMode.FACE_TO_FACE,
+      PaymentMode.INDIAN_POST,
+      PaymentMode.NANDAN_COURIER,
+    ])('tryAutoManifestAfterInvoice skips Delhivery AWB generation for %s', async (mode) => {
+      mockPrisma.order = {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'ord-manual-1',
+          orderNumber: 'MEL-ORD-2026-00501',
+          paymentMode: mode,
+        }),
+      };
+
+      const res = await service.tryAutoManifestAfterInvoice('ord-manual-1', actor);
+
+      expect(res).toEqual({ shipment: null, skippedNonDelhivery: true });
+      // Must not even query Delhivery config or touch Delhivery API
+      expect(mockPrisma.delhiveryConfig.findFirst).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      PaymentMode.FACE_TO_FACE,
+      PaymentMode.INDIAN_POST,
+      PaymentMode.NANDAN_COURIER,
+    ])('manifestOrder blocks Delhivery AWB generation with BadRequestException for %s', async (mode) => {
+      mockPrisma.order = {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'ord-manual-2',
+          orderNumber: 'MEL-ORD-2026-00502',
+          status: OrderStatus.PROCESSING,
+          paymentMode: mode,
+          invoice: { id: 'inv-1', grandTotal: 1500 },
+          shipment: null,
+          customer: { fullName: 'Patient', pincode: '380058' },
+          items: [],
+        }),
+      };
+
+      await expect(service.manifestOrder('ord-manual-2', {}, actor)).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(mockPrisma.delhiveryConfig.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('getBatchShippingLabels returns printable non-Delhivery labels without calling Delhivery API', async () => {
+      const mockClient = { generateShippingLabel: jest.fn() };
+      const labelService = new DelhiveryService(
+        mockPrisma as any,
+        mockClient as any,
+        mockNotifications as any,
+      );
+
+      mockPrisma.order = {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 'ord-ip-1',
+            orderNumber: 'MEL-ORD-2026-00503',
+            status: OrderStatus.PROCESSING,
+            paymentMode: PaymentMode.INDIAN_POST,
+            totalAmount: 1850,
+            createdAt: new Date('2026-12-05T09:00:00Z'),
+            invoice: { id: 'inv-ip-1', invoiceNumber: 'MEL-INV-2026-00201', grandTotal: 1850, issuedAt: new Date('2026-12-05T09:05:00Z') },
+            shipment: null,
+            customer: { fullName: 'Ramesh', phoneNumber: '9876543210', address: 'Main Rd', city: 'Surat', state: 'Gujarat', pincode: '395007' },
+            items: [{ quantity: 1, unitPrice: 1850, totalPrice: 1850, product: { name: 'Arthex Oil', sku: 'MEL-JNT-ARTHX-01', mrpPrice: 2000 } }],
+          },
+          {
+            id: 'ord-nc-1',
+            orderNumber: 'MEL-ORD-2026-00504',
+            status: OrderStatus.PROCESSING,
+            paymentMode: PaymentMode.NANDAN_COURIER,
+            totalAmount: 1200,
+            createdAt: new Date('2026-12-05T09:10:00Z'),
+            invoice: { id: 'inv-nc-1', invoiceNumber: 'MEL-INV-2026-00202', grandTotal: 1200, issuedAt: new Date('2026-12-05T09:15:00Z') },
+            shipment: null,
+            customer: { fullName: 'Kiran', phoneNumber: '9876543211', address: 'Ring Rd', city: 'Rajkot', state: 'Gujarat', pincode: '360001' },
+            items: [{ quantity: 1, unitPrice: 1200, totalPrice: 1200, product: { name: 'Netex Malam', sku: 'MEL-SKN-NETEX-01', mrpPrice: 1400 } }],
+          },
+        ]),
+      };
+
+      const batch = await labelService.getBatchShippingLabels(
+        { orderIds: ['ord-ip-1', 'ord-nc-1'], size: 'A4' },
+        actor,
+      );
+
+      expect(batch.totalLabels).toBe(2);
+      expect(batch.failed).toHaveLength(0);
+      expect(batch.officialBatchPdfUrl).toBeNull();
+      expect(mockClient.generateShippingLabel).not.toHaveBeenCalled();
+      expect(batch.labels[0]).toMatchObject({
+        orderId: 'ord-ip-1',
+        paymentMode: PaymentMode.INDIAN_POST,
+        isNonDelhivery: true,
+        collectibleAmount: 1850,
+        shipment: null,
+      });
+      expect(batch.labels[1]).toMatchObject({
+        orderId: 'ord-nc-1',
+        paymentMode: PaymentMode.NANDAN_COURIER,
+        isNonDelhivery: true,
+        collectibleAmount: 1200,
+        shipment: null,
+      });
+    });
   });
 });

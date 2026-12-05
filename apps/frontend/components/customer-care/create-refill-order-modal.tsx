@@ -909,6 +909,9 @@ export function CreateRefillOrderModal({
                 <option value="CASH_ON_DELIVERY">Cash On Delivery (COD)</option>
                 <option value="PREPAID">Prepaid (Direct UPI / QR Transfer)</option>
                 <option value="UPI">UPI Instant Pay</option>
+                <option value="FACE_TO_FACE">Face to Face (No Delhivery AWB)</option>
+                <option value="INDIAN_POST">Indian Post (No Delhivery AWB)</option>
+                <option value="NANDAN_COURIER">Nandan Courier (No Delhivery AWB)</option>
               </select>
             </div>
 

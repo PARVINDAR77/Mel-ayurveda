@@ -27,6 +27,7 @@ import {
 } from './utils/gst-calculator.util';
 import { syncLeadOnOrderRejection } from '../../common/utils/lead-order-sync.util';
 import { getIstDayBounds } from '../../common/utils/ist-date.util';
+import { isNonDelhiveryPaymentMode } from '../../common/utils/payment-mode.util';
 import {
   reserveOrderInventoryIdempotent,
   restockOrderInventoryIdempotent,
@@ -515,9 +516,11 @@ export class InvoicesService {
     }
 
     // 6. Automatic Delhivery Manifestation & Label Attachment on Billing
+    //    (Strictly skipped for Face to Face, Indian Post, and Nandan Courier — label & bill only)
+    const nonDelhiveryMode = isNonDelhiveryPaymentMode(order.paymentMode);
     let autoShipment: any = null;
     let delhiveryWarning: string | undefined;
-    if (this.delhiveryService) {
+    if (this.delhiveryService && !nonDelhiveryMode) {
       const autoRes = await this.delhiveryService.tryAutoManifestAfterInvoice(order.id, user);
       autoShipment = autoRes?.shipment || null;
       delhiveryWarning = autoRes?.warning;
@@ -529,6 +532,7 @@ export class InvoicesService {
 
     return {
       ...createdInvoice,
+      ...(nonDelhiveryMode ? { nonDelhiveryMode: true } : {}),
       ...(autoShipment ? { shipment: autoShipment } : {}),
       ...(delhiveryWarning ? { delhiveryWarning } : {}),
     };

@@ -16,6 +16,7 @@ import { ExportButton } from '../../../components/ui/export-button';
 import { ImportButton } from '../../../components/ui/import-button';
 import { ExcelColumnDef } from '../../../lib/export-excel';
 import { OFFICIAL_SALES_LEADS_EXPORT_COLUMNS } from '../../../lib/official-sales-export';
+import { getPaymentModeShortLabel, isNonDelhiveryPaymentMode } from '../../../lib/payment-mode';
 import {
   UserPlus,
   RefreshCw,
@@ -857,13 +858,14 @@ function MyAssignedLeadsContent() {
                 render: (o: any) => {
                   const amt = Number(o.invoice?.grandTotal || o.totalAmount || 0);
                   const isCod = o.paymentMode === 'CASH_ON_DELIVERY';
+                  const isManual = isNonDelhiveryPaymentMode(o.paymentMode);
                   return (
                     <div>
                       <span className="font-bold text-emerald-800 text-sm font-mono block">
                         ₹{amt.toLocaleString('en-IN')}
                       </span>
-                      <Badge variant={isCod ? 'warning' : 'success'} className="text-[10px]">
-                        {isCod ? 'COD' : 'PREPAID'}
+                      <Badge variant={isCod ? 'warning' : isManual ? 'info' : 'success'} className="text-[10px]">
+                        {getPaymentModeShortLabel(o.paymentMode)}
                       </Badge>
                     </div>
                   );
@@ -996,13 +998,14 @@ function MyAssignedLeadsContent() {
                 render: (o: any) => {
                   const amt = Number(o.invoice?.grandTotal || o.totalAmount || 0);
                   const isCod = o.paymentMode === 'CASH_ON_DELIVERY';
+                  const isManual = isNonDelhiveryPaymentMode(o.paymentMode);
                   return (
                     <div>
                       <span className="font-bold text-emerald-800 text-sm font-mono block">
                         ₹{amt.toLocaleString('en-IN')}
                       </span>
-                      <Badge variant={isCod ? 'warning' : 'success'} className="text-[10px]">
-                        {isCod ? 'COD' : 'PREPAID'}
+                      <Badge variant={isCod ? 'warning' : isManual ? 'info' : 'success'} className="text-[10px]">
+                        {getPaymentModeShortLabel(o.paymentMode)}
                       </Badge>
                     </div>
                   );

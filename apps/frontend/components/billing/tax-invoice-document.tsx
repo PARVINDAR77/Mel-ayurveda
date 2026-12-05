@@ -10,6 +10,7 @@ import {
   FrontendGstMode,
   round2,
 } from '../../lib/gst-calculator';
+import { getPaymentModeShortLabel } from '../../lib/payment-mode';
 
 export interface TaxInvoiceDocumentProps {
   invoice: any;
@@ -428,6 +429,12 @@ export function TaxInvoiceDocument({ invoice, onClose, showToolbar = true }: Tax
                     : 'GST Exclusive'}
                 </span>
               </div>
+              {order.paymentMode && (
+                <div>
+                  <span className="font-medium">Payment / Dispatch : </span>
+                  <span className="font-bold">{getPaymentModeShortLabel(order.paymentMode)}</span>
+                </div>
+              )}
             </div>
           </div>
         </div>

@@ -40,6 +40,10 @@ import { AuthenticatedUser } from '../../common/decorators/current-user.decorato
 import { syncLeadOnOrderRejection } from '../../common/utils/lead-order-sync.util';
 import { parseIstTimestamp } from '../../common/utils/ist-date.util';
 import {
+  isNonDelhiveryPaymentMode,
+  getPaymentModeDisplayName,
+} from '../../common/utils/payment-mode.util';
+import {
   fulfillOrderInventoryIdempotent,
   restockOrderInventoryIdempotent,
 } from '../operations/utils/inventory-guard.util';
@@ -568,8 +572,6 @@ export class DelhiveryService {
     dto: ManifestDelhiveryOrderDto,
     user: AuthenticatedUser,
   ) {
-    const { creds, config } = await this.getActiveCredentials();
-
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
       include: {
@@ -583,6 +585,13 @@ export class DelhiveryService {
     if (!order) {
       throw new NotFoundException(`Order ${orderId} not found`);
     }
+    if (isNonDelhiveryPaymentMode(order.paymentMode)) {
+      throw new BadRequestException(
+        `Order ${order.orderNumber} uses ${getPaymentModeDisplayName(order.paymentMode)} dispatch. Delhivery AWB generation is disabled for Face to Face, Indian Post, and Nandan Courier orders — print the Shipping Label and GST Bill directly from Billing.`,
+      );
+    }
+
+    const { creds, config } = await this.getActiveCredentials();
     const blockedManifestStatuses: OrderStatus[] = [
       OrderStatus.DRAFT,
       OrderStatus.CANCELLED,
@@ -887,7 +896,18 @@ export class DelhiveryService {
   async tryAutoManifestAfterInvoice(
     orderId: string,
     user: AuthenticatedUser,
-  ): Promise<{ shipment: any | null; warning?: string }> {
+  ): Promise<{ shipment: any | null; warning?: string; skippedNonDelhivery?: boolean }> {
+    const orderMeta = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      select: { id: true, orderNumber: true, paymentMode: true },
+    });
+    if (orderMeta && isNonDelhiveryPaymentMode(orderMeta.paymentMode)) {
+      this.logger.log(
+        `Skipping Delhivery AWB auto-manifest for Order ${orderMeta.orderNumber} (${getPaymentModeDisplayName(orderMeta.paymentMode)} — label & bill only).`,
+      );
+      return { shipment: null, skippedNonDelhivery: true };
+    }
+
     const { creds, config } = await this.getActiveCredentials();
     if (!config.isActive || !config.autoManifestOnInvoice) {
       return { shipment: null };
@@ -1510,9 +1530,10 @@ export class DelhiveryService {
         continue;
       }
 
+      const nonDelhivery = isNonDelhiveryPaymentMode(order.paymentMode);
       let shipment = order.shipment;
 
-      if (!shipment && order.invoice) {
+      if (!shipment && order.invoice && !nonDelhivery) {
         const autoRes = await this.tryAutoManifestAfterInvoice(order.id, user);
         if (autoRes.shipment) {
           shipment = autoRes.shipment;
@@ -1525,7 +1546,7 @@ export class DelhiveryService {
         }
       }
 
-      if (shipment?.trackingAwb) {
+      if (shipment?.trackingAwb && !nonDelhivery) {
         liveWaybills.push(shipment.trackingAwb);
       }
 
@@ -1537,7 +1558,11 @@ export class DelhiveryService {
         invoiceNumber: order.invoice?.invoiceNumber || null,
         issuedAt: order.invoice?.issuedAt || order.createdAt,
         paymentMode: order.paymentMode,
-        collectibleAmount: isCod ? Number(order.invoice?.grandTotal || order.totalAmount || 0) : 0,
+        isNonDelhivery: nonDelhivery,
+        collectibleAmount:
+          isCod || nonDelhivery
+            ? Number(order.invoice?.grandTotal || order.totalAmount || 0)
+            : 0,
         customer: {
           fullName: order.customer?.fullName || 'Patient',
           phoneNumber: order.customer?.phoneNumber || '',
