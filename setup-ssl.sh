@@ -3,6 +3,8 @@ set -e
 
 DOMAIN="melayurveda.cloud"
 EMAIL="admin@melayurveda.cloud"
+APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "${APP_DIR}"
 
 echo "=========================================================="
 echo "🔒 MELAYURVEDA CRM - AUTOMATED SSL / HTTPS ACTIVATION"
@@ -36,16 +38,25 @@ systemctl stop httpd apache2 nginx 2>/dev/null || true
 fuser -k 80/tcp 2>/dev/null || true
 fuser -k 443/tcp 2>/dev/null || true
 
-# 3. Run Certbot to generate the Let's Encrypt SSL certificate
-echo "📜 Generating trusted Let's Encrypt SSL certificate for ${DOMAIN}..."
+# 3. Run Certbot to generate the Let's Encrypt SSL certificate (apex + www with fallback)
+echo "📜 Generating trusted Let's Encrypt SSL certificate for ${DOMAIN} & www.${DOMAIN}..."
 docker run --rm -p 80:80 \
   -v /etc/letsencrypt:/etc/letsencrypt \
   -v /var/lib/letsencrypt:/var/lib/letsencrypt \
   certbot/certbot certonly \
   --standalone \
-  -d ${DOMAIN} \
+  -d "${DOMAIN}" -d "www.${DOMAIN}" \
   --agree-tos \
-  --email ${EMAIL} \
+  --email "${EMAIL}" \
+  --non-interactive || \
+docker run --rm -p 80:80 \
+  -v /etc/letsencrypt:/etc/letsencrypt \
+  -v /var/lib/letsencrypt:/var/lib/letsencrypt \
+  certbot/certbot certonly \
+  --standalone \
+  -d "${DOMAIN}" \
+  --agree-tos \
+  --email "${EMAIL}" \
   --non-interactive || true
 
 # 4. Verify certificates exist
@@ -62,7 +73,15 @@ echo "✅ Trusted SSL Certificate verified at /etc/letsencrypt/live/${DOMAIN}/"
 echo "🔄 Activating SSL Nginx configuration on port 443..."
 cp docker/nginx/nginx-ssl.conf docker/nginx/nginx.conf
 
-# 6. Start all containers with SSL enabled
+# 6. Install idempotent weekly auto-renewal cron job
+CRON_TAG="# melayurveda-certbot-renew"
+CRON_CMD="0 3 * * 0 docker run --rm -v /etc/letsencrypt:/etc/letsencrypt -v melayurveda_certbot_www:/var/www/certbot certbot/certbot renew --webroot -w /var/www/certbot --quiet && docker compose -f ${APP_DIR}/docker-compose.prod.yml exec -T nginx nginx -s reload >/dev/null 2>&1 ${CRON_TAG}"
+if command -v crontab >/dev/null 2>&1; then
+    (crontab -l 2>/dev/null | grep -v "${CRON_TAG}" ; echo "${CRON_CMD}") | crontab - || true
+    echo "✅ Weekly automated SSL renewal cron configured."
+fi
+
+# 7. Start all containers with SSL enabled
 echo "🚀 Starting Nginx and CRM containers with SSL on port 443..."
 docker compose -f docker-compose.prod.yml up -d
 

@@ -1,4 +1,5 @@
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
+import { parseCSVToGrid } from './spreadsheet-parser';
 
 export interface ParsedPendingSheet {
   headers: string[];
@@ -7,24 +8,93 @@ export interface ParsedPendingSheet {
   totalRows: number;
 }
 
+function formatPendingCellValue(val: any): string {
+  if (val === null || val === undefined) return '';
+  if (val instanceof Date) {
+    if (isNaN(val.getTime())) return '';
+    const day = String(val.getDate()).padStart(2, '0');
+    const month = String(val.getMonth() + 1).padStart(2, '0');
+    const year = val.getFullYear();
+    return `${day}-${month}-${year}`;
+  }
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return '';
+    // Avoid scientific notation for 10+ digit phone numbers
+    return Number.isInteger(val) ? val.toLocaleString('fullwide', { useGrouping: false }) : String(val);
+  }
+  if (typeof val === 'object') {
+    if ('result' in val && val.result !== undefined) {
+      return formatPendingCellValue(val.result);
+    }
+    if (Array.isArray(val.richText)) {
+      return val.richText.map((part: any) => part?.text || '').join('').trim();
+    }
+    if ('text' in val && val.text !== undefined) {
+      return formatPendingCellValue(val.text);
+    }
+    if ('hyperlink' in val && typeof val.hyperlink === 'string') {
+      return val.hyperlink.trim();
+    }
+    if ('error' in val) return '';
+  }
+  return String(val).trim();
+}
+
 /**
- * Parses any .xlsx / .xls / .csv ArrayBuffer preserving exact Row-1 Excel headers
+ * Parses any .xlsx / .csv ArrayBuffer via ExcelJS preserving exact Row-1 Excel headers
  * (including duplicate header names like repeated QUANTITY columns) and 1-to-1 cell arrays.
  */
-export function parsePendingExcelSheet(buffer: ArrayBuffer): ParsedPendingSheet {
-  const workbook = XLSX.read(buffer, { type: 'array', cellDates: false });
-  const sheetName = workbook.SheetNames[0];
-  if (!sheetName) {
-    throw new Error('The uploaded Excel file has no worksheets.');
-  }
+export async function parsePendingExcelSheet(
+  buffer: ArrayBuffer,
+  fileName = '',
+): Promise<ParsedPendingSheet> {
+  let rawMatrix: string[][] = [];
+  let sheetName = 'Sheet1';
+  const lowerName = fileName.toLowerCase();
 
-  const worksheet = workbook.Sheets[sheetName];
-  const rawMatrix = XLSX.utils.sheet_to_json<any[]>(worksheet, {
-    header: 1,
-    raw: false,
-    defval: '',
-    blankrows: false,
-  });
+  if (lowerName.endsWith('.csv') || lowerName.endsWith('.tsv')) {
+    const text = new TextDecoder('utf-8').decode(buffer);
+    rawMatrix = parseCSVToGrid(text);
+    sheetName = 'CSV';
+  } else {
+    if (buffer.byteLength >= 4) {
+      const sig = new Uint8Array(buffer, 0, 4);
+      if (sig[0] === 0xd0 && sig[1] === 0xcf && sig[2] === 0x11 && sig[3] === 0xe0) {
+        throw new Error(
+          'Legacy binary .xls files are not supported. Please save your sheet as .xlsx or .csv and upload again.',
+        );
+      }
+    }
+    try {
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(buffer);
+      const worksheet = workbook.worksheets[0];
+      if (!worksheet) {
+        throw new Error('The uploaded Excel file has no worksheets.');
+      }
+      sheetName = worksheet.name || 'Sheet1';
+      const maxCols = Math.max(worksheet.columnCount || 0, worksheet.actualColumnCount || 0);
+      worksheet.eachRow({ includeEmpty: false }, (row) => {
+        const width = Math.max(maxCols, row.cellCount);
+        const cells: string[] = [];
+        for (let c = 1; c <= width; c++) {
+          cells.push(formatPendingCellValue(row.getCell(c).value));
+        }
+        if (cells.some((cell) => cell.length > 0)) {
+          rawMatrix.push(cells);
+        }
+      });
+    } catch (excelErr) {
+      const text = new TextDecoder('utf-8').decode(buffer);
+      const csvMatrix = parseCSVToGrid(text);
+      if (csvMatrix.length >= 1 && csvMatrix[0].length >= 2) {
+        rawMatrix = csvMatrix;
+        sheetName = 'CSV';
+      } else {
+        throw excelErr;
+      }
+    }
+  }
 
   if (!rawMatrix || rawMatrix.length === 0) {
     throw new Error('The uploaded Excel sheet is empty.');

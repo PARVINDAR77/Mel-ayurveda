@@ -65,7 +65,6 @@ model User {
   shipmentRemarks           ShipmentRemark[]       @relation("ShipmentRemarksCreated")
 
   @@index([role, isActive])
-  @@index([employeeCode])
   @@index([lockoutUntil])
   @@map("users")
 }
@@ -96,6 +95,7 @@ model RefreshToken {
   user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, isRevoked])
+  @@index([expiresAt])
   @@map("refresh_tokens")
 }
 
@@ -204,6 +204,9 @@ model Lead {
 
   @@index([phoneNumber])
   @@index([status, assignedToId])
+  @@index([assignedToId])
+  @@index([sourceId])
+  @@index([createdById])
   @@index([priority])
   @@index([createdAt])
   @@map("leads")
@@ -429,6 +432,7 @@ model Product {
   orderItems  OrderItem[]
   inventory   Inventory?
 
+  @@index([categoryId])
   @@map("products")
 }
 
@@ -511,6 +515,7 @@ model Order {
   returns         OrderReturn[]
 
   @@index([customerId])
+  @@index([createdById])
   @@index([status])
   @@index([createdAt])
   @@map("orders")
@@ -764,6 +769,8 @@ model OrderReturn {
   handledBy             User?         @relation("HandledReturns", fields: [handledById], references: [id])
 
   @@index([orderId])
+  @@index([shipmentId])
+  @@index([handledById])
   @@index([status])
   @@index([returnReason])
   @@index([createdAt])
@@ -790,6 +797,8 @@ model AuditLog {
 
   @@index([entityType, entityId])
   @@index([userId, createdAt])
+  @@index([createdAt])
+  @@index([action, entityType, createdAt])
   @@map("audit_logs")
 }
 
@@ -868,6 +877,8 @@ model CustomerFollowUp {
   logs              CustomerFollowUpLog[]
 
   @@index([assignedToId, status, scheduledTime])
+  @@index([assignedById])
+  @@index([status, reminderTriggeredAt, scheduledTime])
   @@index([customerId])
   @@map("customer_follow_ups")
 }
@@ -889,6 +900,7 @@ model CustomerFollowUpLog {
   caller              User                @relation(fields: [callerId], references: [id])
 
   @@index([followUpId])
+  @@index([callerId])
   @@map("customer_follow_up_logs")
 }
 

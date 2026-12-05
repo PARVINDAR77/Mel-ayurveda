@@ -7,10 +7,11 @@ const PDFDocument = require('pdfkit');
 const fs = require('fs');
 const path = require('path');
 
-const targetPaths = [
-  path.join(__dirname, '..', 'MELAYURVEDA_ENTERPRISE_SYSTEM_FLOW_MANUAL.pdf'),
-  'C:\\Users\\SEO STZK\\.gemini\\antigravity\\brain\\19675776-08bb-4c25-832a-4169b5557568\\MELAYURVEDA_ENTERPRISE_SYSTEM_FLOW_MANUAL.pdf'
-];
+const primaryTarget =
+  process.argv[2] ||
+  path.join(__dirname, '..', 'MELAYURVEDA_ENTERPRISE_SYSTEM_FLOW_MANUAL.pdf');
+const optionalCopyTarget = process.env.OUTPUT_PDF_COPY_PATH || '';
+const targetPaths = [primaryTarget, ...(optionalCopyTarget ? [optionalCopyTarget] : [])];
 
 // Palette
 const COLORS = {
@@ -527,12 +528,14 @@ function createDocument() {
 
   return new Promise((resolve, reject) => {
     writeStream.on('finish', () => {
-      // Also copy to second target if exists
-      try {
-        fs.copyFileSync(targetPaths[0], targetPaths[1]);
-        console.log(`Copied PDF to artifact directory: ${targetPaths[1]}`);
-      } catch (err) {
-        console.warn(`Could not copy to artifact directory: ${err.message}`);
+      // Also copy to optional secondary target if explicitly configured via OUTPUT_PDF_COPY_PATH
+      if (targetPaths[1]) {
+        try {
+          fs.copyFileSync(targetPaths[0], targetPaths[1]);
+          console.log(`Copied PDF to secondary path: ${targetPaths[1]}`);
+        } catch (err) {
+          console.warn(`Could not copy to secondary path: ${err.message}`);
+        }
       }
       resolve(targetPaths[0]);
     });

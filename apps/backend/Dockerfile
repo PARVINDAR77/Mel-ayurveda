@@ -31,6 +31,9 @@ RUN npx prisma generate --schema=apps/backend/prisma/schema.prisma
 RUN npm run build --workspace=@melayurveda/shared || true
 RUN npm run build --workspace=@melayurveda/backend
 
+# Prune devDependencies and regenerate Prisma Client for lean production runtime
+RUN npm prune --omit=dev && npx prisma generate --schema=apps/backend/prisma/schema.prisma
+
 # ==============================================================================
 # Stage 2: Hardened Production Runner
 # ==============================================================================
@@ -45,16 +48,18 @@ ENV NODE_ENV=production
 ENV PORT=4100
 ENV PATH="/app/node_modules/.bin:${PATH}"
 
-# Copy dependencies, built output, Prisma client, and schema from builder
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/packages ./packages
-COPY --from=builder /app/apps/backend/dist ./apps/backend/dist
-COPY --from=builder /app/apps/backend/prisma ./apps/backend/prisma
-COPY --from=builder /app/apps/backend/package.json ./apps/backend/package.json
-COPY --from=builder /app/apps/backend/tsconfig*.json ./apps/backend/
-COPY docker/backend-entrypoint.sh /app/apps/backend/entrypoint.sh
+# Copy dependencies, built output, Prisma client, and schema from builder with non-root ownership
+COPY --from=builder --chown=node:node /app/node_modules ./node_modules
+COPY --from=builder --chown=node:node /app/packages ./packages
+COPY --from=builder --chown=node:node /app/apps/backend/dist ./apps/backend/dist
+COPY --from=builder --chown=node:node /app/apps/backend/prisma ./apps/backend/prisma
+COPY --from=builder --chown=node:node /app/apps/backend/package.json ./apps/backend/package.json
+COPY --from=builder --chown=node:node /app/apps/backend/tsconfig*.json ./apps/backend/
+COPY --chown=node:node docker/backend-entrypoint.sh /app/apps/backend/entrypoint.sh
 
-RUN chmod +x /app/apps/backend/entrypoint.sh
+RUN chmod +x /app/apps/backend/entrypoint.sh && chown -R node:node /app/apps/backend
+
+USER node
 
 WORKDIR /app/apps/backend
 
@@ -62,6 +67,6 @@ EXPOSE 4100
 
 # Health check probe against /api/v1/health
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 \
-  CMD wget -q --spider http://localhost:4100/api/v1/health || exit 1
+  CMD wget -q --spider http://127.0.0.1:4100/api/v1/health || exit 1
 
 ENTRYPOINT ["dumb-init", "--", "/app/apps/backend/entrypoint.sh"]

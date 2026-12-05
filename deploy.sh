@@ -1,9 +1,30 @@
 #!/bin/bash
 set -e
 
+APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "${APP_DIR}"
+
 echo "=========================================================="
-echo "🌿 MELAYURVEDA ENTERPRISE CRM - 1-CLICK PRODUCTION DEPLOY"
+echo "🌿 MELAYURVEDA ENTERPRISE CRM - PRODUCTION DEPLOY"
 echo "=========================================================="
+
+gen_secret() {
+    if command -v openssl >/dev/null 2>&1; then
+        openssl rand -hex 32
+    else
+        head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'
+    fi
+}
+
+upsert_env_key() {
+    local key="$1"
+    local val="$2"
+    if grep -qE "^${key}=" .env; then
+        sed -i "s|^${key}=.*|${key}=${val}|" .env
+    else
+        printf '\n%s=%s\n' "${key}" "${val}" >> .env
+    fi
+}
 
 # 1. Detect & Install Docker if not present
 if ! command -v docker &> /dev/null; then
@@ -24,22 +45,52 @@ if ! docker compose version &> /dev/null; then
     fi
 fi
 
-# 3. Create .env if not present
+# 3. Create .env if not present & replace placeholder secrets
 if [ ! -f .env ]; then
     echo "📄 Creating .env from production template..."
     cp .env.production.example .env
 fi
+sed -i 's/\r$//' .env 2>/dev/null || true
+
+PG_VOLUME_EXISTS=false
+if docker volume inspect melayurveda_postgres_prod_data >/dev/null 2>&1; then
+    PG_VOLUME_EXISTS=true
+fi
+
+CURRENT_PG_PASS="$(grep -E '^POSTGRES_PASSWORD=' .env | head -n1 | cut -d'=' -f2- || true)"
+if [ -z "${CURRENT_PG_PASS}" ] || echo "${CURRENT_PG_PASS}" | grep -qE '^GENERATE_'; then
+    if [ "${PG_VOLUME_EXISTS}" = false ]; then
+        upsert_env_key "POSTGRES_PASSWORD" "$(gen_secret)"
+    else
+        upsert_env_key "POSTGRES_PASSWORD" "melayurveda_secure_pass_2026"
+    fi
+fi
+
+CURRENT_JWT_ACCESS="$(grep -E '^JWT_ACCESS_SECRET=' .env | head -n1 | cut -d'=' -f2- || true)"
+if [ -z "${CURRENT_JWT_ACCESS}" ] || echo "${CURRENT_JWT_ACCESS}" | grep -qE '^(GENERATE_|melayurveda_jwt_)'; then
+    upsert_env_key "JWT_ACCESS_SECRET" "$(gen_secret)"
+fi
+
+CURRENT_JWT_REFRESH="$(grep -E '^JWT_REFRESH_SECRET=' .env | head -n1 | cut -d'=' -f2- || true)"
+if [ -z "${CURRENT_JWT_REFRESH}" ] || echo "${CURRENT_JWT_REFRESH}" | grep -qE '^(GENERATE_|melayurveda_jwt_)'; then
+    upsert_env_key "JWT_REFRESH_SECRET" "$(gen_secret)"
+fi
+
+CURRENT_ADMIN_PASS="$(grep -E '^INITIAL_ADMIN_PASSWORD=' .env | head -n1 | cut -d'=' -f2- || true)"
+if [ -z "${CURRENT_ADMIN_PASS}" ] || echo "${CURRENT_ADMIN_PASS}" | grep -qE '^GENERATE_'; then
+    upsert_env_key "INITIAL_ADMIN_PASSWORD" "Mel@$(gen_secret | cut -c1-16)!"
+fi
+chmod 600 .env 2>/dev/null || true
 
 # 4. Make scripts executable
-chmod +x docker/backend-entrypoint.sh 2>/dev/null || true
-chmod +x setup-ssl.sh 2>/dev/null || true
+chmod +x docker/backend-entrypoint.sh setup-ssl.sh fix-all.sh scripts/*.sh 2>/dev/null || true
 
 # 5. Build and launch multi-container stack
 echo "🚀 Building and starting Melayurveda CRM containers..."
 docker compose -f docker-compose.prod.yml down --remove-orphans 2>/dev/null || true
 docker compose -f docker-compose.prod.yml up -d --build
 
-echo "⏳ Waiting 15 seconds for PostgreSQL and API to initialize..."
+echo "⏳ Waiting 15 seconds for PostgreSQL and API health checks..."
 sleep 15
 
 # 6. Verify container status
@@ -48,12 +99,10 @@ docker compose -f docker-compose.prod.yml ps
 echo ""
 echo "=========================================================="
 echo "🎉 MELAYURVEDA CRM IS NOW RUNNING!"
-echo "🌐 URL: http://melayurveda.cloud (or http://189.72.184.154)"
+echo "🌐 URL: https://melayurveda.cloud"
 echo ""
 echo "🔒 TO ACTIVATE HTTPS (GREEN PADLOCK SSL), RUN:"
 echo "   ./setup-ssl.sh"
 echo ""
-echo "🔑 INITIAL SUPER ADMIN CREDENTIALS:"
-echo "   Email:    admin@melayurveda.com"
-echo "   Password: Melayurveda@Admin2026!"
+echo "🔐 Admin credentials are stored securely in ${APP_DIR}/.env"
 echo "=========================================================="

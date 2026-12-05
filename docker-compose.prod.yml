@@ -3,8 +3,6 @@
 # Multi-Container Stack: Nginx Gateway (SSL) + Next.js + NestJS + PostgreSQL 16
 # ==============================================================================
 
-version: '3.8'
-
 services:
   # ----------------------------------------------------------------------------
   # 1. PostgreSQL 16 Enterprise Database
@@ -13,9 +11,10 @@ services:
     image: postgres:16-alpine
     container_name: melayurveda_postgres_prod
     restart: always
+    mem_limit: 1g
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-melayurveda_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-melayurveda_secure_pass_2026}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
       POSTGRES_DB: ${POSTGRES_DB:-melayurveda_crm}
       PGDATA: /var/lib/postgresql/data/pgdata
     volumes:
@@ -38,6 +37,7 @@ services:
       dockerfile: apps/backend/Dockerfile
     container_name: melayurveda_backend_prod
     restart: always
+    mem_limit: 1g
     depends_on:
       postgres:
         condition: service_healthy
@@ -45,21 +45,32 @@ services:
       NODE_ENV: production
       PORT: 4100
       API_PREFIX: /api/v1
-      DATABASE_URL: postgresql://${POSTGRES_USER:-melayurveda_user}:${POSTGRES_PASSWORD:-melayurveda_secure_pass_2026}@postgres:5432/${POSTGRES_DB:-melayurveda_crm}?schema=public&connection_limit=20&pool_timeout=30
-      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-melayurveda_jwt_access_secret_production_key_2026_xyz}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-melayurveda_user}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}@postgres:5432/${POSTGRES_DB:-melayurveda_crm}?schema=public&connection_limit=20&pool_timeout=30
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?JWT_ACCESS_SECRET must be set in .env}
       JWT_ACCESS_EXPIRATION: ${JWT_ACCESS_EXPIRATION:-15m}
-      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-melayurveda_jwt_refresh_secret_production_key_2026_abc}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET must be set in .env}
       JWT_REFRESH_EXPIRATION: ${JWT_REFRESH_EXPIRATION:-7d}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       COOKIE_SAME_SITE: ${COOKIE_SAME_SITE:-lax}
       CORS_ORIGIN: ${CORS_ORIGIN:-https://melayurveda.cloud,https://www.melayurveda.cloud}
+      ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
+      SKIP_BOOT_SEED: ${SKIP_BOOT_SEED:-false}
+      TRUST_CLOUDFLARE_HEADERS: ${TRUST_CLOUDFLARE_HEADERS:-false}
+      DELHIVERY_API_TOKEN: ${DELHIVERY_API_TOKEN:-}
+      DELHIVERY_STAGING_TOKEN: ${DELHIVERY_STAGING_TOKEN:-}
       INITIAL_ADMIN_EMAIL: ${INITIAL_ADMIN_EMAIL:-admin@melayurveda.com}
-      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-Melayurveda@Admin2026!}
+      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
       INITIAL_ADMIN_FIRST_NAME: ${INITIAL_ADMIN_FIRST_NAME:-Super}
       INITIAL_ADMIN_LAST_NAME: ${INITIAL_ADMIN_LAST_NAME:-Admin}
       INITIAL_ADMIN_PHONE: ${INITIAL_ADMIN_PHONE:-9876543210}
     expose:
       - "4100"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:4100/api/v1/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     networks:
       - melayurveda_network
 
@@ -74,8 +85,10 @@ services:
         NEXT_PUBLIC_API_URL: /api/v1
     container_name: melayurveda_frontend_prod
     restart: always
+    mem_limit: 512m
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     environment:
       NODE_ENV: production
       PORT: 3000
@@ -85,6 +98,12 @@ services:
       NEXT_PUBLIC_COMPANY_NAME: "MELAYURVEDA INDIA PVT. LTD."
     expose:
       - "3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:3000/login || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     networks:
       - melayurveda_network
 
@@ -95,9 +114,12 @@ services:
     image: nginx:1.27-alpine
     container_name: melayurveda_gateway_prod
     restart: always
+    mem_limit: 256m
     depends_on:
-      - backend
-      - frontend
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
     ports:
       - "80:80"
       - "443:443"
@@ -105,6 +127,12 @@ services:
       - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - /etc/letsencrypt:/etc/letsencrypt:ro
       - certbot_www:/var/www/certbot:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:80/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       - melayurveda_network
 

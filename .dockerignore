@@ -1,0 +1,28 @@
+# Git & IDE metadata
+.git
+.gitignore
+.vscode
+.idea
+
+# Environment & secrets (NEVER bake secrets into Docker images!)
+.env
+.env.*
+apps/*/.env
+apps/*/.env.*
+!.env.production.example
+
+# Dependencies & build artifacts (re-installed cleanly inside container)
+node_modules
+**/node_modules
+**/.next
+**/dist
+**/coverage
+test-results
+playwright-report
+
+# Docs, scratch PDFs & local logs
+docs/*.docx
+docs/~$*.docx
+*.pdf
+*.log
+npm-debug.log*

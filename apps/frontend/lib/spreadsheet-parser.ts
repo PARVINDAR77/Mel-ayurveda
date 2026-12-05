@@ -1,4 +1,34 @@
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
+
+function unwrapExcelJsValue(val: any): any {
+  if (val === null || val === undefined) return '';
+  if (val instanceof Date) return val;
+  if (typeof val === 'object') {
+    if ('result' in val && val.result !== undefined) {
+      return unwrapExcelJsValue(val.result);
+    }
+    if (Array.isArray(val.richText)) {
+      return val.richText.map((part: any) => part?.text || '').join('');
+    }
+    if ('text' in val && val.text !== undefined) {
+      return unwrapExcelJsValue(val.text);
+    }
+    if ('hyperlink' in val && typeof val.hyperlink === 'string') {
+      return val.hyperlink;
+    }
+    if ('error' in val) {
+      return '';
+    }
+    return String(val);
+  }
+  return val;
+}
+
+function isLegacyBinaryXls(buffer: ArrayBuffer): boolean {
+  if (buffer.byteLength < 4) return false;
+  const bytes = new Uint8Array(buffer, 0, 4);
+  return bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0;
+}
 
 export interface ParsedRecord {
   sourceOfLead?: string;
@@ -386,23 +416,44 @@ export async function parseSpreadsheetBuffer(
   mode: 'orders' | 'leads'
 ): Promise<SpreadsheetParseResult> {
   let grid: any[][] = [];
+  const lowerName = (fileName || '').toLowerCase();
 
-  // 1. Try reading with SheetJS
-  try {
-    const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
-    const firstSheetName = workbook.SheetNames[0];
-    if (firstSheetName) {
-      const worksheet = workbook.Sheets[firstSheetName];
-      grid = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' });
+  // 1. Parse .csv via RFC-4180 parser or .xlsx via ExcelJS (zero vulnerable SheetJS/xlsx dependency)
+  if (lowerName.endsWith('.csv') || lowerName.endsWith('.tsv')) {
+    const decoder = new TextDecoder('utf-8');
+    const text = decoder.decode(buffer);
+    grid = parseCSVToGrid(text);
+  } else {
+    if (isLegacyBinaryXls(buffer)) {
+      throw new Error(
+        'Legacy binary .xls files are not supported. Please re-save the file as .xlsx or .csv in Excel and upload again.',
+      );
     }
-  } catch (sheetJsErr) {
-    // If CSV text file, fallback to RFC 4180 parser
-    if (fileName.toLowerCase().endsWith('.csv')) {
+    try {
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.load(buffer);
+      const worksheet = workbook.worksheets[0];
+      if (worksheet) {
+        const colCount = Math.max(worksheet.columnCount || 0, worksheet.actualColumnCount || 0);
+        worksheet.eachRow({ includeEmpty: false }, (row) => {
+          const width = Math.max(colCount, row.cellCount);
+          const rowArr: any[] = [];
+          for (let c = 1; c <= width; c++) {
+            rowArr.push(unwrapExcelJsValue(row.getCell(c).value));
+          }
+          grid.push(rowArr);
+        });
+      }
+    } catch (excelErr) {
+      // Fallback: some files named .xls/.xlsx are actually plain CSV text exports
       const decoder = new TextDecoder('utf-8');
       const text = decoder.decode(buffer);
-      grid = parseCSVToGrid(text);
-    } else {
-      throw sheetJsErr;
+      const csvGrid = parseCSVToGrid(text);
+      if (csvGrid.length >= 1 && csvGrid[0].length >= 2) {
+        grid = csvGrid;
+      } else {
+        throw excelErr;
+      }
     }
   }
 

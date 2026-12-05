@@ -74,7 +74,7 @@ export function PendingSheetImportModal({
     setIsParsing(true);
     try {
       const buffer = await selectedFile.arrayBuffer();
-      const sheet = parsePendingExcelSheet(buffer);
+      const sheet = await parsePendingExcelSheet(buffer, selectedFile.name);
       setParsed(sheet);
       setImportMode(sheet.totalRows === 0 ? 'TEMPLATE_ONLY' : 'SMART_AUTO');
     } catch (err: any) {

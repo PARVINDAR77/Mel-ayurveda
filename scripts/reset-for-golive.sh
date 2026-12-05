@@ -46,6 +46,17 @@ echo "📦 Database : ${PG_DB} (user: ${PG_USER})"
 echo "🛡️ Preserves: Staff, Products, Stock, GST & Delhivery Config"
 echo "=========================================================="
 
+# 0. Interactive Destructive Safety Guard
+if [ "${CONFIRM_RESET:-}" != "YES" ]; then
+  echo ""
+  echo "⚠️  WARNING: This will permanently delete ALL orders, invoices, shipments, leads, and customers!"
+  read -r -p "Type CONFIRM_RESET to proceed (or Ctrl+C to abort): " USER_CONFIRM
+  if [ "${USER_CONFIRM}" != "CONFIRM_RESET" ]; then
+    echo "❌ Aborted: Confirmation phrase did not match 'CONFIRM_RESET'. Zero data touched."
+    exit 1
+  fi
+fi
+
 # 1. Verify PostgreSQL container is running
 if ! docker compose -f "${COMPOSE_FILE}" ps --status running postgres | grep -q "postgres"; then
   echo "❌ ERROR: PostgreSQL container is not running in ${COMPOSE_FILE}."
@@ -57,15 +68,22 @@ fi
 mkdir -p "${BACKUP_DIR}"
 echo "💾 1/3 Taking full safety backup -> ${BACKUP_FILE} ..."
 docker compose -f "${COMPOSE_FILE}" exec -T postgres \
-  pg_dump -U "${PG_USER}" -d "${PG_DB}" --no-owner --no-privileges \
+  pg_dump -U "${PG_USER}" -d "${PG_DB}" --clean --if-exists --no-owner --no-privileges \
   | gzip -9 > "${BACKUP_FILE}"
 
-if [ ! -s "${BACKUP_FILE}" ]; then
-  echo "❌ ERROR: Backup file is empty! Aborting reset so zero data is touched."
+if ! gunzip -t "${BACKUP_FILE}"; then
+  echo "❌ ERROR: Backup file failed gzip integrity check! Aborting reset so zero data is touched."
+  rm -f "${BACKUP_FILE}"
+  exit 1
+fi
+UNCOMPRESSED_BYTES="$(gunzip -c "${BACKUP_FILE}" | wc -c | tr -d ' ')"
+if [ "${UNCOMPRESSED_BYTES}" -lt 512 ]; then
+  echo "❌ ERROR: Backup SQL is unexpectedly empty (${UNCOMPRESSED_BYTES} bytes)! Aborting reset."
+  rm -f "${BACKUP_FILE}"
   exit 1
 fi
 BACKUP_SIZE="$(du -h "${BACKUP_FILE}" | cut -f1)"
-echo "✅ Safety backup verified (${BACKUP_SIZE}): ${BACKUP_FILE}"
+echo "✅ Safety backup verified (${BACKUP_SIZE}, ${UNCOMPRESSED_BYTES} SQL bytes): ${BACKUP_FILE}"
 
 # 3. Execute atomic SQL cleanup (child-to-parent FK order)
 echo "🧹 2/3 Clearing all orders, bills, shipments, leads, customers & operational history..."
