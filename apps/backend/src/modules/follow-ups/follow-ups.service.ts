@@ -24,6 +24,7 @@ import {
 } from '@prisma/client';
 import { sanitizeLeadForSalesperson } from '../leads/dto/lead-projections';
 import { NotificationsService } from '../notifications/notifications.service';
+import { getIstDayBounds } from '../../common/utils/ist-date.util';
 
 @Injectable()
 export class FollowUpsService {
@@ -72,7 +73,7 @@ export class FollowUpsService {
           leadId: lead.id,
           assignedToId,
           scheduledTime: scheduledDate,
-          reminderNotes: dto.reminderNotes,
+          reminderNotes: dto.reminderNotes ? dto.reminderNotes.slice(0, 500) : undefined,
           status: FollowUpStatus.SCHEDULED,
         },
         include: {
@@ -122,8 +123,7 @@ export class FollowUpsService {
     const skip = (page - 1) * limit;
 
     const now = new Date();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    const { start: startOfToday, end: endOfToday } = getIstDayBounds(now);
 
     // 1. Synchronize overdue statuses automatically
     await this.prisma.followUp.updateMany({
@@ -239,6 +239,7 @@ export class FollowUpsService {
           where: {
             ...baseUserFilter,
             status: FollowUpStatus.COMPLETED,
+            completedAt: { gte: startOfToday, lte: endOfToday },
           },
         }),
         this.prisma.followUp.count({
@@ -332,6 +333,15 @@ export class FollowUpsService {
       );
     }
 
+    if (
+      followUp.status === FollowUpStatus.COMPLETED ||
+      followUp.status === FollowUpStatus.CANCELLED
+    ) {
+      throw new BadRequestException(
+        `Follow-up is already ${followUp.status} and cannot be modified.`,
+      );
+    }
+
     return this.prisma.followUp.update({
       where: { id },
       data: {
@@ -359,12 +369,21 @@ export class FollowUpsService {
       );
     }
 
+    if (
+      followUp.status === FollowUpStatus.COMPLETED ||
+      followUp.status === FollowUpStatus.CANCELLED
+    ) {
+      throw new BadRequestException(
+        `Follow-up is already ${followUp.status} and cannot be cancelled.`,
+      );
+    }
+
     return this.prisma.followUp.update({
       where: { id },
       data: {
         status: FollowUpStatus.CANCELLED,
         reminderNotes: reason
-          ? `${followUp.reminderNotes || ''} [Cancelled: ${reason}]`.trim()
+          ? `${followUp.reminderNotes || ''} [Cancelled: ${reason}]`.trim().slice(0, 500)
           : followUp.reminderNotes,
       },
     });
@@ -392,6 +411,15 @@ export class FollowUpsService {
       );
     }
 
+    if (
+      followUp.status === FollowUpStatus.COMPLETED ||
+      followUp.status === FollowUpStatus.CANCELLED
+    ) {
+      throw new BadRequestException(
+        `Cannot reschedule a ${followUp.status} follow-up. Create a new follow-up instead.`,
+      );
+    }
+
     const scheduledDate = new Date(dto.scheduledTime);
     if (isNaN(scheduledDate.getTime())) {
       throw new BadRequestException('Invalid reschedule timestamp format');
@@ -404,7 +432,7 @@ export class FollowUpsService {
         status: FollowUpStatus.SCHEDULED,
         reminderTriggeredAt: null,
         reminderNotes: dto.reason
-          ? `${followUp.reminderNotes || ''} [Rescheduled: ${dto.reason}]`.trim()
+          ? `${followUp.reminderNotes || ''} [Rescheduled: ${dto.reason}]`.trim().slice(0, 500)
           : followUp.reminderNotes,
       },
     });
@@ -426,6 +454,13 @@ export class FollowUpsService {
 
     if (user.role === RoleType.SALESPERSON && followUp.assignedToId !== user.id) {
       throw new ForbiddenException('Access denied: You can only snooze your own follow-ups');
+    }
+
+    if (
+      followUp.status === FollowUpStatus.COMPLETED ||
+      followUp.status === FollowUpStatus.CANCELLED
+    ) {
+      throw new BadRequestException(`Cannot snooze a ${followUp.status} follow-up.`);
     }
 
     let nextTime: Date;
@@ -472,6 +507,13 @@ export class FollowUpsService {
       throw new ForbiddenException('Access denied: You can only snooze your own assigned follow-ups');
     }
 
+    if (
+      item.status === CustomerFollowUpStatus.COMPLETED ||
+      item.status === CustomerFollowUpStatus.CANCELLED
+    ) {
+      throw new BadRequestException(`Cannot snooze a ${item.status} customer follow-up.`);
+    }
+
     let nextTime: Date;
     if (scheduledTime) {
       const parsed = new Date(scheduledTime);
@@ -505,16 +547,17 @@ export class FollowUpsService {
       upperScope === 'SALES' || upperScope === 'RESELL' ? upperScope : 'AUTO';
 
     const isAdmin = user.role === RoleType.SUPER_ADMIN;
+    const isManagement = user.role === RoleType.MANAGEMENT;
     const isSales = user.role === RoleType.SALESPERSON;
     const isResell = user.role === RoleType.FOLLOWUP_EXECUTIVE;
 
     const allowSales =
       (scope === 'SALES' || (scope === 'AUTO' && !isResell)) &&
-      (isSales || isAdmin || Boolean(user.extraPermissions?.includes('SALES_LEADS')));
+      (isSales || isAdmin || isManagement || Boolean(user.extraPermissions?.includes('SALES_LEADS')));
 
     const allowResell =
       (scope === 'RESELL' || (scope === 'AUTO' && isResell)) &&
-      (isResell || isAdmin || Boolean(user.extraPermissions?.includes('FOLLOWUP_CARE')));
+      (isResell || isAdmin || isManagement || Boolean(user.extraPermissions?.includes('FOLLOWUP_CARE')));
 
     const results: any[] = [];
 

@@ -376,10 +376,10 @@ export function TaxInvoiceDocument({ invoice, onClose, showToolbar = true }: Tax
                 {customer.fullName || 'Customer Name'}
               </div>
               <p className="text-black leading-snug">
-                {fullAddress || 'Ahmedabad, Gujarat - 380058'}
+                {fullAddress || 'Address Not Provided'}
               </p>
               <div className="font-bold text-black pt-1">
-                {customer.phoneNumber || '9999999999'}
+                {customer.phoneNumber || '—'}
               </div>
             </div>
           </div>
@@ -393,10 +393,10 @@ export function TaxInvoiceDocument({ invoice, onClose, showToolbar = true }: Tax
                 {customer.fullName || 'Customer Name'}
               </div>
               <p className="text-black leading-snug">
-                {fullAddress || 'Ahmedabad, Gujarat - 380058'}
+                {fullAddress || 'Address Not Provided'}
               </p>
               <div className="font-bold text-black pt-1">
-                {customer.phoneNumber || '9999999999'}
+                {customer.phoneNumber || '—'}
               </div>
             </div>
           </div>

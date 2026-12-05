@@ -64,11 +64,15 @@ export default function WarehouseInventoryPage() {
           notes: bulkRestockNotes.trim() || `Bulk restock (+${qty} units)`,
         }),
       );
-      setSuccessMsg(`Bulk restocked +${qty} units across ${res.succeeded} SKU(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
-      setBulkRestockTargets([]);
-      setBulkRestockNotes('');
-      bulkRestockClearFn?.();
-      fetchData();
+      if (res.succeeded > 0) {
+        setSuccessMsg(`Bulk restocked +${qty} units across ${res.succeeded} SKU(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+        setBulkRestockTargets([]);
+        setBulkRestockNotes('');
+        bulkRestockClearFn?.();
+        fetchData();
+      } else {
+        setError(`Failed to restock selected SKU(s) (${res.failed} failed).`);
+      }
     } finally {
       setIsBulkRestocking(false);
     }
@@ -96,8 +100,8 @@ export default function WarehouseInventoryPage() {
       const rawTx = txRes.data?.data || txRes.data || [];
       const mappedTx = rawTx.map((item: any) => ({
         ...item,
-        productName: item.product?.name || '',
-        skuCode: item.product?.sku || '',
+        productName: item.inventory?.product?.name || item.product?.name || '',
+        skuCode: item.inventory?.product?.sku || item.product?.sku || '',
       }));
       setTransactions(mappedTx);
       const prods = prodRes.data?.data || prodRes.data || [];
@@ -281,15 +285,25 @@ export default function WarehouseInventoryPage() {
       key: 'quantity',
       header: 'Quantity Delta',
       render: (item) => {
-        const isPositive =
-          item.type === 'RESTOCK' || item.type === 'INITIAL_STOCK' || item.type === 'ORDER_CANCELLED';
+        const qty = Number(item.quantity || 0);
+        const isSignedAdjustment = item.type === 'ADJUSTMENT';
+        const isPositive = isSignedAdjustment
+          ? qty >= 0
+          : item.type === 'RESTOCK' || item.type === 'INITIAL_STOCK' || item.type === 'ORDER_CANCELLED';
+        const display = isSignedAdjustment
+          ? qty >= 0
+            ? `+${qty}`
+            : `${qty}`
+          : isPositive
+          ? `+${Math.abs(qty)}`
+          : `-${Math.abs(qty)}`;
         return (
           <span
             className={`font-mono font-bold text-xs ${
-              isPositive ? 'text-emerald-700' : 'text-slate-800'
+              isPositive ? 'text-emerald-700' : 'text-rose-700'
             }`}
           >
-            {isPositive ? `+${item.quantity}` : `-${item.quantity}`}
+            {display}
           </span>
         );
       },
@@ -327,10 +341,11 @@ export default function WarehouseInventoryPage() {
 
   const ledgerExportColumns: ExcelColumnDef[] = [
     { header: 'Timestamp', accessor: (it: any) => it.createdAt ? new Date(it.createdAt).toLocaleString('en-IN') : '' },
-    { header: 'Product SKU', accessor: (it: any) => it.inventory?.product?.sku || '' },
+    { header: 'Product SKU', accessor: (it: any) => it.inventory?.product?.sku || it.skuCode || '' },
+    { header: 'Product Name', accessor: (it: any) => it.inventory?.product?.name || it.productName || '' },
     { header: 'Transaction Type', accessor: 'type' },
     { header: 'Quantity Delta', accessor: (it: any) => Number(it.quantity || 0) },
-    { header: 'Remaining Available', accessor: (it: any) => Number(it.resultingAvailable || 0) },
+    { header: 'Balance After', accessor: (it: any) => Number(it.balanceAfter ?? it.resultingAvailable ?? 0) },
     { header: 'Reason / Reference', accessor: 'notes' },
   ];
 

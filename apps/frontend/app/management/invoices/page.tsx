@@ -144,12 +144,16 @@ function GSTInvoicingContent() {
   const [billManualAdj, setBillManualAdj] = useState<number>(0);
   const [isGenerating, setIsGenerating] = useState(false);
 
-  // Date helper calculations
-  const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
+  // IST (Asia/Kolkata) Date helper calculations
+  const toIstYmd = (dateVal: Date | string | number): string => {
+    const d = new Date(dateVal);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  };
+  const todayStr = useMemo(() => toIstYmd(new Date()), []);
   const yesterdayStr = useMemo(() => {
-    const d = new Date();
-    d.setDate(d.getDate() - 1);
-    return d.toISOString().split('T')[0];
+    const d = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    return toIstYmd(d);
   }, []);
 
   const fetchGstConfig = async () => {
@@ -482,13 +486,11 @@ function GSTInvoicingContent() {
     });
   }, [simAmount, simIntraState, simManualAdj, gstConfig]);
 
-  // Helper date matching
+  // Helper date matching (IST)
   const matchesDate = (dateVal: any, targetYmd: string): boolean => {
     if (!targetYmd) return true;
     if (!dateVal) return false;
-    const d = new Date(dateVal);
-    if (isNaN(d.getTime())) return false;
-    return d.toISOString().split('T')[0] === targetYmd;
+    return toIstYmd(dateVal) === targetYmd;
   };
 
   // Filtered Invoices

@@ -225,7 +225,13 @@ function MyAssignedLeadsContent() {
           reminderNotes: bulkFollowUpNotes.trim() || `Bulk scheduled callback for ${lead.customerName}`,
         }),
       );
-      setSuccessMsg(`Scheduled follow-up popup for ${res.succeeded} lead(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      if (res.succeeded === 0) {
+        setSuccessMsg(null);
+        setError(`Failed to schedule follow-ups: ${res.errors[0] || 'Unknown error'}`);
+      } else {
+        setSuccessMsg(`Scheduled follow-up popup for ${res.succeeded} lead(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+        if (res.failed > 0 && res.errors[0]) setError(`Partial failure: ${res.errors[0]}`);
+      }
       setBulkFollowUpTargets([]);
       setBulkFollowUpNotes('');
       bulkFollowUpClearFn?.();
@@ -563,8 +569,11 @@ function MyAssignedLeadsContent() {
     },
   ];
 
-  // Official 27-column Melayurveda Sales Excel Export Template
-  const leadsExportColumns: ExcelColumnDef[] = OFFICIAL_SALES_LEADS_EXPORT_COLUMNS;
+  // Official Melayurveda Sales Excel Export Template (strictly excluding marketing source column for Salespersons)
+  const leadsExportColumns: ExcelColumnDef[] = useMemo(
+    () => OFFICIAL_SALES_LEADS_EXPORT_COLUMNS.filter((col) => col.header !== 'SOURCE OF LEAD'),
+    [],
+  );
 
   return (
     <div className="space-y-6">
@@ -586,7 +595,7 @@ function MyAssignedLeadsContent() {
             onImportSuccess={fetchLeads}
           />
           <ExportButton
-            data={leads}
+            data={filteredLeads}
             columns={leadsExportColumns}
             fileName="Melayurveda_Sales_Leads"
             sheetName="Assigned Leads"
@@ -1034,8 +1043,8 @@ function MyAssignedLeadsContent() {
         <DataTable
           columns={columns}
           data={filteredLeads}
-          searchKey="customerName"
-          searchPlaceholder="Search assigned customer leads by name or phone..."
+          searchKeys={['customerName', 'phoneNumber', 'alternatePhone', 'leadCode', 'city']}
+          searchPlaceholder="Search assigned customer leads by name, phone, code or city..."
           isLoading={isLoading}
           selectable
           bulkItemLabel="lead"

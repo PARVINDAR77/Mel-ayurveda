@@ -59,7 +59,13 @@ export default function NDRReattemptsPage() {
           remarks: s.ofdCallNotes || 'Bulk Delhivery NDR re-attempt requested by Courier Tracking',
         }),
       );
-      setSuccessMsg(`Bulk Delhivery RE-ATTEMPT: ${res.succeeded} submitted${res.failed ? `, ${res.failed} failed` : ''}.`);
+      if (res.succeeded === 0) {
+        setSuccessMsg(null);
+        setError(`Bulk Delhivery RE-ATTEMPT failed: ${res.errors[0] || 'Unknown error'}`);
+      } else {
+        setSuccessMsg(`Bulk Delhivery RE-ATTEMPT: ${res.succeeded} submitted${res.failed ? `, ${res.failed} failed` : ''}.`);
+        if (res.failed > 0 && res.errors[0]) setError(`Partial failure: ${res.errors[0]}`);
+      }
       clear();
       fetchShipments();
     } finally {
@@ -83,7 +89,13 @@ export default function NDRReattemptsPage() {
           followUpAt,
         }),
       );
-      setSuccessMsg(`Bulk remark saved on ${res.succeeded} NDR shipment(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      if (res.succeeded === 0) {
+        setSuccessMsg(null);
+        setError(`Failed to save bulk remark: ${res.errors[0] || 'Unknown error'}`);
+      } else {
+        setSuccessMsg(`Bulk remark saved on ${res.succeeded} NDR shipment(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+        if (res.failed > 0 && res.errors[0]) setError(`Partial failure: ${res.errors[0]}`);
+      }
       setBulkRemarkTargets([]);
       setBulkRemarkText('');
       setBulkFollowUpDate('');

@@ -123,6 +123,16 @@ export function detectPendingSheetHistoricalStatus(raw: string): {
     s.includes('draft') ||
     s.includes('pending') ||
     s.includes('await') ||
+    s.includes('not approved') ||
+    s.includes('unapproved') ||
+    s.includes('unconfirmed') ||
+    s.includes('not confirmed') ||
+    s.includes('incomplete') ||
+    s.includes('not invoiced') ||
+    s.includes('not billed') ||
+    s.includes('not shipped') ||
+    s.includes('not dispatched') ||
+    s.includes('not delivered') ||
     s === 'new' ||
     s === 'open'
   ) {
@@ -134,7 +144,7 @@ export function detectPendingSheetHistoricalStatus(raw: string): {
   if (s.includes('cancel') || s.includes('cancle') || s.includes('void')) {
     return { isHistorical: true, label: 'Cancelled' };
   }
-  if (s.includes('reject') || s.includes('declin')) {
+  if (s.includes('disapprov') || s.includes('reject') || s.includes('declin')) {
     return { isHistorical: true, label: 'Rejected' };
   }
   if (s.includes('deliv') || s.includes('delev') || s.includes('dlvd')) {

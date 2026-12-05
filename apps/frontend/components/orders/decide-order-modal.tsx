@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { apiClient, getErrorMessage } from '../../lib/api-client';
 import { useAuth } from '../../context/auth-context';
 import { Button } from '../ui/button';
@@ -41,6 +41,16 @@ export function DecideOrderModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setDecision(initialDecision);
+      setRejectionReason('PRICING_BELOW_FLOOR');
+      setRemarks('');
+      setError(null);
+      setSuccessMsg(null);
+    }
+  }, [isOpen, order?.id, initialDecision]);
 
   if (!isOpen || !order) return null;
 

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { apiClient, getErrorMessage } from '../../../lib/api-client';
 import { Badge } from '../../../components/ui/badge';
@@ -104,47 +104,82 @@ export default function SuperAdminCustomerFollowupsPage() {
     setSelectedIds(new Set(slice));
   };
 
-  // Mapping customer follow-up status: Select canonical follow-up with logs & latest update
-  const customerFollowUpsGroup = new Map<string, any[]>();
-  followUps.forEach((f) => {
-    if (!customerFollowUpsGroup.has(f.customerId)) {
-      customerFollowUpsGroup.set(f.customerId, []);
-    }
-    customerFollowUpsGroup.get(f.customerId)!.push(f);
-  });
-
-  const followUpMap = new Map();
-  customerFollowUpsGroup.forEach((list, custId) => {
-    // Sort so:
-    // 1. Follow-up with consultation logs comes first
-    // 2. Most recently completed or updated comes first
-    list.sort((a, b) => {
-      const logsA = a.logs?.length || 0;
-      const logsB = b.logs?.length || 0;
-      if (logsA !== logsB) return logsB - logsA; // prioritize having consultation logs!
-
-      const timeA = new Date(a.completedAt || a.updatedAt || a.createdAt).getTime();
-      const timeB = new Date(b.completedAt || b.updatedAt || b.createdAt).getTime();
-      return timeB - timeA;
+  // Mapping customer follow-up status: Select canonical follow-up with logs & latest update (pure clone, never mutating state in place!)
+  const followUpMap = useMemo(() => {
+    const grouped = new Map<string, any[]>();
+    followUps.forEach((f) => {
+      if (!grouped.has(f.customerId)) {
+        grouped.set(f.customerId, []);
+      }
+      grouped.get(f.customerId)!.push(f);
     });
 
-    const canonical = list[0];
-    // Also aggregate all logs across duplicate records for full history in dossier
-    const allLogs = list.flatMap((item) => item.logs || []).sort(
-      (a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-    );
-    canonical.logs = allLogs;
-    canonical.allFollowUps = list;
-    followUpMap.set(custId, canonical);
-  });
+    const map = new Map<string, any>();
+    grouped.forEach((list, custId) => {
+      const sorted = [...list].sort((a, b) => {
+        const logsA = a.logs?.length || 0;
+        const logsB = b.logs?.length || 0;
+        if (logsA !== logsB) return logsB - logsA;
 
-  const filteredCustomers = customers.filter((cust) => {
-    const fu = followUpMap.get(cust.id);
-    if (statusFilter === 'UNASSIGNED') return !fu;
-    if (statusFilter === 'ASSIGNED') return fu && fu.status !== 'COMPLETED';
-    if (statusFilter === 'COMPLETED') return fu && fu.status === 'COMPLETED';
-    return true;
-  });
+        const timeA = new Date(a.completedAt || a.updatedAt || a.createdAt).getTime();
+        const timeB = new Date(b.completedAt || b.updatedAt || b.createdAt).getTime();
+        return timeB - timeA;
+      });
+
+      const canonical = sorted[0];
+      const seenLogIds = new Set<string>();
+      const allLogs = sorted
+        .flatMap((item) => item.logs || [])
+        .filter((lg: any) => {
+          if (!lg?.id) return true;
+          if (seenLogIds.has(lg.id)) return false;
+          seenLogIds.add(lg.id);
+          return true;
+        })
+        .sort((a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+      map.set(custId, {
+        ...canonical,
+        logs: allLogs,
+        allFollowUps: sorted,
+      });
+    });
+
+    return map;
+  }, [followUps]);
+
+  const unassignedCount = useMemo(
+    () => customers.filter((c) => !followUpMap.has(c.id)).length,
+    [customers, followUpMap],
+  );
+  const activeAssignedCount = useMemo(
+    () =>
+      customers.filter((c) => {
+        const fu = followUpMap.get(c.id);
+        return fu && fu.status !== 'COMPLETED';
+      }).length,
+    [customers, followUpMap],
+  );
+  const completedClientsCount = useMemo(
+    () =>
+      customers.filter((c) => {
+        const fu = followUpMap.get(c.id);
+        return fu && fu.status === 'COMPLETED';
+      }).length,
+    [customers, followUpMap],
+  );
+
+  const filteredCustomers = useMemo(
+    () =>
+      customers.filter((cust) => {
+        const fu = followUpMap.get(cust.id);
+        if (statusFilter === 'UNASSIGNED') return !fu;
+        if (statusFilter === 'ASSIGNED') return fu && fu.status !== 'COMPLETED';
+        if (statusFilter === 'COMPLETED') return fu && fu.status === 'COMPLETED';
+        return true;
+      }),
+    [customers, followUpMap, statusFilter],
+  );
 
   const selectedCustomers = customers.filter((c) => selectedIds.has(c.id));
   const isAllSelected =
@@ -161,33 +196,33 @@ export default function SuperAdminCustomerFollowupsPage() {
     { header: 'Full Name', accessor: 'fullName' },
     { header: 'Phone Number', accessor: 'phoneNumber' },
     { header: 'Location', accessor: (c: any) => [c.city, c.state].filter(Boolean).join(', ') || 'N/A' },
-    { header: 'Lifetime Orders', accessor: (c: any) => Number(c.orders?.length || 0) },
+    { header: 'Lifetime Orders', accessor: (c: any) => Number(c._count?.orders ?? c.orders?.length ?? 0) },
     { header: 'Follow-Up Status', accessor: (c: any) => {
-      const f = followUps.find((item: any) => item.customerId === c.id);
+      const f = followUpMap.get(c.id);
       return f ? f.status : 'UNASSIGNED';
     }},
     { header: 'Assigned Executive', accessor: (c: any) => {
-      const f = followUps.find((item: any) => item.customerId === c.id);
+      const f = followUpMap.get(c.id);
       return f?.assignedTo ? `${f.assignedTo.firstName || ''} ${f.assignedTo.lastName || ''} (${f.assignedTo.employeeCode})`.trim() : 'Unassigned';
     }},
     { header: 'Latest Call Outcome', accessor: (c: any) => {
-      const f = followUps.find((item: any) => item.customerId === c.id);
+      const f = followUpMap.get(c.id);
       return f?.logs?.[0]?.disposition || 'N/A';
     }},
     { header: 'Patient Relief Scale', accessor: (c: any) => {
-      const f = followUps.find((item: any) => item.customerId === c.id);
+      const f = followUpMap.get(c.id);
       return f?.logs?.[0]?.healthRating || 'N/A';
     }},
     { header: 'Consultation Notes', accessor: (c: any) => {
-      const f = followUps.find((item: any) => item.customerId === c.id);
+      const f = followUpMap.get(c.id);
       return f?.logs?.[0]?.consultationNotes || 'N/A';
     }},
     { header: 'Refill Requested', accessor: (c: any) => {
-      const f = followUps.find((item: any) => item.customerId === c.id);
+      const f = followUpMap.get(c.id);
       return f?.logs?.[0]?.refillRequested ? 'YES' : 'NO';
     }},
     { header: 'Completed Date', accessor: (c: any) => {
-      const f = followUps.find((item: any) => item.customerId === c.id);
+      const f = followUpMap.get(c.id);
       return f?.completedAt ? new Date(f.completedAt).toLocaleString('en-IN') : 'N/A';
     }},
   ];
@@ -341,7 +376,7 @@ export default function SuperAdminCustomerFollowupsPage() {
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Unassigned ({customers.filter((c) => !followUpMap.has(c.id)).length})
+            Unassigned ({unassignedCount})
           </button>
           <button
             onClick={() => setStatusFilter('ASSIGNED')}
@@ -351,7 +386,7 @@ export default function SuperAdminCustomerFollowupsPage() {
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Active Assigned ({followUps.filter((f) => f.status !== 'COMPLETED').length})
+            Active Assigned ({activeAssignedCount})
           </button>
           <button
             onClick={() => setStatusFilter('COMPLETED')}
@@ -361,7 +396,7 @@ export default function SuperAdminCustomerFollowupsPage() {
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            Completed ({followUps.filter((f) => f.status === 'COMPLETED').length})
+            Completed ({completedClientsCount})
           </button>
         </div>
 
@@ -495,14 +530,14 @@ export default function SuperAdminCustomerFollowupsPage() {
 
                       <td className="py-3 px-4">
                         <span className="font-mono font-bold text-slate-900 text-xs">
-                          {orders.length} Order{orders.length === 1 ? '' : 's'}
+                          {cust._count?.orders ?? orders.length} Order{(cust._count?.orders ?? orders.length) === 1 ? '' : 's'}
                         </span>
-                        {orders.length > 0 && (
+                        {(Number(cust.totalSpend || 0) > 0 || orders.length > 0) && (
                           <span className="block text-[11px] text-emerald-700 font-mono font-semibold">
                             ₹
-                            {orders
-                              .reduce((acc: number, o: any) => acc + Number(o.totalAmount || 0), 0)
-                              .toLocaleString('en-IN')}
+                            {(Number(cust.totalSpend || 0) ||
+                              orders.reduce((acc: number, o: any) => acc + Number(o.totalAmount || 0), 0)
+                            ).toLocaleString('en-IN')}
                           </span>
                         )}
                       </td>

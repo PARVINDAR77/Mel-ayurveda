@@ -119,6 +119,7 @@ export default function AdminDashboardPage() {
         return <Share2 className="h-4 w-4 text-blue-600" />;
       case 'GOOGLE_ADS':
         return <Globe className="h-4 w-4 text-amber-600" />;
+      case 'WHATSAPP':
       case 'WHATSAPP_BUSINESS':
         return <MessageCircle className="h-4 w-4 text-emerald-600" />;
       case 'MANUAL':
@@ -382,7 +383,7 @@ export default function AdminDashboardPage() {
                   <div className="flex items-center justify-between text-xs">
                     <div className="flex items-center gap-2">
                       <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-slate-100 border border-slate-200/80">
-                        {getSourceIcon(src.sourceType)}
+                        {getSourceIcon(src.channel || src.sourceType)}
                       </div>
                       <span className="font-semibold text-slate-800">{src.sourceName}</span>
                     </div>

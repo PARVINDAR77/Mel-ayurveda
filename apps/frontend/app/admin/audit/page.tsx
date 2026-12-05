@@ -166,7 +166,13 @@ export default function AuditAdminPage() {
     { header: 'Action Name', accessor: 'action' },
     { header: 'Target Entity', accessor: 'entityType' },
     { header: 'Entity ID', accessor: 'entityId' },
-    { header: 'Performed By', accessor: (it: any) => it.user?.fullName || it.user?.email || 'System Operation' },
+    {
+      header: 'Performed By',
+      accessor: (it: any) =>
+        it.user
+          ? `${it.user.firstName || ''} ${it.user.lastName || ''}${it.user.employeeCode ? ` (${it.user.employeeCode})` : ''}`.trim()
+          : 'System Operation',
+    },
     { header: 'IP Address', accessor: 'ipAddress' },
     { header: 'Timestamp', accessor: (it: any) => it.createdAt ? new Date(it.createdAt).toLocaleString('en-IN') : '' },
   ];

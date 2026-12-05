@@ -99,10 +99,17 @@ export default function SuperAdminProductsPage() {
       const res = await runBulkBatch(productSelection.selectedItems, (p) =>
         apiClient.patch(`/products/${p.id}`, { isActive }),
       );
-      setSuccessMsg(`${isActive ? 'Activated' : 'Deactivated'} ${res.succeeded} formulation(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
-      setProducts((prev) =>
-        prev.map((p) => (productSelection.isSelected(p.id) ? { ...p, isActive } : p)),
-      );
+      const succeededIds = new Set(res.succeededItems.map((p) => p.id));
+      if (res.succeeded === 0) {
+        setSuccessMsg(null);
+        setError(`Failed to ${isActive ? 'activate' : 'deactivate'} selected formulation(s): ${res.errors[0] || 'Unknown error'}`);
+      } else {
+        setSuccessMsg(`${isActive ? 'Activated' : 'Deactivated'} ${res.succeeded} formulation(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+        if (res.failed > 0 && res.errors[0]) setError(`Partial failure: ${res.errors[0]}`);
+        setProducts((prev) =>
+          prev.map((p) => (succeededIds.has(p.id) ? { ...p, isActive } : p)),
+        );
+      }
       productSelection.clearSelection();
     } finally {
       setIsBulkRunning(false);
@@ -118,8 +125,15 @@ export default function SuperAdminProductsPage() {
       const res = await runBulkBatch(productSelection.selectedItems, (p) =>
         apiClient.delete(`/products/${p.id}`),
       );
-      setSuccessMsg(`Deleted ${res.succeeded} product(s)${res.failed ? ` (${res.failed} failed: ${res.errors[0] || ''})` : ''}.`);
-      setProducts((prev) => prev.filter((p) => !productSelection.isSelected(p.id)));
+      const deletedIds = new Set(res.succeededItems.map((p) => p.id));
+      if (res.succeeded === 0) {
+        setSuccessMsg(null);
+        setError(`Failed to delete selected product(s): ${res.errors[0] || 'Unknown error'}`);
+      } else {
+        setSuccessMsg(`Deleted ${res.succeeded} product(s)${res.failed ? ` (${res.failed} failed: ${res.errors[0] || ''})` : ''}.`);
+        if (res.failed > 0 && res.errors[0]) setError(`Partial failure: ${res.errors[0]}`);
+        setProducts((prev) => prev.filter((p) => !deletedIds.has(p.id)));
+      }
       productSelection.clearSelection();
     } finally {
       setIsBulkRunning(false);

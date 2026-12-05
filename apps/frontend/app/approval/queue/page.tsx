@@ -100,9 +100,13 @@ export default function ApprovalQueuePage() {
       const res = await runBulkBatch(unclaimed, (item) =>
         apiClient.patch(`/approvals/${item.id}/claim`, {}),
       );
-      setSuccessMsg(`Claimed ${res.succeeded} dossier(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
-      clear();
-      fetchQueue();
+      if (res.succeeded > 0) {
+        setSuccessMsg(`Claimed ${res.succeeded} dossier(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+        clear();
+        fetchQueue();
+      } else {
+        setError(`Could not claim selected dossier(s) (${res.failed} failed).`);
+      }
     } finally {
       setIsBulkRunning(false);
     }
@@ -138,9 +142,13 @@ export default function ApprovalQueuePage() {
           officerNotes: 'Bulk verified and approved by Confirmation Team.',
         });
       });
-      setSuccessMsg(`Bulk approved ${res.succeeded} request(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
-      clear();
-      fetchQueue();
+      if (res.succeeded > 0) {
+        setSuccessMsg(`Bulk approved ${res.succeeded} request(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+        clear();
+        fetchQueue();
+      } else {
+        setError(`Could not approve selected request(s) (${res.failed} failed).`);
+      }
     } finally {
       setIsBulkRunning(false);
     }
@@ -160,9 +168,13 @@ export default function ApprovalQueuePage() {
       const res = await runBulkBatch(selected, (item) =>
         apiClient.post(`/approvals/${item.id}/dismiss`, {}),
       );
-      setSuccessMsg(`Removed ${res.succeeded} row(s) from Pending Sheet${res.failed ? ` (${res.failed} failed)` : ''}.`);
-      clear();
-      fetchQueue();
+      if (res.succeeded > 0) {
+        setSuccessMsg(`Removed ${res.succeeded} row(s) from Pending Sheet${res.failed ? ` (${res.failed} failed)` : ''}.`);
+        clear();
+        fetchQueue();
+      } else {
+        setError(`Could not remove selected row(s) (${res.failed} failed).`);
+      }
     } finally {
       setIsBulkRunning(false);
     }
@@ -624,10 +636,10 @@ export default function ApprovalQueuePage() {
       { header: 'City', accessor: (it: any) => it.order?.customer?.city || it.lead?.city || '' },
       { header: 'State', accessor: (it: any) => it.order?.customer?.state || it.lead?.state || '' },
       { header: 'Prescribed Items', accessor: (it: any) => it.order?.items?.map((p: any) => `${p.product?.name || 'Item'} (x${p.quantity})`).join(', ') || it.lead?.productInterest || '' },
-      { header: 'Order Value (₹)', accessor: (it: any) => Number(it.order?.grandTotal || it.order?.totalAmount || 0) },
-      { header: 'Payment Method', accessor: (it: any) => it.order?.paymentMethod || it.order?.paymentMode || 'COD' },
-      { header: 'Queue Status', accessor: 'status' },
-      { header: 'Claimed By', accessor: (it: any) => it.claimedByUser?.fullName || 'Unclaimed FIFO' },
+      { header: 'Order Value (₹)', accessor: (it: any) => Number(it.order?.totalAmount ?? it.order?.grandTotal ?? 0) },
+      { header: 'Payment Method', accessor: (it: any) => it.order?.paymentMode || it.order?.paymentMethod || 'COD' },
+      { header: 'Queue Status', accessor: (it: any) => it.lead?.status || it.decision || 'APPROVAL_REQUESTED' },
+      { header: 'Claimed By', accessor: (it: any) => it.officer ? `${it.officer.firstName || ''} ${it.officer.lastName || ''} (${it.officer.employeeCode || ''})`.trim() : 'Unclaimed FIFO' },
       { header: 'Submitted Date', accessor: (it: any) => it.createdAt ? new Date(it.createdAt).toLocaleString('en-IN') : '' },
     ];
   }, [useExcelSheetView, activeSheetHeaders, queue]);
@@ -938,7 +950,7 @@ export default function ApprovalQueuePage() {
                   {dossierData.lead.callLogs.map((c: any) => (
                     <div key={c.id} className="rounded border border-slate-100 bg-slate-50 p-2.5">
                       <div className="flex items-center justify-between">
-                        <span className="font-semibold text-slate-800">{c.disposition}</span>
+                        <span className="font-semibold text-slate-800">{c.callOutcome || c.disposition || 'CALL'}</span>
                         <span className="font-mono text-[10px] text-slate-400">
                           {c.durationSeconds}s duration
                         </span>

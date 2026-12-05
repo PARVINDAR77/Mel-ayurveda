@@ -138,10 +138,14 @@ export default function CustomerCareFollowUpPage() {
       const res = await runBulkBatch(queueSelection.selectedItems, (item) =>
         apiClient.patch(`/follow-ups/customer/${item.id}/snooze`, { scheduledTime: iso }),
       );
-      setSuccessMsg(`Bulk rescheduled ${res.succeeded} client follow-up(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
-      setIsBulkRescheduleOpen(false);
-      queueSelection.clearSelection();
-      fetchFollowUps();
+      if (res.succeeded > 0) {
+        setSuccessMsg(`Bulk rescheduled ${res.succeeded} client follow-up(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+        setIsBulkRescheduleOpen(false);
+        queueSelection.clearSelection();
+        fetchFollowUps();
+      } else {
+        setError(`Could not reschedule selected follow-up(s) (${res.failed} failed).`);
+      }
     } finally {
       setIsBulkRunning(false);
     }
@@ -160,11 +164,15 @@ export default function CustomerCareFollowUpPage() {
           disposition: 'CONNECTED_SATISFIED',
         }),
       );
-      setSuccessMsg(`Bulk marked ${res.succeeded} client follow-up(s) completed${res.failed ? ` (${res.failed} failed)` : ''}.`);
-      setIsBulkCompleteOpen(false);
-      setBulkCompleteNotes('');
-      queueSelection.clearSelection();
-      fetchFollowUps();
+      if (res.succeeded > 0) {
+        setSuccessMsg(`Bulk marked ${res.succeeded} client follow-up(s) completed${res.failed ? ` (${res.failed} failed)` : ''}.`);
+        setIsBulkCompleteOpen(false);
+        setBulkCompleteNotes('');
+        queueSelection.clearSelection();
+        fetchFollowUps();
+      } else {
+        setError(`Could not complete selected follow-up(s) (${res.failed} failed).`);
+      }
     } finally {
       setIsBulkRunning(false);
     }
@@ -255,15 +263,15 @@ export default function CustomerCareFollowUpPage() {
     { header: 'Contact Phone', accessor: (it: any) => it.customer?.phoneNumber || '' },
     { header: 'City', accessor: (it: any) => it.customer?.city || '' },
     { header: 'State', accessor: (it: any) => it.customer?.state || '' },
-    { header: 'Scheduled Care Date', accessor: (it: any) => it.scheduledDate ? new Date(it.scheduledDate).toLocaleDateString('en-IN') : '' },
+    { header: 'Scheduled Care Date', accessor: (it: any) => (it.scheduledTime || it.scheduledDate) ? new Date(it.scheduledTime || it.scheduledDate).toLocaleString('en-IN') : '' },
     { header: 'Care Status', accessor: 'status' },
-    { header: 'Call Disposition', accessor: 'disposition' },
-    { header: 'Health Rating', accessor: 'healthRating' },
-    { header: 'Consultation Notes', accessor: 'consultationNotes' },
-    { header: 'Patient Feedback', accessor: 'patientFeedback' },
-    { header: 'Refill Probability', accessor: 'refillProbability' },
-    { header: 'Refill Requested', accessor: (it: any) => (it.refillRequested ? 'YES' : 'NO') },
-    { header: 'Next Callback Date', accessor: (it: any) => it.nextFollowUpDate ? new Date(it.nextFollowUpDate).toLocaleDateString('en-IN') : '' },
+    { header: 'Call Disposition', accessor: (it: any) => it.logs?.[0]?.disposition || it.disposition || '' },
+    { header: 'Health Rating', accessor: (it: any) => it.logs?.[0]?.healthRating || it.healthRating || '' },
+    { header: 'Consultation Notes', accessor: (it: any) => it.logs?.[0]?.consultationNotes || it.consultationNotes || '' },
+    { header: 'Patient Feedback', accessor: (it: any) => it.logs?.[0]?.patientFeedback || it.patientFeedback || '' },
+    { header: 'Campaign Objective', accessor: (it: any) => it.campaignObjective || '' },
+    { header: 'Refill Requested', accessor: (it: any) => (it.logs?.[0]?.refillRequested || it.refillRequested ? 'YES' : 'NO') },
+    { header: 'Next Callback Date', accessor: (it: any) => (it.logs?.[0]?.nextFollowUpDate || it.nextFollowUpDate) ? new Date(it.logs?.[0]?.nextFollowUpDate || it.nextFollowUpDate).toLocaleDateString('en-IN') : '' },
   ];
 
   return (
@@ -303,7 +311,7 @@ export default function CustomerCareFollowUpPage() {
             </Button>
           </Link>
           <ExportButton
-            data={followUps}
+            data={displayedFollowUps}
             columns={customerCareExportColumns}
             fileName="Melayurveda_Customer_Care_Followups"
             sheetName="Wellness Refills"

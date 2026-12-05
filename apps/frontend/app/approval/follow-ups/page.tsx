@@ -82,6 +82,32 @@ export default function VerificationFollowUpsPage() {
     refreshAll();
   }, [reasonFilter]);
 
+  const filteredCancellations = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return cancellations;
+    return cancellations.filter((row) => {
+      const lead = row.lead || {};
+      const order = row.order || {};
+      const sp = row.followUp?.assignedTo || lead.assignedTo;
+      const haystack = [
+        lead.leadCode,
+        lead.customerName,
+        lead.phoneNumber,
+        lead.city,
+        order.orderNumber,
+        row.cancellationReason,
+        row.cancellationNotes,
+        row.officerNotes,
+        sp ? `${sp.firstName || ''} ${sp.lastName || ''}` : '',
+        sp?.employeeCode,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [cancellations, search]);
+
   const renderReasonBadge = (reason: string) => {
     switch (reason) {
       case 'PRICE_TOO_HIGH':
@@ -358,6 +384,9 @@ export default function VerificationFollowUpsPage() {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') fetchCancellations();
+            }}
             placeholder="Search by patient name, phone number, or lead code..."
             className="w-full pl-9 pr-3 py-2 text-sm border border-slate-200 rounded-lg focus:ring-2 focus:ring-amber-500 focus:border-amber-500"
           />
@@ -394,7 +423,7 @@ export default function VerificationFollowUpsPage() {
 
         <DataTable
           columns={columns}
-          data={cancellations}
+          data={filteredCancellations}
           isLoading={isLoading}
           selectable
           bulkItemLabel="cancellation"

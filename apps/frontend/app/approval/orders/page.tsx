@@ -50,9 +50,13 @@ export default function ApprovalOrdersPage() {
     setError(null);
     try {
       const res = await runBulkBatch(drafts, (o) => apiClient.post(`/orders/${o.id}/confirm`, {}));
-      setSuccessMsg(`Bulk confirmed ${res.succeeded} order(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
-      clear();
-      fetchOrders();
+      if (res.succeeded > 0) {
+        setSuccessMsg(`Bulk confirmed ${res.succeeded} order(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+        clear();
+        fetchOrders();
+      } else {
+        setError(`Could not confirm selected order(s) (${res.failed} failed).`);
+      }
     } finally {
       setIsBulkRunning(false);
     }
@@ -71,9 +75,13 @@ export default function ApprovalOrdersPage() {
       const res = await runBulkBatch(cancellable, (o) =>
         apiClient.patch(`/orders/${o.id}/cancel`, { reason: 'Bulk cancelled by Confirmation Team' }),
       );
-      setSuccessMsg(`Bulk cancelled ${res.succeeded} order(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
-      clear();
-      fetchOrders();
+      if (res.succeeded > 0) {
+        setSuccessMsg(`Bulk cancelled ${res.succeeded} order(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+        clear();
+        fetchOrders();
+      } else {
+        setError(`Could not cancel selected order(s) (${res.failed} failed).`);
+      }
     } finally {
       setIsBulkRunning(false);
     }
@@ -314,9 +322,9 @@ export default function ApprovalOrdersPage() {
     { header: 'Prescribed Items', accessor: (o: any) => o.items?.map((it: any) => `${it.product?.name || it.productName || 'Item'} (x${it.quantity})`).join(', ') || '' },
     { header: 'Subtotal (₹)', accessor: (o: any) => Number(o.subtotal || 0) },
     { header: 'Tax (₹)', accessor: (o: any) => Number(o.taxAmount || 0) },
-    { header: 'Grand Total (₹)', accessor: (o: any) => Number(o.grandTotal || 0) },
-    { header: 'Payment Method', accessor: 'paymentMethod' },
-    { header: 'Approval Status', accessor: 'approvalStatus' },
+    { header: 'Grand Total (₹)', accessor: (o: any) => Number(o.totalAmount ?? o.grandTotal ?? 0) },
+    { header: 'Payment Mode', accessor: 'paymentMode' },
+    { header: 'Approval Status', accessor: (o: any) => (o.status === 'DRAFT' ? 'PENDING_APPROVAL' : o.status) },
     { header: 'Workflow Stage', accessor: 'status' },
   ];
 

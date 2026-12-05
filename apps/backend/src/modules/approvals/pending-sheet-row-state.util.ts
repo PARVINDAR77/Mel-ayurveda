@@ -32,6 +32,16 @@ export function parsePendingSheetStatus(raw: string): HistoricalStatusParseResul
     s.includes('draft') ||
     s.includes('pending') ||
     s.includes('await') ||
+    s.includes('not approved') ||
+    s.includes('unapproved') ||
+    s.includes('unconfirmed') ||
+    s.includes('not confirmed') ||
+    s.includes('incomplete') ||
+    s.includes('not invoiced') ||
+    s.includes('not billed') ||
+    s.includes('not shipped') ||
+    s.includes('not dispatched') ||
+    s.includes('not delivered') ||
     s === 'new' ||
     s === 'open'
   ) {
@@ -56,7 +66,7 @@ export function parsePendingSheetStatus(raw: string): HistoricalStatusParseResul
       label: 'Cancelled',
     };
   }
-  if (s.includes('reject') || s.includes('declin')) {
+  if (s.includes('disapprov') || s.includes('reject') || s.includes('declin')) {
     return {
       orderStatus: OrderStatus.CANCELLED,
       isHistorical: true,

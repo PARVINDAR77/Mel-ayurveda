@@ -231,12 +231,12 @@ export const OFFICIAL_SALES_LEADS_EXPORT_COLUMNS: ExcelColumnDef[] = [
   {
     header: 'DELIVERED / INTRANSIT/RTO/SHIPPED',
     width: 32,
-    accessor: (l: any) => l.stage || l.status || 'NEW',
+    accessor: (l: any) => l.latestOrder?.shipmentStatus || l.latestOrder?.status || l.stage || l.status || 'NEW',
   },
   {
     header: 'ORDER ID',
     width: 22,
-    accessor: (l: any) => l.leadCode || l.leadNumber || '',
+    accessor: (l: any) => l.latestOrder?.orderNumber || l.leadCode || l.leadNumber || '',
   },
   {
     header: 'DATE',
@@ -305,7 +305,7 @@ export const OFFICIAL_SALES_LEADS_EXPORT_COLUMNS: ExcelColumnDef[] = [
   {
     header: 'AMOUNT',
     width: 14,
-    accessor: (l: any) => Number(l.estimatedValue || l.orderTotal || 0),
+    accessor: (l: any) => Number(l.latestOrder?.totalAmount ?? l.estimatedValue ?? l.orderTotal ?? 0),
   },
   {
     header: 'PRODUCT - 1',

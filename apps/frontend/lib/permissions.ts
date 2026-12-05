@@ -248,6 +248,12 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<RoleType, StaffPermissionKey[]> = 
 };
 
 /**
+ * Panel root paths that must be matched strictly (exact equality only) so granting
+ * e.g. SALES_LEADS ('/sales') never implicitly unlocks '/sales/customer-care'.
+ */
+const EXACT_MATCH_ONLY_ROUTES = new Set(['/sales', '/management', '/approval', '/admin']);
+
+/**
  * Returns true if the user's extraPermissions grant access to the given Next.js pathname
  */
 export function hasExtraRouteAccess(
@@ -255,13 +261,15 @@ export function hasExtraRouteAccess(
   pathname: string,
 ): boolean {
   if (!Array.isArray(extraPermissions) || extraPermissions.length === 0) return false;
-  const clean = (pathname || '').split('?')[0];
+  const clean = (pathname || '').split('?')[0].replace(/\/+$/, '') || '/';
 
   for (const key of extraPermissions) {
     const def = PERMISSION_BY_KEY[key];
     if (!def) continue;
     for (const r of def.routes) {
-      if (clean === r || clean.startsWith(`${r}/`)) {
+      if (EXACT_MATCH_ONLY_ROUTES.has(r)) {
+        if (clean === r) return true;
+      } else if (clean === r || clean.startsWith(`${r}/`)) {
         return true;
       }
     }

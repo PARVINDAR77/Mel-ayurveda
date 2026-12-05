@@ -7,20 +7,24 @@ import { AppLayout } from '../../components/layout/app-layout';
 import { CourierClientHistoryTrigger } from '../../components/operations/courier-client-history-modal';
 import { CourierFollowUpPopup } from '../../components/operations/courier-followup-popup';
 import { useAuth } from '../../context/auth-context';
-import { COURIER_TRACKING_ALLOWED_ROUTES } from '../../lib/permissions';
+import { COURIER_TRACKING_ALLOWED_ROUTES, hasExtraRouteAccess } from '../../lib/permissions';
 
 function CourierTrackingScopeGuard({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
 
-  const cleanPath = (pathname || '').split('?')[0];
+  const cleanPath = (pathname || '').split('?')[0].replace(/\/+$/, '') || '/';
+  const matchesDefaultCourierRoute = COURIER_TRACKING_ALLOWED_ROUTES.some((allowed) =>
+    allowed === '/management'
+      ? cleanPath === '/management'
+      : cleanPath === allowed || cleanPath.startsWith(`${allowed}/`),
+  );
   const isCourierTrackingAllowed =
     !user ||
     user.role !== 'MANAGEMENT' ||
-    COURIER_TRACKING_ALLOWED_ROUTES.some(
-      (allowed) => cleanPath === allowed || cleanPath.startsWith(`${allowed}/`),
-    );
+    matchesDefaultCourierRoute ||
+    hasExtraRouteAccess(user.extraPermissions, cleanPath);
 
   useEffect(() => {
     if (!isCourierTrackingAllowed) {

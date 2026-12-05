@@ -27,21 +27,31 @@ export class LeadsService {
     const existing = await this.prisma.lead.findMany({
       where: { leadCode: { startsWith: prefix } },
       select: { leadCode: true },
-      orderBy: { createdAt: 'desc' },
-      take: 100,
+      orderBy: { leadCode: 'desc' },
+      take: 200,
     });
 
     let maxNumber = 100; // Baseline start
     for (const l of existing) {
-      const numPart = l.leadCode.replace(prefix, '');
-      const parsed = parseInt(numPart, 10);
-      if (!isNaN(parsed) && parsed > maxNumber) {
-        maxNumber = parsed;
+      // Strictly match sequential MEL-LEAD-000101 codes so year-prefixed bulk codes (MEL-LEAD-2026-...) never poison the sequence
+      const exactMatch = l.leadCode.match(/^MEL-LEAD-(\d+)$/);
+      if (exactMatch) {
+        const parsed = parseInt(exactMatch[1], 10);
+        if (!isNaN(parsed) && parsed > maxNumber) {
+          maxNumber = parsed;
+        }
       }
     }
 
-    const nextNumber = maxNumber + 1;
-    return `${prefix}${String(nextNumber).padStart(6, '0')}`;
+    let nextNumber = maxNumber + 1;
+    let candidate = `${prefix}${String(nextNumber).padStart(6, '0')}`;
+    if (typeof this.prisma.lead?.findUnique === 'function') {
+      while (await this.prisma.lead.findUnique({ where: { leadCode: candidate }, select: { id: true } })) {
+        nextNumber += 1;
+        candidate = `${prefix}${String(nextNumber).padStart(6, '0')}`;
+      }
+    }
+    return candidate;
   }
 
   /**
@@ -56,10 +66,18 @@ export class LeadsService {
   }
 
   /**
-   * Deduplication Check: Look up active lead with same phone number within 30 days
+   * Deduplication Check: Look up active lead with same phone number within 30 days.
+   * For SALESPERSON, masks cross-rep customer/owner details to prevent duplicate-probe PII leakage.
    */
-  async checkDuplicate(phone: string) {
+  async checkDuplicate(phone: string, user?: { id: string; role: RoleType | string }) {
     const normalized = this.normalizePhoneNumber(phone);
+    if (!normalized || normalized.length < 7) {
+      return {
+        isDuplicate: false,
+        normalizedPhone: normalized,
+        existingLead: null,
+      };
+    }
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
 
     const existing = await this.prisma.lead.findFirst({
@@ -75,18 +93,31 @@ export class LeadsService {
       orderBy: { createdAt: 'desc' },
     });
 
+    const isOtherRepLead =
+      user?.role === RoleType.SALESPERSON &&
+      existing &&
+      existing.assignedToId &&
+      existing.assignedToId !== user.id;
+
     return {
       isDuplicate: !!existing,
       normalizedPhone: normalized,
       existingLead: existing
-        ? {
-            id: existing.id,
-            leadCode: existing.leadCode,
-            customerName: existing.customerName,
-            status: existing.status,
-            assignedTo: existing.assignedTo,
-            createdAt: existing.createdAt,
-          }
+        ? isOtherRepLead
+          ? {
+              leadCode: existing.leadCode,
+              status: existing.status,
+              createdAt: existing.createdAt,
+              ownedByAnotherSalesperson: true,
+            }
+          : {
+              id: existing.id,
+              leadCode: existing.leadCode,
+              customerName: existing.customerName,
+              status: existing.status,
+              assignedTo: existing.assignedTo,
+              createdAt: existing.createdAt,
+            }
         : null,
     };
   }
@@ -94,7 +125,7 @@ export class LeadsService {
   /**
    * Create Manual Lead with creator session attribution & deduplication check
    */
-  async createManualLead(dto: CreateManualLeadDto, creatorId: string) {
+  async createManualLead(dto: CreateManualLeadDto, creatorId: string, creatorRole?: RoleType) {
     const normalizedPhone = this.normalizePhoneNumber(dto.phoneNumber);
 
     // Duplicate check
@@ -103,13 +134,20 @@ export class LeadsService {
       this.logger.warn(`Duplicate lead alert: ${normalizedPhone} already exists as ${dupCheck.existingLead.leadCode}`);
     }
 
-    const leadCode = await this.generateLeadCode();
+    const creator = await this.prisma.user.findUnique({ where: { id: creatorId } });
+    const effectiveRole = creatorRole || (creator?.role as RoleType | undefined);
+    const isSalespersonCreator = effectiveRole === RoleType.SALESPERSON;
+
     let assignedToId: string | null = null;
     let assignedAt: Date | null = null;
     let initialStatus: LeadStatus = LeadStatus.NEW;
 
-    // Check optional assignment
-    if (dto.assignToEmployeeId) {
+    if (isSalespersonCreator) {
+      // SECURITY: Salespersons cannot spoof assignToEmployeeId to dump leads onto another rep's desk
+      assignedToId = creatorId;
+      assignedAt = new Date();
+      initialStatus = LeadStatus.ASSIGNED;
+    } else if (dto.assignToEmployeeId) {
       const assignee = await this.prisma.user.findUnique({
         where: { id: dto.assignToEmployeeId },
       });
@@ -127,21 +165,13 @@ export class LeadsService {
       assignedToId = assignee.id;
       assignedAt = new Date();
       initialStatus = LeadStatus.ASSIGNED;
-    } else {
-      // If created by a salesperson, automatically assign to their desk
-      const creator = await this.prisma.user.findUnique({ where: { id: creatorId } });
-      if (creator && creator.role === RoleType.SALESPERSON) {
-        assignedToId = creator.id;
-        assignedAt = new Date();
-        initialStatus = LeadStatus.ASSIGNED;
-      }
     }
 
     // Resolve source type and source ID for Super Admin transparency
     let resolvedSourceType: LeadSourceType = LeadSourceType.MANUAL;
     let sourceId: string | null = null;
 
-    if (dto.sourceType) {
+    if (dto.sourceType && !isSalespersonCreator) {
       const upperSource = dto.sourceType.toUpperCase();
       if (upperSource.includes('FACEBOOK')) resolvedSourceType = LeadSourceType.FACEBOOK_ADS;
       else if (upperSource.includes('INSTAGRAM')) resolvedSourceType = LeadSourceType.INSTAGRAM_ADS;
@@ -158,76 +188,102 @@ export class LeadsService {
       }
     }
 
-    // Database transaction to record lead, assignment history, and status change
-    const newLead = await this.prisma.$transaction(async (tx) => {
-      const lead = await tx.lead.create({
-        data: {
-          leadCode,
-          customerName: dto.customerName.trim(),
-          phoneNumber: normalizedPhone,
-          alternatePhone: dto.alternatePhone ? this.normalizePhoneNumber(dto.alternatePhone) : null,
-          email: dto.email?.trim().toLowerCase(),
-          state: dto.state?.trim(),
-          city: dto.city?.trim(),
-          address: dto.address?.trim(),
-          productInterest: dto.productInterest?.trim(),
-          customerRequirements: dto.customerRequirements?.trim(),
-          notes: dto.notes?.trim(),
-          priority: dto.priority || LeadPriority.NORMAL,
-          status: initialStatus,
-          sourceType: resolvedSourceType,
-          sourceId,
-          createdById: creatorId, // Guaranteed authenticated creator!
-          assignedToId,
-          assignedAt,
-        },
-        include: {
-          assignedTo: {
-            select: { id: true, employeeCode: true, firstName: true, lastName: true },
-          },
-        },
-      });
-
-      // If assigned immediately, record assignment history row
-      if (assignedToId) {
-        await tx.leadAssignment.create({
-          data: {
-            leadId: lead.id,
-            assignedById: creatorId,
-            assignedToId,
-            reassignmentReason: 'Initial manual assignment upon intake',
-            isActive: true,
-          },
-        });
+    // Persist optional inquiryDate cleanly (IST noon for YYYY-MM-DD dates)
+    let createdAtOverride: Date | undefined;
+    if (dto.inquiryDate && dto.inquiryDate.trim()) {
+      const rawDate = dto.inquiryDate.trim();
+      const parsed = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+        ? new Date(`${rawDate}T12:00:00.000+05:30`)
+        : new Date(rawDate);
+      if (!isNaN(parsed.getTime())) {
+        createdAtOverride = parsed;
       }
+    }
 
-      // Record status history
-      await tx.leadStatusHistory.create({
-        data: {
-          leadId: lead.id,
-          fromStatus: LeadStatus.NEW,
-          toStatus: initialStatus,
-          changedById: creatorId,
-          reason: 'Manual lead creation',
-        },
-      });
+    // Database transaction with P2002 retry on leadCode race
+    let newLead: any = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const leadCode = await this.generateLeadCode();
+      try {
+        newLead = await this.prisma.$transaction(async (tx) => {
+          const lead = await tx.lead.create({
+            data: {
+              leadCode,
+              customerName: dto.customerName.trim(),
+              phoneNumber: normalizedPhone,
+              alternatePhone: dto.alternatePhone ? this.normalizePhoneNumber(dto.alternatePhone) : null,
+              email: dto.email?.trim().toLowerCase(),
+              state: dto.state?.trim(),
+              city: dto.city?.trim(),
+              address: dto.address?.trim(),
+              productInterest: dto.productInterest?.trim(),
+              customerRequirements: dto.customerRequirements?.trim(),
+              notes: dto.notes?.trim(),
+              priority: dto.priority || LeadPriority.NORMAL,
+              status: initialStatus,
+              sourceType: resolvedSourceType,
+              sourceId,
+              createdById: creatorId, // Guaranteed authenticated creator!
+              assignedToId,
+              assignedAt,
+              ...(createdAtOverride ? { createdAt: createdAtOverride } : {}),
+              ...(dto.inquiryDate ? { rawPayload: { inquiryDate: dto.inquiryDate.trim() } } : {}),
+            },
+            include: {
+              assignedTo: {
+                select: { id: true, employeeCode: true, firstName: true, lastName: true },
+              },
+            },
+          });
 
-      // Record audit log
-      await tx.auditLog.create({
-        data: {
-          userId: creatorId,
-          action: 'LEAD_CREATED_MANUAL',
-          entityType: 'Lead',
-          entityId: lead.id,
-          newState: { leadCode, customerName: lead.customerName, status: lead.status },
-        },
-      });
+          // If assigned immediately, record assignment history row
+          if (assignedToId) {
+            await tx.leadAssignment.create({
+              data: {
+                leadId: lead.id,
+                assignedById: creatorId,
+                assignedToId,
+                reassignmentReason: 'Initial manual assignment upon intake',
+                isActive: true,
+              },
+            });
+          }
 
-      return lead;
-    });
+          // Record status history
+          await tx.leadStatusHistory.create({
+            data: {
+              leadId: lead.id,
+              fromStatus: LeadStatus.NEW,
+              toStatus: initialStatus,
+              changedById: creatorId,
+              reason: 'Manual lead creation',
+            },
+          });
+
+          // Record audit log
+          await tx.auditLog.create({
+            data: {
+              userId: creatorId,
+              action: 'LEAD_CREATED_MANUAL',
+              entityType: 'Lead',
+              entityId: lead.id,
+              newState: { leadCode, customerName: lead.customerName, status: lead.status },
+            },
+          });
+
+          return lead;
+        });
+        break;
+      } catch (err: any) {
+        if (err?.code === 'P2002' && attempt < 3) {
+          continue;
+        }
+        throw err;
+      }
+    }
 
     this.logger.log(`Manual Lead ${newLead.leadCode} created by user ${creatorId}. Status: ${newLead.status}`);
-    return formatLeadForAdmin(newLead);
+    return isSalespersonCreator ? sanitizeLeadForSalesperson(newLead) : formatLeadForAdmin(newLead);
   }
 
   /**
@@ -346,6 +402,7 @@ export class LeadsService {
           },
         });
 
+        const leadById = new Map<string, any>(leads.map((l) => [l.id, l]));
         const ordersByLeadId = new Map<string, any[]>();
         const leadIdByPhoneDigits = new Map<string, string[]>();
         for (const l of leads) {
@@ -357,7 +414,19 @@ export class LeadsService {
           }
         }
 
-        const pushOrder = (lid: string, ord: any) => {
+        const pushOrder = (lid: string, ord: any, isExplicitLink: boolean) => {
+          const targetLead = leadById.get(lid);
+          if (!targetLead) return;
+          // For phone-matched orders (not explicitly linked via convertedFromId or [LEAD:id]),
+          // only correlate orders created on or after this lead's createdAt so old cancelled
+          // orders never taint a repeat customer's brand-new inquiry!
+          if (!isExplicitLink && targetLead.createdAt && ord.createdAt) {
+            const leadTs = new Date(targetLead.createdAt).getTime();
+            const ordTs = new Date(ord.createdAt).getTime();
+            if (!isNaN(leadTs) && !isNaN(ordTs) && ordTs < leadTs - 5 * 60 * 1000) {
+              return;
+            }
+          }
           const arr = ordersByLeadId.get(lid) || [];
           if (!arr.some((x) => x.id === ord.id)) {
             arr.push(ord);
@@ -367,22 +436,20 @@ export class LeadsService {
 
         for (const ord of linkedOrders) {
           if (ord.customer?.convertedFromId) {
-            pushOrder(ord.customer.convertedFromId, ord);
+            pushOrder(ord.customer.convertedFromId, ord, true);
           }
           if (ord.notes) {
             const m = ord.notes.match(/\[LEAD:([0-9a-f-]{36})\]/i);
-            if (m?.[1]) pushOrder(m[1], ord);
+            if (m?.[1]) pushOrder(m[1], ord, true);
           }
           const cDigits = String(ord.customer?.phoneNumber || '').replace(/\D/g, '').slice(-10);
           if (cDigits.length === 10) {
             const matchedLeadIds = leadIdByPhoneDigits.get(cDigits) || [];
             for (const lid of matchedLeadIds) {
-              pushOrder(lid, ord);
+              pushOrder(lid, ord, false);
             }
           }
         }
-
-        const selfHealLeadIds: string[] = [];
 
         enrichedLeads = leads.map((lead) => {
           const relOrders = ordersByLeadId.get(lead.id) || [];
@@ -404,6 +471,7 @@ export class LeadsService {
                   latest.shipment?.status === 'CANCELLED'),
             );
 
+          // Pure read-only status projection (never issue unawaited DB writes inside GET)
           let effectiveStatus = lead.status;
           if (
             allOrdersRejectedOrCancelled &&
@@ -412,7 +480,6 @@ export class LeadsService {
               lead.status === LeadStatus.APPROVAL_REQUESTED)
           ) {
             effectiveStatus = LeadStatus.REJECTED;
-            selfHealLeadIds.push(lead.id);
           }
 
           return {
@@ -435,20 +502,6 @@ export class LeadsService {
               : null,
           };
         });
-
-        if (selfHealLeadIds.length > 0 && this.prisma.lead?.updateMany) {
-          this.prisma.lead
-            .updateMany({
-              where: {
-                id: { in: selfHealLeadIds },
-                status: {
-                  in: [LeadStatus.APPROVED, LeadStatus.CONVERTED, LeadStatus.APPROVAL_REQUESTED],
-                },
-              },
-              data: { status: LeadStatus.REJECTED },
-            })
-            .catch(() => {});
-        }
       } catch (enrichErr) {
         this.logger.debug(`Lead order status enrichment skipped: ${enrichErr}`);
       }
@@ -597,6 +650,8 @@ export class LeadsService {
     let importedCount = 0;
     let skippedCount = 0;
     const errors: string[] = [];
+    const baseLeadCount = await this.prisma.lead.count();
+    const year = new Date().getFullYear();
 
     for (let i = 0; i < dto.leads.length; i++) {
       const row = dto.leads[i];
@@ -621,9 +676,9 @@ export class LeadsService {
         // Track in map to prevent duplicate entries inside the same imported spreadsheet
         existingPhoneMap.set(phoneDigits, 'CURRENT_BATCH');
 
-        // Resolve Assigned To
+        // Resolve Assigned To (SECURITY: SALESPERSON cannot spoof row.agent to assign to other reps)
         let assignedToId: string | null = currentUserId;
-        if (row.agent) {
+        if (userRole !== RoleType.SALESPERSON && row.agent) {
           const agentQuery = String(row.agent).toLowerCase();
           const matchedUser = allUsers.find(
             (u) =>
@@ -636,11 +691,11 @@ export class LeadsService {
           }
         }
 
-        // Generate Lead Code
-        const year = new Date().getFullYear();
-        const count = await this.prisma.lead.count();
-        const rand = Date.now().toString().slice(-4);
-        const leadCode = row.leadCode?.trim() || `MEL-LEAD-${year}-${String(count + 1).padStart(5, '0')}-${rand}`;
+        // Generate Lead Code (avoid N per-row count() queries)
+        const rand = `${Date.now().toString().slice(-4)}${String(i).padStart(2, '0')}`;
+        const leadCode =
+          row.leadCode?.trim() ||
+          `MEL-LEAD-${year}-${String(baseLeadCount + importedCount + 1).padStart(5, '0')}-${rand}`;
 
         // Resolve Date
         let createdAt = new Date();
@@ -667,13 +722,24 @@ export class LeadsService {
         else if (srcStr.includes('WEBSITE') || srcStr.includes('WEB')) sourceType = LeadSourceType.WEBSITE;
         else if (srcStr.includes('REFERRAL') || srcStr.includes('OTHER')) sourceType = LeadSourceType.OTHER;
 
-        // Resolve Status
+        // Resolve Status (check negative NOT / REJECT / LOST BEFORE positive INTEREST!)
         let status: LeadStatus = LeadStatus.NEW;
         const stStr = String(row.status || '').toUpperCase();
         if (stStr.includes('CONVERT')) status = LeadStatus.CONVERTED;
-        else if (stStr.includes('INTEREST')) status = LeadStatus.INTERESTED;
-        else if (stStr.includes('CONTACT') || stStr.includes('PROGRESS')) status = LeadStatus.CONTACTED;
-        else if (stStr.includes('LOST') || stStr.includes('REJECT') || stStr.includes('NOT')) status = LeadStatus.NOT_INTERESTED;
+        else if (
+          stStr.includes('NOT_INTERESTED') ||
+          stStr.includes('NOT INTERESTED') ||
+          stStr.includes('UNINTEREST') ||
+          stStr.includes('LOST') ||
+          stStr.includes('REJECT') ||
+          /\bNOT\b/.test(stStr)
+        ) {
+          status = LeadStatus.NOT_INTERESTED;
+        } else if (stStr.includes('INTEREST')) {
+          status = LeadStatus.INTERESTED;
+        } else if (stStr.includes('CONTACT') || stStr.includes('PROGRESS')) {
+          status = LeadStatus.CONTACTED;
+        }
 
         await this.prisma.lead.create({
           data: {

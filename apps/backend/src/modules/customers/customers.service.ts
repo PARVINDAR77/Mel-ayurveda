@@ -271,8 +271,34 @@ export class CustomersService {
       }),
     ]);
 
+    const customerIds = customers.map((c) => c.id);
+    const spendMap = new Map<string, number>();
+    if (
+      customerIds.length > 0 &&
+      typeof (this.prisma.order as any)?.groupBy === 'function'
+    ) {
+      const spendGroups = await this.prisma.order.groupBy({
+        by: ['customerId'],
+        where: {
+          customerId: { in: customerIds },
+          status: {
+            notIn: [OrderStatus.DRAFT, OrderStatus.CANCELLED, OrderStatus.RETURNED],
+          },
+        },
+        _sum: { totalAmount: true },
+      });
+      for (const row of spendGroups) {
+        spendMap.set(row.customerId, Number(row._sum.totalAmount || 0));
+      }
+    }
+
+    const enrichedCustomers = customers.map((c) => ({
+      ...c,
+      totalSpend: spendMap.get(c.id) ?? 0,
+    }));
+
     return {
-      data: customers,
+      data: enrichedCustomers,
       meta: {
         page,
         limit,

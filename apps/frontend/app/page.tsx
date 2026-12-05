@@ -63,7 +63,7 @@ export default function HomePage() {
       {/* Hero Section */}
       <section className="mx-auto max-w-5xl px-6 py-16 text-center flex-1 flex flex-col items-center justify-center">
         <Badge variant="gold" className="mb-4">
-          Enterprise Ayurvedic CRM • 5 Panels Active
+          Enterprise Ayurvedic CRM • 6 Panels Active
         </Badge>
         <h1 className="text-3xl sm:text-5xl font-black tracking-tight text-slate-900 leading-tight">
           Ayurvedic Medicines & Product Order Operations System
@@ -80,15 +80,6 @@ export default function HomePage() {
               Sign In with Corporate Account
             </Button>
           </Link>
-          <a
-            href="http://localhost:4100/api/docs"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Button variant="outline" size="lg" icon={<Server className="h-4 w-4" />}>
-              Open Swagger API Docs
-            </Button>
-          </a>
         </div>
 
         {/* 6 Panels Architecture Cards */}

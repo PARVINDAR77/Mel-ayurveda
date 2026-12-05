@@ -35,6 +35,7 @@ interface DataTableProps<T> {
   columns: Column<T>[];
   data: T[];
   searchKey?: keyof T | string;
+  searchKeys?: string[];
   searchPlaceholder?: string;
   isLoading?: boolean;
   emptyMessage?: string;
@@ -62,6 +63,7 @@ export function DataTable<T extends Record<string, any>>({
   columns,
   data,
   searchKey,
+  searchKeys,
   searchPlaceholder = 'Search records...',
   isLoading = false,
   emptyMessage = 'No records found',
@@ -103,19 +105,43 @@ export function DataTable<T extends Record<string, any>>({
     [isRowSelectable],
   );
 
+  const hasSearch = Boolean(searchKey || (searchKeys && searchKeys.length > 0));
+
   // Filter data based on search term & date matching across all records
   const filteredData = useMemo(() => {
     if (!searchTerm) return data;
     const term = searchTerm.toLowerCase().trim();
+    const keysToSearch: string[] = [];
+    if (searchKey) keysToSearch.push(String(searchKey));
+    if (searchKeys && searchKeys.length > 0) {
+      for (const k of searchKeys) {
+        if (k && !keysToSearch.includes(k)) keysToSearch.push(k);
+      }
+    }
+
+    const resolvePath = (obj: any, path: string): any => {
+      if (!obj || !path) return undefined;
+      if (!path.includes('.')) return obj[path];
+      return path.split('.').reduce((acc, part) => (acc == null ? undefined : acc[part]), obj);
+    };
+
     return data.filter((item) => {
-      // 1. Check primary searchKey
-      if (searchKey) {
-        const val = item[searchKey as string];
+      // 1. Check primary searchKey and any additional searchKeys (supports dot-paths)
+      for (const key of keysToSearch) {
+        const val = resolvePath(item, key);
         if (val !== undefined && val !== null && String(val).toLowerCase().includes(term)) {
           return true;
         }
       }
-      // 2. Check any standard timestamp / date fields on the item
+      // Also allow full-name searches across firstName + lastName when both exist in searchKeys
+      if (
+        keysToSearch.includes('firstName') &&
+        keysToSearch.includes('lastName') &&
+        `${item.firstName || ''} ${item.lastName || ''}`.trim().toLowerCase().includes(term)
+      ) {
+        return true;
+      }
+      // 2. Check any standard timestamp / date fields on the item (in IST)
       const dateFields = [
         'createdAt',
         'updatedAt',
@@ -131,11 +157,24 @@ export function DataTable<T extends Record<string, any>>({
         if (dVal) {
           const d = new Date(dVal);
           if (!isNaN(d.getTime())) {
-            const iso = d.toISOString().split('T')[0]; // 2026-11-27
-            const enIn = d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).toLowerCase(); // 27 nov 2026
-            const numSlash = d.toLocaleDateString('en-IN').toLowerCase(); // 27/11/2026
-            const monthName = d.toLocaleDateString('en-US', { month: 'long' }).toLowerCase(); // november
-            const shortMonth = d.toLocaleDateString('en-US', { month: 'short' }).toLowerCase(); // nov
+            const iso = d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }); // 2026-11-27
+            const enIn = d
+              .toLocaleDateString('en-IN', {
+                day: '2-digit',
+                month: 'short',
+                year: 'numeric',
+                timeZone: 'Asia/Kolkata',
+              })
+              .toLowerCase(); // 27 nov 2026
+            const numSlash = d
+              .toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })
+              .toLowerCase(); // 27/11/2026
+            const monthName = d
+              .toLocaleDateString('en-US', { month: 'long', timeZone: 'Asia/Kolkata' })
+              .toLowerCase(); // november
+            const shortMonth = d
+              .toLocaleDateString('en-US', { month: 'short', timeZone: 'Asia/Kolkata' })
+              .toLowerCase(); // nov
             if (
               iso.includes(term) ||
               enIn.includes(term) ||
@@ -150,7 +189,7 @@ export function DataTable<T extends Record<string, any>>({
       }
       return false;
     });
-  }, [data, searchTerm, searchKey]);
+  }, [data, searchTerm, searchKey, searchKeys]);
 
   // Reset page if filteredData shrinks below current page
   const totalPages = Math.max(1, Math.ceil(filteredData.length / pageSize));
@@ -278,10 +317,10 @@ export function DataTable<T extends Record<string, any>>({
 
   return (
     <div className="w-full space-y-3">
-      {!hideToolbar && (searchKey || exportConfig || actions) && (
+      {!hideToolbar && (hasSearch || exportConfig || actions) && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex-1 max-w-sm">
-            {searchKey && (
+            {hasSearch && (
               <Input
                 value={searchTerm}
                 onChange={(e) => {

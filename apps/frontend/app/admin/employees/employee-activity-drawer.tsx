@@ -782,6 +782,49 @@ export function EmployeeActivityDrawer({
                   </div>
                 )}
 
+                {/* Recent Orders Booked */}
+                {recentWorkItems.orders && recentWorkItems.orders.length > 0 && (
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider mb-2 flex items-center gap-2">
+                      <Package className="h-3.5 w-3.5 text-emerald-700" />
+                      <span>Recent Orders Booked (Last 10)</span>
+                    </h4>
+                    <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white overflow-hidden shadow-2xs">
+                      {recentWorkItems.orders.map((ord: any) => (
+                        <div
+                          key={ord.id}
+                          className="p-3 hover:bg-slate-50/60 transition flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded">
+                                {ord.orderNumber}
+                              </span>
+                              <span className="font-bold text-slate-900">
+                                {ord.customer?.fullName || 'Customer'}
+                              </span>
+                              <span className="text-slate-400 font-mono">
+                                ({ord.customer?.phoneNumber || '—'})
+                              </span>
+                            </div>
+                            <span className="text-[11px] text-slate-500 mt-0.5 block">
+                              Mode: {ord.paymentMode} • Status: {ord.status}
+                            </span>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <span className="font-mono font-bold text-emerald-900 block">
+                              {formatCurrency(Number(ord.totalAmount || 0))}
+                            </span>
+                            <span className="text-[10px] text-slate-400 font-mono">
+                              {new Date(ord.createdAt).toLocaleDateString('en-IN')}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* Recent Invoices (For Billing) */}
                 {recentWorkItems.invoices && recentWorkItems.invoices.length > 0 && (
                   <div>
@@ -814,6 +857,241 @@ export function EmployeeActivityDrawer({
                             </span>
                             <span className="text-[10px] text-slate-400 font-mono">
                               {new Date(inv.issuedAt).toLocaleDateString('en-IN')}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Recent Inventory / Stock Operations */}
+                {recentWorkItems.inventoryActions && recentWorkItems.inventoryActions.length > 0 && (
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider mb-2 flex items-center gap-2">
+                      <Layers className="h-3.5 w-3.5 text-emerald-700" />
+                      <span>Recent Stock & Inventory Actions (Last 10)</span>
+                    </h4>
+                    <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white overflow-hidden shadow-2xs">
+                      {recentWorkItems.inventoryActions.map((act: any) => (
+                        <div
+                          key={act.id}
+                          className="p-3 hover:bg-slate-50/60 transition flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div>
+                            <span className="font-mono font-bold text-slate-900 bg-amber-50 text-amber-900 border border-amber-200 px-2 py-0.5 rounded">
+                              {act.action}
+                            </span>
+                            <span className="text-[11px] text-slate-500 font-mono block mt-1">
+                              Entity: {act.entityType} ({act.entityId})
+                            </span>
+                          </div>
+                          <span className="text-[10px] text-slate-400 font-mono shrink-0">
+                            {new Date(act.createdAt).toLocaleString('en-IN', {
+                              dateStyle: 'short',
+                              timeStyle: 'short',
+                            })}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Recent Confirmation Team Decisions */}
+                {recentWorkItems.approvals && recentWorkItems.approvals.length > 0 && (
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider mb-2 flex items-center gap-2">
+                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
+                      <span>Confirmation Team Decisions (Last 10)</span>
+                    </h4>
+                    <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white overflow-hidden shadow-2xs">
+                      {recentWorkItems.approvals.map((appr: any) => (
+                        <div
+                          key={appr.id}
+                          className="p-3 hover:bg-slate-50/60 transition flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded">
+                                {appr.lead?.leadCode || appr.id.slice(0, 8)}
+                              </span>
+                              <span className="font-bold text-slate-900">
+                                {appr.lead?.customerName || 'Patient'}
+                              </span>
+                              <span className="text-slate-400 font-mono">
+                                ({appr.lead?.phoneNumber || '—'})
+                              </span>
+                            </div>
+                            {appr.officerNotes && (
+                              <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-1 italic">
+                                &quot;{appr.officerNotes}&quot;
+                              </p>
+                            )}
+                          </div>
+                          <div className="text-right shrink-0">
+                            <Badge variant={appr.decision === 'APPROVE' ? 'success' : appr.decision === 'REJECT' ? 'danger' : 'warning'}>
+                              {appr.decision || 'PENDING'}
+                            </Badge>
+                            <span className="text-[10px] text-slate-400 font-mono block mt-0.5">
+                              {new Date(appr.decidedAt || appr.updatedAt).toLocaleDateString('en-IN')}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Recent Pending Reviews */}
+                {recentWorkItems.pendingReviews && recentWorkItems.pendingReviews.length > 0 && (
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider mb-2 flex items-center gap-2">
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" />
+                      <span>Pending Reviews Handled (Last 10)</span>
+                    </h4>
+                    <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white overflow-hidden shadow-2xs">
+                      {recentWorkItems.pendingReviews.map((rev: any) => (
+                        <div
+                          key={rev.id}
+                          className="p-3 hover:bg-slate-50/60 transition flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded">
+                                {rev.lead?.leadCode || rev.id.slice(0, 8)}
+                              </span>
+                              <span className="font-bold text-slate-900">
+                                {rev.lead?.customerName || 'Patient'}
+                              </span>
+                            </div>
+                            {rev.reviewerNotes && (
+                              <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-1 italic">
+                                &quot;{rev.reviewerNotes}&quot;
+                              </p>
+                            )}
+                          </div>
+                          <div className="text-right shrink-0">
+                            <Badge variant={rev.decision === 'APPROVE' ? 'success' : rev.decision === 'REJECT' ? 'danger' : 'warning'}>
+                              {rev.decision || 'IN REVIEW'}
+                            </Badge>
+                            <span className="text-[10px] text-slate-400 font-mono block mt-0.5">
+                              {new Date(rev.updatedAt).toLocaleDateString('en-IN')}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Recent Resell / Customer Care Follow-ups */}
+                {recentWorkItems.followups && recentWorkItems.followups.length > 0 && (
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider mb-2 flex items-center gap-2">
+                      <Calendar className="h-3.5 w-3.5 text-emerald-700" />
+                      <span>Assigned Resell / Customer Care Follow-ups (Last 10)</span>
+                    </h4>
+                    <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white overflow-hidden shadow-2xs">
+                      {recentWorkItems.followups.map((fu: any) => (
+                        <div
+                          key={fu.id}
+                          className="p-3 hover:bg-slate-50/60 transition flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div>
+                            <span className="font-bold text-slate-900">
+                              {fu.customer?.fullName || 'Patient'}
+                            </span>
+                            <span className="text-slate-400 font-mono ml-2">
+                              ({fu.customer?.phoneNumber || '—'})
+                            </span>
+                            <span className="text-[11px] text-slate-500 block mt-0.5">
+                              Scheduled: {new Date(fu.scheduledTime).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })}
+                            </span>
+                          </div>
+                          <Badge variant={fu.status === 'COMPLETED' ? 'success' : fu.status === 'CANCELLED' ? 'danger' : 'warning'}>
+                            {fu.status}
+                          </Badge>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Recent Customer Care Call Logs */}
+                {recentWorkItems.followupLogs && recentWorkItems.followupLogs.length > 0 && (
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider mb-2 flex items-center gap-2">
+                      <Phone className="h-3.5 w-3.5 text-emerald-700" />
+                      <span>Customer Care Call Logs (Last 10)</span>
+                    </h4>
+                    <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white overflow-hidden shadow-2xs">
+                      {recentWorkItems.followupLogs.map((log: any) => (
+                        <div
+                          key={log.id}
+                          className="p-3 hover:bg-slate-50/60 transition flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-slate-900">
+                                {log.followUp?.customer?.fullName || 'Patient'}
+                              </span>
+                              <span className="text-slate-400 font-mono">
+                                ({log.followUp?.customer?.phoneNumber || '—'})
+                              </span>
+                            </div>
+                            {log.clinicalNotes && (
+                              <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-1 italic">
+                                &quot;{log.clinicalNotes}&quot;
+                              </p>
+                            )}
+                          </div>
+                          <div className="text-right shrink-0">
+                            <span className="font-bold text-slate-900 block">
+                              {(log.disposition || '').replace(/_/g, ' ')}
+                            </span>
+                            <span className="text-[10px] text-slate-400 font-mono">
+                              {new Date(log.createdAt).toLocaleDateString('en-IN')}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Recent RTO / Order Returns Handled */}
+                {recentWorkItems.returns && recentWorkItems.returns.length > 0 && (
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider mb-2 flex items-center gap-2">
+                      <RotateCcw className="h-3.5 w-3.5 text-emerald-700" />
+                      <span>RTO & Order Returns Handled (Last 10)</span>
+                    </h4>
+                    <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white overflow-hidden shadow-2xs">
+                      {recentWorkItems.returns.map((ret: any) => (
+                        <div
+                          key={ret.id}
+                          className="p-3 hover:bg-slate-50/60 transition flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded">
+                                {ret.returnCode || ret.order?.orderNumber || ret.id.slice(0, 8)}
+                              </span>
+                              <span className="font-bold text-slate-900">
+                                {ret.order?.customer?.fullName || 'Customer'}
+                              </span>
+                            </div>
+                            <span className="text-[11px] text-slate-500 mt-0.5 block">
+                              Reason: {ret.returnReason || 'N/A'} • {ret.isRestocked ? 'Restocked' : 'Pending Restock'}
+                            </span>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <Badge variant={ret.status === 'RESOLVED' ? 'success' : 'warning'}>
+                              {ret.status}
+                            </Badge>
+                            <span className="text-[10px] text-slate-400 font-mono block mt-0.5">
+                              {new Date(ret.updatedAt).toLocaleDateString('en-IN')}
                             </span>
                           </div>
                         </div>

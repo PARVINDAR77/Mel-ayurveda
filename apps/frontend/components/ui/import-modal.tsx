@@ -56,6 +56,8 @@ export function ImportModal({
     errors: string[];
   } | null>(null);
 
+  const [isDragging, setIsDragging] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const resetState = () => {
@@ -132,10 +134,7 @@ export function ImportModal({
   };
 
   // Parse uploaded spreadsheet in browser
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const selectedFile = e.target.files?.[0];
-    if (!selectedFile) return;
-
+  const processSelectedFile = async (selectedFile: File) => {
     setFile(selectedFile);
     setIsParsing(true);
     setError(null);
@@ -161,7 +160,34 @@ export function ImportModal({
     }
   };
 
-  // Submit parsed data to backend API
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const selectedFile = e.target.files?.[0];
+    if (!selectedFile) return;
+    await processSelectedFile(selectedFile);
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isDragging) setIsDragging(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+  };
+
+  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    const droppedFile = e.dataTransfer?.files?.[0];
+    if (!droppedFile) return;
+    await processSelectedFile(droppedFile);
+  };
+
+  // Submit parsed data to backend API (strictly sanitized to DTO whitelist fields)
   const handleConfirmImport = async () => {
     const validRows = parsedRows.filter((r) => r.isValid);
     if (validRows.length === 0) {
@@ -173,8 +199,68 @@ export function ImportModal({
     setError(null);
 
     try {
+      const cleanStr = (val: any): string | undefined => {
+        if (val === undefined || val === null) return undefined;
+        const s = String(val).trim();
+        return s.length > 0 ? s : undefined;
+      };
+      const cleanNum = (val: any): number | undefined => {
+        if (val === undefined || val === null || val === '') return undefined;
+        const n = Number(val);
+        return Number.isFinite(n) && n >= 0 ? n : undefined;
+      };
+
       const endpoint = mode === 'orders' ? '/orders/bulk-import' : '/leads/bulk-import';
-      const payload = mode === 'orders' ? { orders: validRows } : { leads: validRows };
+      const payload =
+        mode === 'orders'
+          ? {
+              orders: validRows.map((r) => ({
+                sourceOfLead: cleanStr(r.sourceOfLead),
+                paymentMode: cleanStr(r.paymentMode),
+                status: cleanStr(r.status),
+                orderId: cleanStr(r.orderId),
+                date: cleanStr(r.date),
+                agent: cleanStr(r.agent),
+                customerName: cleanStr(r.customerName),
+                mobile: cleanStr(r.mobile),
+                alternateMobile: cleanStr(r.alternateMobile),
+                address: cleanStr(r.address),
+                pincode: cleanStr(r.pincode),
+                city: cleanStr(r.city),
+                state: cleanStr(r.state),
+                disease: cleanStr(r.disease),
+                amount: cleanNum(r.amount),
+                products:
+                  Array.isArray(r.products) && r.products.length > 0
+                    ? r.products
+                        .map((p) => ({
+                          name: cleanStr(p?.name),
+                          quantity: Math.max(1, Number(p?.quantity) || 1),
+                        }))
+                        .filter((p) => Boolean(p.name))
+                    : undefined,
+              })),
+            }
+          : {
+              leads: validRows.map((r) => ({
+                sourceOfLead: cleanStr(r.sourceOfLead),
+                customerName: cleanStr(r.customerName),
+                mobile: cleanStr(r.mobile),
+                alternateMobile: cleanStr(r.alternateMobile),
+                address: cleanStr(r.address),
+                pincode: cleanStr(r.pincode),
+                city: cleanStr(r.city),
+                state: cleanStr(r.state),
+                disease: cleanStr(r.disease),
+                productInterest: cleanStr(r.productInterest),
+                agent: cleanStr(r.agent),
+                date: cleanStr(r.date),
+                leadCode: cleanStr(r.leadCode),
+                paymentMode: cleanStr(r.paymentMode),
+                status: cleanStr(r.status),
+                amount: cleanNum(r.amount),
+              })),
+            };
 
       const res = await apiClient.post(endpoint, payload);
       setImportResult(res.data);
@@ -233,7 +319,14 @@ export function ImportModal({
         {!file && !importResult && (
           <div
             onClick={() => fileInputRef.current?.click()}
-            className="border-2 border-dashed border-slate-300 hover:border-emerald-500 bg-slate-50/50 hover:bg-emerald-50/30 rounded-xl p-8 text-center cursor-pointer transition flex flex-col items-center justify-center gap-2 group"
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+            className={`border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition flex flex-col items-center justify-center gap-2 group ${
+              isDragging
+                ? 'border-emerald-600 bg-emerald-50/80 ring-2 ring-emerald-500/30'
+                : 'border-slate-300 hover:border-emerald-500 bg-slate-50/50 hover:bg-emerald-50/30'
+            }`}
           >
             <input
               type="file"

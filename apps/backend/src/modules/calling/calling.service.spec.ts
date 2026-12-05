@@ -162,4 +162,38 @@ describe('CallingService Unit Tests', () => {
     expect(prisma.pendingReview.create).not.toHaveBeenCalled();
     expect(prisma.approvalRequest.create).not.toHaveBeenCalled();
   });
+
+  it('does not regress a CONVERTED lead back to CONTACTED when logging a courtesy call', async () => {
+    const convertedLead = {
+      ...mockLead,
+      status: LeadStatus.CONVERTED,
+    };
+    prisma.lead.findUnique.mockResolvedValue(convertedLead);
+    prisma.callLog.create.mockResolvedValue({
+      id: 'log-3',
+      leadId: convertedLead.id,
+      callerId: mockUserSales.id,
+      callOutcome: CallOutcome.NO_ANSWER,
+      durationSeconds: 15,
+    });
+    prisma.lead.update.mockResolvedValue(convertedLead);
+
+    const result = await service.createCallLog(
+      {
+        leadId: convertedLead.id,
+        callOutcome: CallOutcome.NO_ANSWER,
+        durationSeconds: 15,
+        notes: 'Courtesy follow-up ring',
+      },
+      mockUserSales,
+    );
+
+    expect(result.newStatus).toBe(LeadStatus.CONVERTED);
+    expect(prisma.lead.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: LeadStatus.CONVERTED }),
+      }),
+    );
+    expect(prisma.leadStatusHistory.create).not.toHaveBeenCalled();
+  });
 });

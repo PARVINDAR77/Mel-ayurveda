@@ -1,4 +1,4 @@
-import { IsArray, IsNotEmpty, IsOptional, IsString, IsUUID } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsNotEmpty, IsOptional, IsString, IsUUID } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class AssignLeadDto {
@@ -24,8 +24,9 @@ export class AssignLeadDto {
 }
 
 export class BulkAssignDto {
-  @ApiProperty({ example: ['lead-uuid-1', 'lead-uuid-2'], description: 'Array of Lead IDs' })
+  @ApiProperty({ example: ['lead-uuid-1', 'lead-uuid-2'], description: 'Array of Lead IDs (max 500)' })
   @IsArray()
+  @ArrayMaxSize(500, { message: 'Maximum 500 leads allowed per bulk assignment batch' })
   @IsUUID('4', { each: true })
   @IsNotEmpty()
   leadIds!: string[];

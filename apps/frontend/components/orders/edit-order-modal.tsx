@@ -522,9 +522,12 @@ export function EditOrderModal({
                     className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 font-semibold"
                   >
                     <option value="CASH_ON_DELIVERY">Cash on Delivery (COD)</option>
+                    <option value="PREPAID">Prepaid</option>
                     <option value="UPI">UPI Pre-paid</option>
-                    <option value="BANK_TRANSFER">Bank Transfer / NEFT</option>
-                    <option value="ONLINE_GATEWAY">Online Payment Gateway</option>
+                    <option value="NET_BANKING">Net Banking / NEFT</option>
+                    <option value="CARD">Credit / Debit Card</option>
+                    <option value="FACE_TO_FACE">Face to Face</option>
+                    <option value="HOLD">Hold</option>
                   </select>
                 </div>
                 {!isSalesperson && (

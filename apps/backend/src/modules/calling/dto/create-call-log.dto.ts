@@ -1,14 +1,15 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsEnum,
+  IsInt,
   IsNotEmpty,
-  IsNumber,
   IsOptional,
   IsString,
   IsUUID,
   Min,
   IsBoolean,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import { CallOutcome } from '@prisma/client';
 
 export class CreateCallLogDto {
@@ -40,7 +41,8 @@ export class CreateCallLogDto {
     example: 180,
   })
   @IsOptional()
-  @IsNumber()
+  @Type(() => Number)
+  @IsInt()
   @Min(0)
   durationSeconds?: number;
 

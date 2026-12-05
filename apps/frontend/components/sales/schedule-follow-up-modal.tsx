@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Modal } from '../ui/modal';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -30,15 +30,25 @@ export function ScheduleFollowUpModal({
   lead,
   onScheduled,
 }: ScheduleFollowUpModalProps) {
-  const [scheduledDate, setScheduledDate] = useState<string>(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 1); // Defaults to tomorrow
-    return d.toISOString().slice(0, 10);
-  });
+  const getDefaultTomorrowDate = () => {
+    const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  };
+
+  const [scheduledDate, setScheduledDate] = useState<string>(getDefaultTomorrowDate);
   const [scheduledTime, setScheduledTime] = useState<string>('11:00');
   const [reminderNotes, setReminderNotes] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setScheduledDate(getDefaultTomorrowDate());
+      setScheduledTime('11:00');
+      setReminderNotes('');
+      setError(null);
+    }
+  }, [isOpen, lead?.id]);
 
   if (!lead) return null;
 

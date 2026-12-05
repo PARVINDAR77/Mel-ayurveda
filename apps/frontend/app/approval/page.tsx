@@ -171,9 +171,15 @@ export default function ApprovalDashboardPage() {
           officerNotes: 'Bulk verified and approved from Pending Sheet.',
         });
       });
-      setSuccessMsg(
-        `Bulk approved ${res.succeeded} row(s) into Billing Queue${res.failed ? ` (${res.failed} failed)` : ''}.`,
-      );
+      if (res.succeeded === 0) {
+        setSuccessMsg(null);
+        setError(`Bulk approve failed: ${res.errors[0] || 'No rows could be approved.'}`);
+      } else {
+        setSuccessMsg(
+          `Bulk approved ${res.succeeded} row(s) into Billing Queue${res.failed ? ` (${res.failed} failed)` : ''}.`,
+        );
+        if (res.failed > 0 && res.errors[0]) setError(`Partial failure: ${res.errors[0]}`);
+      }
       clearSelection();
       fetchDashboard();
     } finally {
@@ -196,9 +202,15 @@ export default function ApprovalDashboardPage() {
       const res = await runBulkBatch(selectedItems, (req: any) =>
         apiClient.post(`/approvals/${req.id}/dismiss`, {}),
       );
-      setSuccessMsg(
-        `Removed ${res.succeeded} row(s) from Pending Sheet${res.failed ? ` (${res.failed} failed)` : ''}.`,
-      );
+      if (res.succeeded === 0) {
+        setSuccessMsg(null);
+        setError(`Failed to remove rows from Pending Sheet: ${res.errors[0] || 'Unknown error'}`);
+      } else {
+        setSuccessMsg(
+          `Removed ${res.succeeded} row(s) from Pending Sheet${res.failed ? ` (${res.failed} failed)` : ''}.`,
+        );
+        if (res.failed > 0 && res.errors[0]) setError(`Partial failure: ${res.errors[0]}`);
+      }
       clearSelection();
       fetchDashboard();
     } finally {

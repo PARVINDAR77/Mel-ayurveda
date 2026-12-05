@@ -118,10 +118,12 @@ export function useBulkSelection<T extends Record<string, any>>(
   };
 }
 
-export interface BulkBatchResult {
+export interface BulkBatchResult<T = any> {
   succeeded: number;
   failed: number;
   errors: string[];
+  succeededItems: T[];
+  failedItems: T[];
 }
 
 /**
@@ -132,26 +134,31 @@ export async function runBulkBatch<T>(
   items: T[],
   worker: (item: T) => Promise<any>,
   concurrency = 4,
-): Promise<BulkBatchResult> {
+): Promise<BulkBatchResult<T>> {
   let succeeded = 0;
   let failed = 0;
   const errors: string[] = [];
+  const succeededItems: T[] = [];
+  const failedItems: T[] = [];
 
   for (let i = 0; i < items.length; i += concurrency) {
     const chunk = items.slice(i, i + concurrency);
     const settled = await Promise.allSettled(chunk.map((item) => worker(item)));
-    for (const res of settled) {
+    settled.forEach((res, idx) => {
+      const item = chunk[idx];
       if (res.status === 'fulfilled') {
         succeeded += 1;
+        succeededItems.push(item);
       } else {
         failed += 1;
+        failedItems.push(item);
         const msg = getErrorMessage(res.reason);
         if (msg && !errors.includes(msg)) {
           errors.push(msg);
         }
       }
-    }
+    });
   }
 
-  return { succeeded, failed, errors };
+  return { succeeded, failed, errors, succeededItems, failedItems };
 }

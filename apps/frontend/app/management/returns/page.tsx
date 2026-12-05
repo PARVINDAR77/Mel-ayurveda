@@ -361,13 +361,37 @@ export default function ReturnOrdersPage() {
           settlementNotes: 'Bulk restocked & closed via RTO Orders Desk.',
         }),
       );
-      setSuccessMsg(`Bulk Restock & Close: ${res.succeeded} closed${res.failed ? `, ${res.failed} failed` : ''}.`);
-      queueSelection.clearSelection();
-      refreshAll();
+      if (res.succeeded > 0) {
+        setSuccessMsg(`Bulk Restock & Close: ${res.succeeded} closed${res.failed ? `, ${res.failed} failed` : ''}.`);
+        queueSelection.clearSelection();
+        refreshAll();
+      } else {
+        setError(`Failed to resolve selected return case(s) (${res.failed} failed).`);
+      }
     } finally {
       setIsBulkRunning(false);
     }
   };
+
+  // Filtered History (instant client-side search across Return #, Order #, Customer, Phone, AWB)
+  const filteredHistory = useMemo(() => {
+    if (!historySearch.trim()) return history;
+    const q = historySearch.toLowerCase().trim();
+    return history.filter((r) => {
+      const code = (r.returnCode || '').toLowerCase();
+      const orderNum = (r.order?.orderNumber || '').toLowerCase();
+      const name = (r.order?.customer?.fullName || '').toLowerCase();
+      const phone = (r.order?.customer?.phoneNumber || '').toLowerCase();
+      const awb = (r.shipment?.trackingAwb || '').toLowerCase();
+      return (
+        code.includes(q) ||
+        orderNum.includes(q) ||
+        name.includes(q) ||
+        phone.includes(q) ||
+        awb.includes(q)
+      );
+    });
+  }, [history, historySearch]);
 
   // Filtered Orders for Return Initiation
   const filteredOrdersForReturn = useMemo(() => {
@@ -540,14 +564,14 @@ export default function ReturnOrdersPage() {
     { header: 'Order Reference', accessor: 'order.orderNumber' },
     { header: 'Patient Name', accessor: 'order.customer.fullName' },
     { header: 'Contact Phone', accessor: 'order.customer.phoneNumber' },
-    { header: 'Return Reason', accessor: 'reason' },
+    { header: 'Return Reason', accessor: (it: any) => getReasonLabel(it.returnReason) },
     { header: 'Call Outcome', accessor: 'callOutcome' },
     { header: 'Call Notes', accessor: 'callNotes' },
     { header: 'Fee Charged (₹)', accessor: (it: any) => Number(it.returnFeeCharged || 0) },
     { header: 'Fee Payment Mode', accessor: 'feePaymentMode' },
-    { header: 'Inventory Restocked', accessor: (it: any) => (it.restocked ? 'YES' : 'NO') },
+    { header: 'Inventory Restocked', accessor: (it: any) => (it.isRestocked ? 'YES' : 'NO') },
     { header: 'Workflow Stage', accessor: 'status' },
-    { header: 'Resolved Date', accessor: (it: any) => it.resolvedAt ? new Date(it.resolvedAt).toLocaleDateString('en-IN') : '' },
+    { header: 'Resolved Date', accessor: (it: any) => (it.restockedAt || it.updatedAt) ? new Date(it.restockedAt || it.updatedAt).toLocaleDateString('en-IN') : '' },
   ];
 
   return (
@@ -579,7 +603,7 @@ export default function ReturnOrdersPage() {
             Search Client History
           </Button>
           <ExportButton
-            data={activeTab === 'QUEUE' ? queue : history}
+            data={activeTab === 'QUEUE' ? filteredQueue : filteredHistory}
             columns={activeTab === 'QUEUE' ? returnsQueueExportColumns : returnsHistoryExportColumns}
             fileName={activeTab === 'QUEUE' ? 'Melayurveda_Active_Returns_Queue' : 'Melayurveda_Returns_RTO_History'}
             sheetName={activeTab === 'QUEUE' ? 'Active Returns' : 'RTO History'}
@@ -1101,7 +1125,7 @@ export default function ReturnOrdersPage() {
           <div className="rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden">
             <DataTable
               columns={historyColumns}
-              data={history}
+              data={filteredHistory}
               isLoading={isLoadingHistory}
               selectable
               bulkItemLabel="RTO record"

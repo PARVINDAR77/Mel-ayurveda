@@ -1,5 +1,6 @@
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   ArrayMinSize,
   IsArray,
   IsIn,
@@ -49,6 +50,7 @@ export class ImportPendingSheetDto {
   })
   @IsArray()
   @ArrayMinSize(1, { message: 'Excel sheet must contain at least one header column.' })
+  @ArrayMaxSize(100, { message: 'Excel sheet cannot exceed 100 columns.' })
   @IsString({ each: true })
   headers!: string[];
 
@@ -58,6 +60,7 @@ export class ImportPendingSheetDto {
   })
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(2000, { message: 'Maximum 2,000 rows allowed per Pending Sheet import batch.' })
   @ValidateNested({ each: true })
   @Type(() => PendingSheetRowDto)
   rows?: PendingSheetRowDto[];

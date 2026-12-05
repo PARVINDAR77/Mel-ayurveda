@@ -2,7 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { LeadsService } from './leads.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { sanitizeLeadForSalesperson, formatLeadForAdmin } from './dto/lead-projections';
-import { LeadPriority, LeadStatus, LeadSourceType } from '@prisma/client';
+import { LeadPriority, LeadStatus, LeadSourceType, OrderStatus, RoleType } from '@prisma/client';
 
 describe('LeadsService (Bundle 05 Verification)', () => {
   let service: LeadsService;
@@ -34,6 +34,9 @@ describe('LeadsService (Bundle 05 Verification)', () => {
             },
             user: {
               findUnique: jest.fn(),
+            },
+            order: {
+              findMany: jest.fn(),
             },
             $transaction: jest.fn((cb) => (typeof cb === 'function' ? cb(prisma) : Promise.all(cb))),
           },
@@ -67,11 +70,13 @@ describe('LeadsService (Bundle 05 Verification)', () => {
       expect(code).toBe('MEL-LEAD-000101');
     });
 
-    it('should sequentially increment from highest existing lead code', async () => {
+    it('should sequentially increment from highest existing lead code while ignoring year-prefixed bulk codes', async () => {
       jest.spyOn(prisma.lead, 'findMany').mockResolvedValue([
+        { leadCode: 'MEL-LEAD-2026-00001-9999' },
         { leadCode: 'MEL-LEAD-000101' },
         { leadCode: 'MEL-LEAD-000102' },
       ] as any);
+      jest.spyOn(prisma.lead, 'findUnique').mockResolvedValue(null);
       const code = await service.generateLeadCode();
       expect(code).toBe('MEL-LEAD-000103');
     });
@@ -131,6 +136,51 @@ describe('LeadsService (Bundle 05 Verification)', () => {
       expect(adminDto).toHaveProperty('sourceType', LeadSourceType.FACEBOOK_ADS);
       expect(adminDto).toHaveProperty('campaignName', 'JointCare_Ahmedabad_Lookalike_25-55');
       expect(adminDto).toHaveProperty('costPerLead', 245.5);
+    });
+  });
+
+  describe('Repeat-Customer Order Isolation in findAll()', () => {
+    it('does not mark a newer repeat-customer lead REJECTED from an older cancelled order', async () => {
+      const olderOrderDate = new Date('2026-10-01T10:00:00.000Z');
+      const newerLeadDate = new Date('2026-12-01T10:00:00.000Z');
+
+      jest.spyOn(prisma.lead, 'findMany').mockResolvedValue([
+        {
+          id: 'lead-repeat-2',
+          leadCode: 'MEL-LEAD-000202',
+          customerName: 'Repeat Patient',
+          phoneNumber: '9876543210',
+          status: LeadStatus.APPROVED,
+          createdAt: newerLeadDate,
+          assignedToId: 'rep-1',
+        },
+      ] as any);
+      jest.spyOn(prisma.lead, 'count').mockResolvedValue(1);
+      (prisma as any).order.findMany.mockResolvedValue([
+        {
+          id: 'ord-old-cancel',
+          orderNumber: 'MEL-ORD-2026-00010',
+          status: OrderStatus.CANCELLED,
+          notes: 'Old cancelled order',
+          createdAt: olderOrderDate,
+          updatedAt: olderOrderDate,
+          customer: {
+            phoneNumber: '9876543210',
+            convertedFromId: 'lead-old-1',
+          },
+          shipment: null,
+        },
+      ]);
+
+      const result = await service.findAll(
+        { page: 1, limit: 20 } as any,
+        RoleType.SALESPERSON,
+        'rep-1',
+      );
+
+      expect(result.data).toHaveLength(1);
+      expect(result.data[0].status).toBe(LeadStatus.APPROVED);
+      expect(result.data[0].latestOrder).toBeNull();
     });
   });
 });

@@ -33,9 +33,9 @@ export class LeadsController {
   @ApiResponse({ status: 201, description: 'Lead created successfully' })
   async createManualLead(
     @Body() dto: CreateManualLeadDto,
-    @CurrentUser('id') creatorId: string,
+    @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.leadsService.createManualLead(dto, creatorId);
+    return this.leadsService.createManualLead(dto, user.id, user.role as RoleType);
   }
 
   @Post('bulk-import')
@@ -50,9 +50,13 @@ export class LeadsController {
   }
 
   @Get('check-duplicate')
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.SALESPERSON)
   @ApiOperation({ summary: 'Check if phone number already exists within 30 days' })
-  async checkDuplicate(@Query('phone') phone: string) {
-    return this.leadsService.checkDuplicate(phone || '');
+  async checkDuplicate(
+    @Query('phone') phone: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.leadsService.checkDuplicate(phone || '', user);
   }
 
   @Get()

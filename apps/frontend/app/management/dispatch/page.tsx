@@ -557,7 +557,7 @@ export default function CourierDispatchPage() {
         state.includes(q)
       );
     });
-  }, [shipments, historyCourierFilter, historySearchQuery]);
+  }, [shipments, statusFilter, historyCourierFilter, historySearchQuery]);
 
   // History shipment columns
   const shipmentColumns: Column<any>[] = [
@@ -712,7 +712,7 @@ export default function CourierDispatchPage() {
           >
             Inspect
           </Button>
-          {item.status !== 'DELIVERED' && item.status !== 'RTO' && (
+          {item.status !== 'DELIVERED' && item.status !== 'RTO' && item.status !== 'CANCELLED' && (
             <Button
               variant="primary"
               size="sm"
@@ -746,7 +746,7 @@ export default function CourierDispatchPage() {
     { header: 'Order Date', accessor: (o: any) => o.createdAt ? new Date(o.createdAt).toLocaleDateString('en-IN') : '' },
     { header: 'Patient Name', accessor: 'customer.fullName' },
     { header: 'Contact Phone', accessor: 'customer.phoneNumber' },
-    { header: 'Shipping Address', accessor: 'shippingAddress' },
+    { header: 'Shipping Address', accessor: (o: any) => o.customer?.address || o.shippingAddress || '' },
     { header: 'City', accessor: 'customer.city' },
     { header: 'State', accessor: 'customer.state' },
     { header: 'Pincode', accessor: 'customer.pincode' },
@@ -757,7 +757,7 @@ export default function CourierDispatchPage() {
   ];
 
   const dispatchHistoryExportColumns: ExcelColumnDef[] = [
-    { header: 'Consignment AWB', accessor: 'trackingNumber' },
+    { header: 'Consignment AWB', accessor: (s: any) => s.trackingAwb || s.trackingNumber || '' },
     { header: 'Courier Partner', accessor: 'courierPartner' },
     { header: 'Order Reference', accessor: 'order.orderNumber' },
     { header: 'Tax Invoice Number', accessor: (s: any) => s.order?.invoice?.invoiceNumber || '' },
@@ -794,7 +794,7 @@ export default function CourierDispatchPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <ExportButton
-            data={activeViewTab === 'READY' ? readyOrders : shipments}
+            data={activeViewTab === 'READY' ? filteredReadyOrders : filteredShipments}
             columns={activeViewTab === 'READY' ? readyDispatchExportColumns : dispatchHistoryExportColumns}
             fileName={activeViewTab === 'READY' ? 'Melayurveda_Dispatch_Ready_Queue' : 'Melayurveda_Dispatch_Consignments_History'}
             sheetName={activeViewTab === 'READY' ? 'Awaiting Dispatch' : 'Dispatch History'}

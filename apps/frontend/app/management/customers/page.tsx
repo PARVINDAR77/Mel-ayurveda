@@ -167,16 +167,22 @@ export default function CustomerCRMPage() {
     try {
       setIsConverting(true);
       setError(null);
+      const cleanPin = convertPincode.replace(/\D/g, '').trim();
       const res = await apiClient.post(`/customers/convert/${selectedLeadId}`, {
-        deliveryAddress: convertAddress || undefined,
-        city: convertCity || undefined,
-        state: convertState || undefined,
-        pincode: convertPincode || undefined,
-        clinicalNotes: convertNotes || undefined,
+        address: convertAddress.trim() || undefined,
+        city: convertCity.trim() || undefined,
+        state: convertState.trim() || undefined,
+        pincode: cleanPin.length === 6 ? cleanPin : undefined,
       });
 
-      setSuccessMsg(`Approved lead converted to customer: ${res.data?.customerCode || 'Success'}`);
+      setSuccessMsg(
+        `Approved lead converted to customer: ${res.data?.customer?.customerCode || res.data?.customerCode || 'Success'}`,
+      );
       setIsConvertModalOpen(false);
+      setConvertAddress('');
+      setConvertCity('');
+      setConvertPincode('');
+      setConvertNotes('');
       fetchCustomers();
     } catch (err: any) {
       setError(getErrorMessage(err));
@@ -190,15 +196,16 @@ export default function CustomerCRMPage() {
     try {
       setIsCreatingDirect(true);
       setError(null);
+      const cleanPhone = directPhone.replace(/\D/g, '').slice(-10);
+      const cleanPin = directPincode.replace(/\D/g, '').trim();
       const res = await apiClient.post('/customers', {
         fullName: directName.trim(),
-        phoneNumber: directPhone.trim(),
+        phoneNumber: cleanPhone || directPhone.trim(),
         email: directEmail.trim() || undefined,
-        deliveryAddress: directAddress.trim() || undefined,
+        address: directAddress.trim() || undefined,
         city: directCity.trim() || undefined,
         state: directState.trim() || undefined,
-        pincode: directPincode.trim() || undefined,
-        clinicalNotes: directNotes.trim() || undefined,
+        pincode: cleanPin.length === 6 ? cleanPin : undefined,
       });
 
       setSuccessMsg(`Customer profile created: ${res.data?.customerCode || 'Success'}`);
@@ -258,8 +265,8 @@ export default function CustomerCRMPage() {
       key: 'source',
       header: 'Origin',
       render: (item) => (
-        <Badge variant={item.originalLeadId ? 'success' : 'slate'}>
-          {item.originalLeadId ? 'Converted Lead' : 'Walk-In'}
+        <Badge variant={item.convertedFromId ? 'success' : 'slate'}>
+          {item.convertedFromId ? 'Converted Lead' : 'Walk-In'}
         </Badge>
       ),
     },
@@ -447,7 +454,7 @@ export default function CustomerCRMPage() {
 
         <StatCard
           title="New This Month"
-          value={metrics?.newThisMonth ?? 0}
+          value={metrics?.createdThisMonth ?? metrics?.newThisMonth ?? 0}
           subtitle="Monthly customer acquisition"
           icon={UserPlus}
           colorTheme="blue"
@@ -537,8 +544,8 @@ export default function CustomerCRMPage() {
                     )}
                   </div>
                 </div>
-                <Badge variant={customerDetail.originalLeadId ? 'success' : 'slate'}>
-                  {customerDetail.originalLeadId ? 'Converted Lead' : 'Walk-In'}
+                <Badge variant={customerDetail.convertedFromId ? 'success' : 'slate'}>
+                  {customerDetail.convertedFromId ? 'Converted Lead' : 'Walk-In'}
                 </Badge>
               </div>
 
@@ -546,7 +553,7 @@ export default function CustomerCRMPage() {
                 <span className="font-semibold text-slate-800 block mb-0.5">Delivery Address:</span>
                 <p>
                   {[
-                    customerDetail.deliveryAddress,
+                    customerDetail.address,
                     customerDetail.city,
                     customerDetail.state,
                     customerDetail.pincode && `PIN: ${customerDetail.pincode}`,

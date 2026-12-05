@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { apiClient, getErrorMessage } from '../../lib/api-client';
 import { useAuth } from '../../context/auth-context';
-import { computeMultiItemGstPreview } from '../../lib/gst-calculator';
+import { computeMultiItemGstPreview, FrontendGstMode } from '../../lib/gst-calculator';
 import { Button } from '../ui/button';
 import {
   X,
@@ -77,9 +77,11 @@ const CORE_DISEASE_CATEGORIES = [
   { id: 'Alcohol Addiction', label: 'Alcohol Addiction', sub: 'No More Granules, Hepcure, Red & White', icon: '🍷' },
 ];
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 const FALLBACK_PRODUCTS = [
   {
-    id: 'prod-skn-01',
+    id: 'MEL-SKN-NETEX-01',
     sku: 'MEL-SKN-NETEX-01',
     name: 'Netex Malam',
     targetDisease: 'Skin Care',
@@ -88,7 +90,7 @@ const FALLBACK_PRODUCTS = [
     sellingPrice: 499,
   },
   {
-    id: 'prod-skn-02',
+    id: 'MEL-SKN-SARIVA-02',
     sku: 'MEL-SKN-SARIVA-02',
     name: 'Sariva Tablet',
     targetDisease: 'Skin Care',
@@ -97,7 +99,7 @@ const FALLBACK_PRODUCTS = [
     sellingPrice: 650,
   },
   {
-    id: 'prod-skn-03',
+    id: 'MEL-SKN-SORCR-03',
     sku: 'MEL-SKN-SORCR-03',
     name: 'Sorsiz Cream',
     targetDisease: 'Skin Care',
@@ -106,7 +108,7 @@ const FALLBACK_PRODUCTS = [
     sellingPrice: 580,
   },
   {
-    id: 'prod-skn-04',
+    id: 'MEL-SKN-SORTB-04',
     sku: 'MEL-SKN-SORTB-04',
     name: 'Sorsiz Tablet',
     targetDisease: 'Skin Care',
@@ -115,7 +117,7 @@ const FALLBACK_PRODUCTS = [
     sellingPrice: 750,
   },
   {
-    id: 'prod-skn-05',
+    id: 'MEL-SKN-DARMA-05',
     sku: 'MEL-SKN-DARMA-05',
     name: 'Darmacare Syrup',
     targetDisease: 'Skin Care',
@@ -124,45 +126,45 @@ const FALLBACK_PRODUCTS = [
     sellingPrice: 450,
   },
   {
-    id: 'prod-jnt-01',
+    id: 'MEL-JNT-ARTHX-01',
     sku: 'MEL-JNT-ARTHX-01',
     name: 'Arthex Oil',
     targetDisease: 'Joint Pain',
-    dosageForm: 'Herbal Pain Oil (100ml)',
-    mrpPrice: 750,
-    sellingPrice: 550,
+    dosageForm: 'Therapeutic Oil (100ml)',
+    mrpPrice: 850,
+    sellingPrice: 650,
   },
   {
-    id: 'prod-jnt-02',
-    sku: 'MEL-JNT-ARTHO-02',
-    name: 'Artho Amrit Tablet',
+    id: 'MEL-JNT-AMRIT-02',
+    sku: 'MEL-JNT-AMRIT-02',
+    name: 'Artho Amrit Tablets',
     targetDisease: 'Joint Pain',
     dosageForm: 'Tablets (60 Tabs)',
-    mrpPrice: 950,
-    sellingPrice: 720,
+    mrpPrice: 1100,
+    sellingPrice: 850,
   },
   {
-    id: 'prod-wgt-01',
-    sku: 'MEL-WGT-ENERG-01',
+    id: 'MEL-WTG-ENERP-01',
+    sku: 'MEL-WTG-ENERP-01',
     name: 'Enerjeet Powder',
     targetDisease: 'Weight Gain',
-    dosageForm: 'Herbal Powder (500g)',
-    mrpPrice: 1200,
-    sellingPrice: 899,
+    dosageForm: 'Powder / Churna (200g)',
+    mrpPrice: 1450,
+    sellingPrice: 1150,
   },
   {
-    id: 'prod-mns-01',
-    sku: 'MEL-MNS-AMRIT-01',
-    name: 'Amrit Plus Granules',
+    id: 'MEL-MNW-AMRIT-01',
+    sku: 'MEL-MNW-AMRIT-01',
+    name: 'Amrit Plus Tablets',
     targetDisease: 'Men’s Wellness',
-    dosageForm: 'Granules (100g)',
-    mrpPrice: 1500,
-    sellingPrice: 1100,
+    dosageForm: 'Tablets (60 Tabs)',
+    mrpPrice: 1650,
+    sellingPrice: 1250,
   },
   {
-    id: 'prod-pls-01',
+    id: 'MEL-PLS-SURUC-01',
     sku: 'MEL-PLS-SURUC-01',
-    name: 'Suruchi Churna',
+    name: 'Suruchi Powder',
     targetDisease: 'Piles',
     dosageForm: 'Churna / Powder (100g)',
     mrpPrice: 550,
@@ -207,8 +209,32 @@ export function CreateRefillOrderModal({
   const [error, setError] = useState<string | null>(null);
   const [createdOrderNumber, setCreatedOrderNumber] = useState<string | null>(null);
 
-  // Pre-load customer details
+  // Active GST configuration loaded from billing settings
+  const [gstConfig, setGstConfig] = useState<{
+    gstMode: FrontendGstMode;
+    defaultGstRate: number;
+    overrideProductGst: boolean;
+    roundOffEnabled: boolean;
+    companyState: string;
+  }>({
+    gstMode: 'INCLUSIVE',
+    defaultGstRate: 12,
+    overrideProductGst: false,
+    roundOffEnabled: true,
+    companyState: 'Gujarat',
+  });
+
+  // Pre-load customer details and reset stale modal state whenever opening for a customer
   useEffect(() => {
+    if (!isOpen) return;
+
+    setOrderItems([]);
+    setClinicalRefillNotes('');
+    setPaymentMode('CASH_ON_DELIVERY');
+    setProductSearch('');
+    setError(null);
+    setCreatedOrderNumber(null);
+
     if (user) {
       const fullName = `${user.firstName || ''} ${user.lastName || ''}`.trim() || 'Care Executive';
       const code = user.employeeCode || 'MEL-FLW-001';
@@ -224,9 +250,9 @@ export function CreateRefillOrderModal({
       setCity(customer.city || '');
       setState(customer.state || 'Gujarat');
     }
-  }, [customer, user, isOpen]);
+  }, [customer?.id, user, isOpen]);
 
-  // Fetch server products
+  // Fetch server products and active GST policy
   useEffect(() => {
     if (isOpen) {
       const fetchProducts = async () => {
@@ -246,7 +272,24 @@ export function CreateRefillOrderModal({
           // Keep fallback
         }
       };
+      const fetchGstConfig = async () => {
+        try {
+          const res = await apiClient.get('/invoices/gst-config');
+          if (res.data) {
+            setGstConfig({
+              gstMode: (res.data.gstMode as FrontendGstMode) || 'INCLUSIVE',
+              defaultGstRate: Number(res.data.defaultGstRate ?? 12),
+              overrideProductGst: Boolean(res.data.overrideProductGst),
+              roundOffEnabled: res.data.roundOffEnabled !== false,
+              companyState: res.data.companyState || 'Gujarat',
+            });
+          }
+        } catch {
+          // Keep default INCLUSIVE policy
+        }
+      };
       fetchProducts();
+      fetchGstConfig();
     }
   }, [isOpen]);
 
@@ -327,11 +370,15 @@ export function CreateRefillOrderModal({
   const totalAgreed = orderItems.reduce((acc, it) => acc + it.unitPrice * it.quantity, 0);
   const totalDiscount = Math.max(0, totalMRP - totalAgreed);
   const refillGstPreview = computeMultiItemGstPreview(orderItems as any, {
-    gstMode: 'INCLUSIVE',
-    isIntraState: state.toLowerCase().includes('gujarat'),
-    roundOffEnabled: true,
+    gstMode: gstConfig.gstMode,
+    overrideGstRate: gstConfig.overrideProductGst ? gstConfig.defaultGstRate : undefined,
+    isIntraState:
+      !state.trim() ||
+      state.toLowerCase().includes((gstConfig.companyState || 'gujarat').toLowerCase()),
+    roundOffEnabled: gstConfig.roundOffEnabled,
   });
   const gstAmount = refillGstPreview.totalTax;
+  const finalPayableAmount = refillGstPreview.grandTotal;
 
   // Filter products
   const filteredProducts = useMemo(() => {
@@ -399,7 +446,7 @@ export function CreateRefillOrderModal({
           .filter(Boolean)
           .join(' | '),
         items: orderItems.map((item) => ({
-          productId: item.productId,
+          productId: UUID_REGEX.test(item.productId) ? item.productId : item.sku,
           quantity: Number(item.quantity) || 1,
           unitPrice: Number(item.unitPrice),
           dosageInstructions: `Course continuation for ${item.disease}`,
@@ -461,7 +508,7 @@ export function CreateRefillOrderModal({
             </div>
             <div className="flex justify-between text-slate-600">
               <span>Final Amount:</span>
-              <strong className="text-emerald-800">₹{totalAgreed.toLocaleString('en-IN')}</strong>
+              <strong className="text-emerald-800">₹{finalPayableAmount.toLocaleString('en-IN')}</strong>
             </div>
             <div className="flex justify-between text-slate-600">
               <span>Next Step:</span>
@@ -892,8 +939,10 @@ export function CreateRefillOrderModal({
                 <span className="font-bold text-emerald-700">₹{totalDiscount.toLocaleString('en-IN')}</span>
               </div>
               <div className="border-l border-slate-200 pl-4">
-                <span className="text-emerald-700 font-bold block text-[10px]">FINAL PAYABLE</span>
-                <span className="text-base font-black text-slate-900">₹{totalAgreed.toLocaleString('en-IN')}</span>
+                <span className="text-emerald-700 font-bold block text-[10px]">
+                  FINAL PAYABLE ({gstConfig.gstMode === 'EXEMPT' ? 'GST EXEMPT' : `GST ₹${gstAmount.toFixed(2)}`})
+                </span>
+                <span className="text-base font-black text-slate-900">₹{finalPayableAmount.toLocaleString('en-IN')}</span>
               </div>
             </div>
 

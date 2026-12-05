@@ -76,9 +76,13 @@ export default function FormulationOrdersPage() {
     setError(null);
     try {
       const res = await runBulkBatch(drafts, (o) => apiClient.post(`/orders/${o.id}/confirm`, {}));
-      setSuccessMsg(`Bulk confirmed ${res.succeeded} order(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
-      clear();
-      fetchOrders();
+      if (res.succeeded > 0) {
+        setSuccessMsg(`Bulk confirmed ${res.succeeded} order(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+        clear();
+        fetchOrders();
+      } else {
+        setError(`Could not confirm selected order(s) (${res.failed} failed).`);
+      }
     } finally {
       setIsBulkRunning(false);
     }
@@ -97,9 +101,13 @@ export default function FormulationOrdersPage() {
       const res = await runBulkBatch(cancellable, (o) =>
         apiClient.patch(`/orders/${o.id}/cancel`, { reason: 'Bulk cancelled from Orders Desk' }),
       );
-      setSuccessMsg(`Bulk cancelled ${res.succeeded} order(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
-      clear();
-      fetchOrders();
+      if (res.succeeded > 0) {
+        setSuccessMsg(`Bulk cancelled ${res.succeeded} order(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+        clear();
+        fetchOrders();
+      } else {
+        setError(`Could not cancel selected order(s) (${res.failed} failed).`);
+      }
     } finally {
       setIsBulkRunning(false);
     }
@@ -880,7 +888,7 @@ export default function FormulationOrdersPage() {
                         type="number"
                         min="1"
                         value={item.quantity}
-                        onChange={(e) => handleItemQtyChange(idx, parseInt(e.target.value, 10))}
+                        onChange={(e) => handleItemQtyChange(idx, parseInt(e.target.value, 10) || 1)}
                         className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 text-center focus:border-forest-600 focus:outline-none"
                       />
                     </div>
@@ -934,9 +942,12 @@ export default function FormulationOrdersPage() {
                 className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-forest-600 focus:outline-none"
               >
                 <option value="CASH_ON_DELIVERY">Cash on Delivery (COD)</option>
-                <option value="ONLINE_UPI">Online UPI / QR Payment</option>
-                <option value="BANK_TRANSFER">NEFT / RTGS Bank Transfer</option>
-                <option value="CREDIT_CARD">Credit / Debit Card</option>
+                <option value="PREPAID">Prepaid</option>
+                <option value="UPI">UPI / QR Payment</option>
+                <option value="NET_BANKING">Net Banking / NEFT / RTGS</option>
+                <option value="CARD">Credit / Debit Card</option>
+                <option value="FACE_TO_FACE">Face to Face</option>
+                <option value="HOLD">Hold</option>
               </select>
             </div>
 

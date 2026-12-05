@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { apiClient, getErrorMessage } from '../../lib/api-client';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -32,8 +32,11 @@ const LEAD_SOURCES = [
 ];
 
 export function CreateLeadModal({ isOpen, onClose, onLeadCreated }: CreateLeadModalProps) {
+  const getIstToday = () =>
+    new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+
   const [customerName, setCustomerName] = useState('');
-  const [inquiryDate, setInquiryDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [inquiryDate, setInquiryDate] = useState(getIstToday);
   const [phoneNumber, setPhoneNumber] = useState('');
   const [alternatePhone, setAlternatePhone] = useState('');
   const [reason, setReason] = useState('');
@@ -44,6 +47,21 @@ export function CreateLeadModal({ isOpen, onClose, onLeadCreated }: CreateLeadMo
 
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setCustomerName('');
+      setInquiryDate(getIstToday());
+      setPhoneNumber('');
+      setAlternatePhone('');
+      setReason('');
+      setSourceType('FACEBOOK_ADS');
+      setCity('');
+      setState('Gujarat');
+      setAddress('');
+      setError(null);
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 

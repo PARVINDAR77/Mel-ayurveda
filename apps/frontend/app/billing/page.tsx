@@ -337,12 +337,16 @@ function BillingWorkspaceContent() {
           notes: bulkStockNotes.trim() || `Bulk restock (+${qty} units) from Billing Desk`,
         }),
       );
-      setSuccessMsg(`Bulk restocked +${qty} units across ${res.succeeded} SKU(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
-      setBulkStockTargets([]);
-      setBulkStockNotes('');
-      bulkStockClearFn?.();
-      fetchStock();
-      fetchStats();
+      if (res.succeeded > 0) {
+        setSuccessMsg(`Bulk restocked +${qty} units across ${res.succeeded} SKU(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+        setBulkStockTargets([]);
+        setBulkStockNotes('');
+        bulkStockClearFn?.();
+        fetchStock();
+        fetchStats();
+      } else {
+        setError(`Failed to bulk restock selected SKUs (${res.failed} failed).`);
+      }
     } finally {
       setIsBulkRestocking(false);
     }
@@ -519,6 +523,8 @@ function BillingWorkspaceContent() {
     }
   };
 
+  const hasMountedTabRef = useRef(false);
+
   useEffect(() => {
     fetchGstConfig();
     fetchDelhiverySellerConfig();
@@ -529,6 +535,13 @@ function BillingWorkspaceContent() {
   }, []);
 
   useEffect(() => {
+    if (!hasMountedTabRef.current) {
+      hasMountedTabRef.current = true;
+      if (activeTab === 'INVOICES') {
+        triggerSilentDelhiverySync();
+      }
+      return;
+    }
     if (activeTab === 'QUEUE') fetchBillingQueue();
     if (activeTab === 'STOCK') fetchStock();
     if (activeTab === 'INVOICES') {
@@ -785,20 +798,29 @@ function BillingWorkspaceContent() {
   };
 
   // -------------------------------------------------------------
-  // DATE MATCHING HELPERS
+  // IST DATE MATCHING HELPERS (Asia/Kolkata UTC+05:30)
   // -------------------------------------------------------------
+  const toIstYmd = (dateValue: Date | string | number): string => {
+    const d = new Date(dateValue);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  };
+
+  const istTodayYmd = toIstYmd(new Date());
+  const istYesterdayYmd = toIstYmd(new Date(Date.now() - 86400000));
+
   const matchesDateText = (dateValue: any, query: string): boolean => {
     if (!dateValue || !query) return false;
     const d = new Date(dateValue);
     if (isNaN(d.getTime())) return false;
     const q = query.toLowerCase().trim();
-    const iso = d.toISOString().split('T')[0]; // 2026-11-27
-    const enIn = d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }).toLowerCase(); // 27 nov 2026
-    const numSlash = d.toLocaleDateString('en-IN').toLowerCase(); // 27/11/2026
-    const monthName = d.toLocaleDateString('en-US', { month: 'long' }).toLowerCase(); // november
-    const shortMonth = d.toLocaleDateString('en-US', { month: 'short' }).toLowerCase(); // nov
-    const day = String(d.getDate()).padStart(2, '0');
-    const year = String(d.getFullYear());
+    const iso = toIstYmd(d); // 2026-11-27 in IST
+    const enIn = d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' }).toLowerCase();
+    const numSlash = d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' }).toLowerCase();
+    const monthName = d.toLocaleDateString('en-US', { timeZone: 'Asia/Kolkata', month: 'long' }).toLowerCase();
+    const shortMonth = d.toLocaleDateString('en-US', { timeZone: 'Asia/Kolkata', month: 'short' }).toLowerCase();
+    const [, , day] = iso.split('-');
+    const year = iso.split('-')[0] || '';
 
     return (
       iso.includes(q) ||
@@ -813,9 +835,7 @@ function BillingWorkspaceContent() {
 
   const isSameDay = (dateValue: any, targetYmd: string): boolean => {
     if (!dateValue || !targetYmd) return true;
-    const d = new Date(dateValue);
-    if (isNaN(d.getTime())) return false;
-    return d.toISOString().split('T')[0] === targetYmd;
+    return toIstYmd(dateValue) === targetYmd;
   };
 
   // -------------------------------------------------------------
@@ -1475,21 +1495,21 @@ function BillingWorkspaceContent() {
     { header: 'Tax Amount (₹)', accessor: (o: any) => Number(o.taxAmount || 0) },
     { header: 'Grand Total (₹)', accessor: (o: any) => Number(o.totalAmount || 0) },
     { header: 'Payment Mode', accessor: 'paymentMode' },
-    { header: 'Approval Status', accessor: 'approvalStatus' },
+    { header: 'Order Status', accessor: (o: any) => o.status || 'CONFIRMED' },
   ];
 
   const stockExportColumns: ExcelColumnDef[] = [
-    { header: 'Formulation SKU', accessor: 'skuCode' },
-    { header: 'Product Name', accessor: 'productName' },
+    { header: 'Formulation SKU', accessor: (inv: any) => inv.product?.sku || '' },
+    { header: 'Product Name', accessor: (inv: any) => inv.product?.name || '' },
     { header: 'Dosage Form', accessor: (inv: any) => inv.product?.dosageForm || 'Formulation' },
-    { header: 'Target Ailment', accessor: (inv: any) => inv.product?.category?.name || 'General Ayurvedic' },
-    { header: 'Current Physical Stock', accessor: (inv: any) => Number(inv.currentStock || 0) },
-    { header: 'Allocated in Transit', accessor: (inv: any) => Number(inv.allocatedStock || 0) },
-    { header: 'Net Available Stock', accessor: (inv: any) => Number(inv.availableStock || 0) },
-    { header: 'Safety Threshold', accessor: (inv: any) => Number(inv.minimumStockThreshold || 20) },
-    { header: 'Latest Batch #', accessor: 'batchNumber' },
+    { header: 'Target Ailment', accessor: (inv: any) => inv.product?.targetDisease || inv.product?.category?.name || 'General Ayurvedic' },
+    { header: 'Total Physical Stock', accessor: (inv: any) => Number(inv.availableQuantity || 0) + Number(inv.reservedQuantity || 0) },
+    { header: 'Reserved for Orders', accessor: (inv: any) => Number(inv.reservedQuantity || 0) },
+    { header: 'Net Available Stock', accessor: (inv: any) => Number(inv.availableQuantity || 0) },
+    { header: 'Low Stock Threshold', accessor: (inv: any) => Number(inv.lowStockThreshold ?? 20) },
+    { header: 'Latest Batch #', accessor: (inv: any) => inv.batchNumber || '' },
     { header: 'Batch Expiry', accessor: (inv: any) => inv.expiryDate ? new Date(inv.expiryDate).toLocaleDateString('en-IN') : '' },
-    { header: 'Unit Price (₹)', accessor: (inv: any) => Number(inv.product?.sellingPrice || inv.product?.mrp || 0) },
+    { header: 'Unit Price (₹)', accessor: (inv: any) => Number(inv.product?.sellingPrice || inv.product?.mrpPrice || 0) },
   ];
 
   const billingInvoicesExportColumns: ExcelColumnDef[] = [
@@ -1500,7 +1520,7 @@ function BillingWorkspaceContent() {
     { header: 'Contact Phone', accessor: 'order.customer.phoneNumber' },
     { header: 'City', accessor: 'order.customer.city' },
     { header: 'State', accessor: 'order.customer.state' },
-    { header: 'Subtotal (₹)', accessor: (inv: any) => Number(inv.subtotal || 0) },
+    { header: 'Taxable Subtotal (₹)', accessor: (inv: any) => Number(inv.taxableAmount ?? inv.subtotal ?? 0) },
     { header: 'CGST (₹)', accessor: (inv: any) => Number(inv.cgstAmount || 0) },
     { header: 'SGST (₹)', accessor: (inv: any) => Number(inv.sgstAmount || 0) },
     { header: 'IGST (₹)', accessor: (inv: any) => Number(inv.igstAmount || 0) },
@@ -1781,9 +1801,9 @@ function BillingWorkspaceContent() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setQueueDateFilter(new Date().toISOString().split('T')[0])}
+                    onClick={() => setQueueDateFilter(istTodayYmd)}
                     className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition cursor-pointer ${
-                      queueDateFilter === new Date().toISOString().split('T')[0]
+                      queueDateFilter === istTodayYmd
                         ? 'bg-emerald-800 text-white shadow-xs'
                         : 'bg-white text-slate-600 hover:text-slate-900 border border-slate-200'
                     }`}
@@ -1792,11 +1812,9 @@ function BillingWorkspaceContent() {
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
-                      setQueueDateFilter(new Date(Date.now() - 86400000).toISOString().split('T')[0])
-                    }
+                    onClick={() => setQueueDateFilter(istYesterdayYmd)}
                     className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition cursor-pointer ${
-                      queueDateFilter === new Date(Date.now() - 86400000).toISOString().split('T')[0]
+                      queueDateFilter === istYesterdayYmd
                         ? 'bg-emerald-800 text-white shadow-xs'
                         : 'bg-white text-slate-600 hover:text-slate-900 border border-slate-200'
                     }`}
@@ -2079,9 +2097,9 @@ function BillingWorkspaceContent() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setInvoiceDateFilter(new Date().toISOString().split('T')[0])}
+                    onClick={() => setInvoiceDateFilter(istTodayYmd)}
                     className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition cursor-pointer ${
-                      invoiceDateFilter === new Date().toISOString().split('T')[0]
+                      invoiceDateFilter === istTodayYmd
                         ? 'bg-emerald-800 text-white shadow-xs'
                         : 'bg-white text-slate-600 hover:text-slate-900 border border-slate-200'
                     }`}
@@ -2090,11 +2108,9 @@ function BillingWorkspaceContent() {
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
-                      setInvoiceDateFilter(new Date(Date.now() - 86400000).toISOString().split('T')[0])
-                    }
+                    onClick={() => setInvoiceDateFilter(istYesterdayYmd)}
                     className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold transition cursor-pointer ${
-                      invoiceDateFilter === new Date(Date.now() - 86400000).toISOString().split('T')[0]
+                      invoiceDateFilter === istYesterdayYmd
                         ? 'bg-emerald-800 text-white shadow-xs'
                         : 'bg-white text-slate-600 hover:text-slate-900 border border-slate-200'
                     }`}
@@ -2704,7 +2720,12 @@ function BillingWorkspaceContent() {
 
           {/* Live Balance Preview Calculation */}
           {(() => {
-            const current = selectedInventoryForManage ? selectedInventoryForManage.availableQuantity : 100;
+            const targetInv =
+              selectedInventoryForManage ||
+              inventoryList.find(
+                (i) => i.productId === generalProductId || i.product?.id === generalProductId,
+              );
+            const current = Number(targetInv?.availableQuantity ?? 0);
             let after = current;
             if (stockAction === 'ADD') after = current + stockQuantity;
             else if (stockAction === 'REMOVE') after = Math.max(0, current - stockQuantity);

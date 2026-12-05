@@ -58,7 +58,13 @@ export default function EmployeesAdminPage() {
       const res = await runBulkBatch(eligible, (emp) =>
         apiClient.patch(`/employees/${emp.id}/status`, { isActive }),
       );
-      setSuccessMsg(`${isActive ? 'Activated' : 'Deactivated'} ${res.succeeded} staff account(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      if (res.succeeded === 0) {
+        setSuccessMsg(null);
+        setError(`Failed to ${isActive ? 'activate' : 'deactivate'} selected staff: ${res.errors[0] || 'Unknown error'}`);
+      } else {
+        setSuccessMsg(`${isActive ? 'Activated' : 'Deactivated'} ${res.succeeded} staff account(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+        if (res.failed > 0 && res.errors[0]) setError(`Partial failure: ${res.errors[0]}`);
+      }
       clear();
       fetchEmployees();
     } finally {
@@ -79,7 +85,13 @@ export default function EmployeesAdminPage() {
       const res = await runBulkBatch(eligible, (emp) =>
         apiClient.delete(`/employees/${emp.id}`, { data: { reason: 'Bulk archived by Admin Control' } }),
       );
-      setSuccessMsg(`Archived ${res.succeeded} staff account(s) to Recycle Bin${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      if (res.succeeded === 0) {
+        setSuccessMsg(null);
+        setError(`Failed to archive selected staff: ${res.errors[0] || 'Unknown error'}`);
+      } else {
+        setSuccessMsg(`Archived ${res.succeeded} staff account(s) to Recycle Bin${res.failed ? ` (${res.failed} failed)` : ''}.`);
+        if (res.failed > 0 && res.errors[0]) setError(`Partial failure: ${res.errors[0]}`);
+      }
       clear();
       fetchEmployees();
     } finally {
@@ -654,8 +666,8 @@ export default function EmployeesAdminPage() {
         <DataTable
           columns={columns}
           data={filteredEmployees}
-          searchKey="email"
-          searchPlaceholder="Search employees by email, name or ID..."
+          searchKeys={['firstName', 'lastName', 'email', 'employeeCode', 'phoneNumber']}
+          searchPlaceholder="Search employees by email, name, phone or ID..."
           isLoading={isLoading}
           selectable
           bulkItemLabel="employee"

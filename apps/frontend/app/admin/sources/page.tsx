@@ -49,11 +49,15 @@ export default function LeadSourcesAdminPage() {
       const res = await runBulkBatch(targets, (src) =>
         apiClient.patch(`/lead-sources/${src.id}`, { isActive }),
       );
-      setSuccessMsg(
-        `Bulk ${isActive ? 'activated' : 'deactivated'} ${res.succeeded} lead source(s)${res.failed ? ` (${res.failed} failed)` : ''}.`,
-      );
-      clear();
-      fetchData();
+      if (res.succeeded > 0) {
+        setSuccessMsg(
+          `Bulk ${isActive ? 'activated' : 'deactivated'} ${res.succeeded} lead source(s)${res.failed ? ` (${res.failed} failed)` : ''}.`,
+        );
+        clear();
+        fetchData();
+      } else {
+        setError(`Failed to update selected lead source(s) (${res.failed} failed).`);
+      }
     } finally {
       setIsBulkRunning(false);
     }
@@ -77,8 +81,29 @@ export default function LeadSourcesAdminPage() {
         apiClient.get('/lead-sources/analytics/summary'),
       ]);
 
-      setSources(sourcesRes.data || []);
-      setAnalytics(summaryRes.data || null);
+      const sourcesList = Array.isArray(sourcesRes.data) ? sourcesRes.data : [];
+      setSources(sourcesList);
+
+      const rawSummary = summaryRes.data;
+      if (Array.isArray(rawSummary)) {
+        const totalLeadsAcrossSources = rawSummary.reduce(
+          (sum: number, item: any) => sum + Number(item.totalLeads || 0),
+          0,
+        );
+        const sortedByLeads = [...rawSummary].sort(
+          (a: any, b: any) => Number(b.totalLeads || 0) - Number(a.totalLeads || 0),
+        );
+        const top = sortedByLeads[0];
+        setAnalytics({
+          totalSources: rawSummary.length,
+          totalLeadsAcrossSources,
+          topSource: top
+            ? { name: top.name, leadsCount: Number(top.totalLeads || 0) }
+            : null,
+        });
+      } else {
+        setAnalytics(rawSummary || null);
+      }
     } catch (err: any) {
       setError(getErrorMessage(err));
     } finally {
@@ -108,7 +133,11 @@ export default function LeadSourcesAdminPage() {
   };
 
   const copyWebhookUrl = (sourceId: string) => {
-    const url = `http://localhost:4100/api/v1/leads/ingest/webhook?sourceId=${sourceId}`;
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : 'https://melayurveda.cloud';
+    const url = `${origin}/api/v1/leads/ingest?sourceId=${sourceId}`;
     navigator.clipboard.writeText(url);
     setCopiedId(sourceId);
     setTimeout(() => setCopiedId(null), 2000);
@@ -129,6 +158,7 @@ export default function LeadSourcesAdminPage() {
             <Globe className="h-3 w-3" /> Google Ads
           </span>
         );
+      case 'WHATSAPP':
       case 'WHATSAPP_BUSINESS':
         return (
           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-50 text-emerald-700 border border-emerald-200">
@@ -414,7 +444,7 @@ export default function LeadSourcesAdminPage() {
               <option value="INSTAGRAM_ADS">Instagram Ads</option>
               <option value="GOOGLE_ADS">Google Search & YouTube Ads</option>
               <option value="WEBSITE">Melayurveda Direct Web Portal</option>
-              <option value="WHATSAPP_BUSINESS">WhatsApp Business API Webhook</option>
+              <option value="WHATSAPP">WhatsApp Business API Webhook</option>
               <option value="MANUAL">Direct Manual Super Admin Intake</option>
             </select>
           </div>

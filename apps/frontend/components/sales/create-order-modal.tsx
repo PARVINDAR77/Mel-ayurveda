@@ -382,7 +382,9 @@ export function CreateOrderModal({
   const effectiveExistingOrder = existingOrder || approvalRequest?.order || null;
 
   // Booking Dossier State
-  const [orderDate, setOrderDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [orderDate, setOrderDate] = useState(() =>
+    new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }),
+  );
   const [agentName, setAgentName] = useState('');
 
   // Customer Contact & Delivery State
@@ -484,6 +486,8 @@ export function CreateOrderModal({
     if (!isOpen) return;
     setError(null);
     setCreatedOrderNumber(null);
+    setPincodeStatus(null);
+    setOrderDate(new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }));
 
     if (user) {
       const fullName = `${user.firstName || ''} ${user.lastName || ''}`.trim() || 'Sales Consultant';
@@ -928,9 +932,17 @@ export function CreateOrderModal({
               <span>Deal Discount Offered:</span>
               <span className="font-mono">- ₹{totalDealDiscount.toLocaleString('en-IN')}</span>
             </div>
+            {gstPolicy.gstMode === 'EXCLUSIVE' && gstAmount > 0 && (
+              <div className="flex justify-between text-slate-600">
+                <span>GST Tax Added:</span>
+                <span className="font-mono">+ ₹{gstAmount.toLocaleString('en-IN')}</span>
+              </div>
+            )}
             <div className="border-t border-slate-200 pt-2 flex justify-between font-bold text-sm text-slate-900">
-              <span>Agreed Payable:</span>
-              <span className="text-emerald-800 font-mono text-base">₹{totalAgreedSelling.toLocaleString('en-IN')}</span>
+              <span>Final Payable Amount:</span>
+              <span className="text-emerald-800 font-mono text-base">
+                ₹{finalPayableAmount.toLocaleString('en-IN')}
+              </span>
             </div>
           </div>
 

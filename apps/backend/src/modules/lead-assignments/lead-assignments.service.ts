@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { RoleType, LeadStatus, NotificationType } from '@prisma/client';
+import { RoleType, LeadStatus, FollowUpStatus, NotificationType } from '@prisma/client';
 import { AssignLeadDto, BulkAssignDto, ReassignLeadDto } from './dto/assign-lead.dto';
 
 @Injectable()
@@ -91,6 +91,17 @@ export class LeadAssignmentsService {
         },
       });
 
+      // Transfer open scheduled/overdue follow-ups to the new assignee
+      if (typeof (tx as any).followUp?.updateMany === 'function') {
+        await tx.followUp.updateMany({
+          where: {
+            leadId: dto.leadId,
+            status: { in: [FollowUpStatus.SCHEDULED, FollowUpStatus.OVERDUE] },
+          },
+          data: { assignedToId: targetAssigneeId },
+        });
+      }
+
       // Status history if transition occurred
       if (lead.status !== newStatus) {
         await tx.leadStatusHistory.create({
@@ -154,9 +165,16 @@ export class LeadAssignmentsService {
     }
     const assignee = await this.validateAssignee(targetAssigneeId);
 
+    const existingLeads = await this.prisma.lead.findMany({
+      where: { id: { in: dto.leadIds } },
+      select: { id: true, status: true },
+    });
+    const statusById = new Map(existingLeads.map((l) => [l.id, l.status]));
+
     const result = await this.prisma.$transaction(async (tx) => {
       let count = 0;
       for (const leadId of dto.leadIds) {
+        const currentStatus = statusById.get(leadId);
         // Deactivate old assignment
         await tx.leadAssignment.updateMany({
           where: { leadId, isActive: true },
@@ -174,15 +192,30 @@ export class LeadAssignmentsService {
           },
         });
 
+        // Preserve non-NEW statuses so CONVERTED/APPROVED/INTERESTED leads are never regressed to ASSIGNED
+        const nextStatus =
+          currentStatus && currentStatus !== LeadStatus.NEW ? currentStatus : LeadStatus.ASSIGNED;
+
         // Update lead
         await tx.lead.update({
           where: { id: leadId },
           data: {
             assignedToId: targetAssigneeId,
             assignedAt: new Date(),
-            status: LeadStatus.ASSIGNED,
+            status: nextStatus,
           },
         });
+
+        // Transfer open follow-ups to the new owner
+        if (typeof (tx as any).followUp?.updateMany === 'function') {
+          await tx.followUp.updateMany({
+            where: {
+              leadId,
+              status: { in: [FollowUpStatus.SCHEDULED, FollowUpStatus.OVERDUE] },
+            },
+            data: { assignedToId: targetAssigneeId },
+          });
+        }
 
         count++;
       }

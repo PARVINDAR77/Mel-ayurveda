@@ -73,7 +73,13 @@ function FollowUpsAgendaContent() {
     setError(null);
     try {
       const res = await runBulkBatch(eligible, (f) => apiClient.patch(`/follow-ups/${f.id}/complete`, {}));
-      setSuccessMsg(`Marked ${res.succeeded} follow-up(s) completed${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      if (res.succeeded === 0) {
+        setSuccessMsg(null);
+        setError(`Failed to complete selected follow-up(s): ${res.errors[0] || 'Unknown error'}`);
+      } else {
+        setSuccessMsg(`Marked ${res.succeeded} follow-up(s) completed${res.failed ? ` (${res.failed} failed)` : ''}.`);
+        if (res.failed > 0 && res.errors[0]) setError(`Partial failure: ${res.errors[0]}`);
+      }
       clear();
       fetchFollowUps();
     } finally {
@@ -91,7 +97,13 @@ function FollowUpsAgendaContent() {
       const res = await runBulkBatch(eligible, (f) =>
         apiClient.patch(`/follow-ups/${f.id}/cancel`, { reason: 'Bulk cancelled from Follow-up Agenda' }),
       );
-      setSuccessMsg(`Cancelled ${res.succeeded} follow-up(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      if (res.succeeded === 0) {
+        setSuccessMsg(null);
+        setError(`Failed to cancel selected follow-up(s): ${res.errors[0] || 'Unknown error'}`);
+      } else {
+        setSuccessMsg(`Cancelled ${res.succeeded} follow-up(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+        if (res.failed > 0 && res.errors[0]) setError(`Partial failure: ${res.errors[0]}`);
+      }
       clear();
       fetchFollowUps();
     } finally {
@@ -109,7 +121,13 @@ function FollowUpsAgendaContent() {
       const res = await runBulkBatch(bulkRescheduleTargets, (f) =>
         apiClient.patch(`/follow-ups/${f.id}/reschedule`, { scheduledTime: iso }),
       );
-      setSuccessMsg(`Rescheduled ${res.succeeded} follow-up(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+      if (res.succeeded === 0) {
+        setSuccessMsg(null);
+        setError(`Failed to reschedule selected follow-up(s): ${res.errors[0] || 'Unknown error'}`);
+      } else {
+        setSuccessMsg(`Rescheduled ${res.succeeded} follow-up(s)${res.failed ? ` (${res.failed} failed)` : ''}.`);
+        if (res.failed > 0 && res.errors[0]) setError(`Partial failure: ${res.errors[0]}`);
+      }
       setBulkRescheduleTargets([]);
       bulkRescheduleClearFn?.();
       fetchFollowUps();

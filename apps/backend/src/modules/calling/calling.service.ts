@@ -9,6 +9,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { CreateCallLogDto } from './dto/create-call-log.dto';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { CallOutcome, LeadStatus, RoleType, FollowUpStatus } from '@prisma/client';
+import { getIstDayBounds } from '../../common/utils/ist-date.util';
 
 @Injectable()
 export class CallingService {
@@ -67,12 +68,21 @@ export class CallingService {
       }
     }
 
-    // Route lead strictly by Consultation Outcome (never force APPROVAL_REQUESTED from a call log)
+    // Route lead strictly by Consultation Outcome (never force APPROVAL_REQUESTED from a call log,
+    // and never regress already CONVERTED / APPROVED / APPROVAL_REQUESTED leads back to earlier stages!)
+    const protectedLeadStatuses: LeadStatus[] = [
+      LeadStatus.CONVERTED,
+      LeadStatus.APPROVED,
+      LeadStatus.APPROVAL_REQUESTED,
+    ];
     const mappedStatus = this.outcomeStatusMap[dto.callOutcome] || LeadStatus.CONTACTED;
-    const nextStatus =
+    const candidateStatus =
       dto.callOutcome === CallOutcome.NO_ANSWER && scheduledDate
         ? LeadStatus.FOLLOW_UP_REQUIRED
         : mappedStatus;
+    const nextStatus = protectedLeadStatuses.includes(lead.status)
+      ? lead.status
+      : candidateStatus;
 
     return this.prisma.$transaction(async (tx) => {
       // 1. Create immutable call log entry
@@ -138,10 +148,11 @@ export class CallingService {
             leadId: lead.id,
             assignedToId: lead.assignedToId || user.id,
             scheduledTime: scheduledDate,
-            reminderNotes:
+            reminderNotes: (
               dto.followUpNotes?.trim() ||
               dto.notes?.trim() ||
-              `Callback scheduled (${dto.callOutcome.replace(/_/g, ' ')})`,
+              `Callback scheduled (${dto.callOutcome.replace(/_/g, ' ')})`
+            ).slice(0, 500),
             status: FollowUpStatus.SCHEDULED,
           },
         });
@@ -201,9 +212,8 @@ export class CallingService {
    */
   async getMyCallingAnalytics(user: AuthenticatedUser) {
     const now = new Date();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const startOfWeek = new Date(now);
-    startOfWeek.setDate(now.getDate() - 7);
+    const { start: startOfToday } = getIstDayBounds(now);
+    const startOfWeek = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
 
     const [todayCalls, weekCalls, allCalls] = await Promise.all([
       this.prisma.callLog.findMany({

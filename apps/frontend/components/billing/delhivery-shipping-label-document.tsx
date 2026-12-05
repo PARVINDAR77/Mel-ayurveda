@@ -155,7 +155,9 @@ function SingleDelhiveryLabelCard({
   const paymentHeader = `${isCod ? 'COD' : 'Pre-paid'} - ${shippingMode}`;
   const destCenter =
     label.shipment?.destinationCenter ||
-    `${label.customer.city || 'Ahmedabad'}_D (${label.customer.state || 'Gujarat'})`;
+    (label.customer.city
+      ? `${label.customer.city}_D${label.customer.state ? ` (${label.customer.state})` : ''}`
+      : label.customer.state || 'Destination Pending');
   const shortOrderRef = getShortOrderCode(label.orderNumber, label.invoiceNumber);
   const addressStr = [
     label.customer.address,

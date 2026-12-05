@@ -79,7 +79,9 @@ function hasRefillSignal(item: any) {
     return item.logs.some(
       (lg: any) =>
         lg.refillRequested ||
-        String(lg.disposition || '').toUpperCase() === 'CONNECTED_REFILL_NEEDED',
+        ['CONNECTED_REFILL_NEEDED', 'CONNECTED_REFILL_WANTED'].includes(
+          String(lg.disposition || '').toUpperCase(),
+        ),
     );
   }
   return false;
@@ -228,8 +230,8 @@ function ResellCallingWorkspaceContent() {
     setFollowUpTime(toLocalTimeStr(dt));
   };
 
-  const requiresCallback = ['FOLLOW_UP_REQUIRED', 'BUSY_CALL_LATER'].includes(outcome);
-  const isClosedOutcome = ['NOT_INTERESTED', 'INVALID_NUMBER'].includes(outcome);
+  const requiresCallback = ['FOLLOW_UP_REQUIRED', 'BUSY_CALL_LATER', 'BUSY_CALLBACK'].includes(outcome);
+  const isClosedOutcome = ['NOT_INTERESTED', 'INVALID_NUMBER', 'WRONG_NUMBER'].includes(outcome);
 
   const computedFollowUpDateObj =
     (scheduleFollowUp || requiresCallback) && !isClosedOutcome && followUpDate && followUpTime

@@ -189,7 +189,7 @@ export default function ApprovalHistoryPage() {
   ];
 
   const approvalHistoryExportColumns: ExcelColumnDef[] = [
-    { header: 'Order Reference', accessor: 'order.orderNumber' },
+    { header: 'Order / Lead Ref', accessor: (it: any) => it.order?.orderNumber || it.lead?.leadCode || '' },
     { header: 'Patient Name', accessor: (it: any) => it.order?.customer?.fullName || it.lead?.customerName || '' },
     { header: 'Contact Phone', accessor: (it: any) => it.order?.customer?.phoneNumber || it.lead?.phoneNumber || '' },
     { header: 'City', accessor: (it: any) => it.order?.customer?.city || it.lead?.city || '' },
@@ -409,7 +409,7 @@ export default function ApprovalHistoryPage() {
                   {dossierData.lead.callLogs.map((c: any) => (
                     <div key={c.id} className="rounded border border-slate-100 bg-slate-50 p-2.5">
                       <div className="flex items-center justify-between">
-                        <span className="font-semibold text-slate-800">{c.disposition}</span>
+                        <span className="font-semibold text-slate-800">{c.callOutcome || c.disposition || 'CALL'}</span>
                         <span className="font-mono text-[10px] text-slate-400">
                           {c.durationSeconds}s duration
                         </span>
