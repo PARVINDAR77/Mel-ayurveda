@@ -31,10 +31,15 @@ upsert_env_key() {
     fi
 }
 
-# 1. Pull latest code from GitHub
-echo "📥 1/7 Pulling latest production code from GitHub..."
-git fetch origin main
-git reset --hard origin/main
+# 1. Pull latest code from GitHub (and re-exec newly pulled fix-all.sh once so updates apply immediately)
+if [ "${FIX_ALL_REEXEC:-0}" != "1" ]; then
+    echo "📥 1/7 Pulling latest production code from GitHub..."
+    git fetch origin main
+    git reset --hard origin/main
+    chmod +x *.sh docker/*.sh scripts/*.sh 2>/dev/null || true
+    export FIX_ALL_REEXEC=1
+    exec bash "${APP_DIR}/fix-all.sh" "$@"
+fi
 
 # 2. Make all deployment scripts executable
 chmod +x *.sh docker/*.sh scripts/*.sh 2>/dev/null || true
@@ -55,34 +60,34 @@ if docker volume inspect melayurveda_postgres_prod_data >/dev/null 2>&1; then
     PG_VOLUME_EXISTS=true
 fi
 
-CURRENT_PG_PASS="$(grep -E '^POSTGRES_PASSWORD=' .env | head -n1 | cut -d'=' -f2- || true)"
-if [ -z "${CURRENT_PG_PASS}" ] || echo "${CURRENT_PG_PASS}" | grep -qE '^GENERATE_'; then
-    if [ "${PG_VOLUME_EXISTS}" = true ]; then
-        echo "⚠️ Existing PostgreSQL volume detected without custom POSTGRES_PASSWORD in .env."
-        echo "   Preserving existing initialized DB compatibility (rotate later via ALTER USER)."
-        upsert_env_key "POSTGRES_USER" "${POSTGRES_USER:-melayurveda_user}"
-        upsert_env_key "POSTGRES_DB" "${POSTGRES_DB:-melayurveda_crm}"
+CURRENT_PG_PASS="$(grep -E '^POSTGRES_PASSWORD=' .env | head -n1 | cut -d'=' -f2- | tr -d '[:space:]' || true)"
+if [ "${PG_VOLUME_EXISTS}" = true ]; then
+    # NEVER alter an existing POSTGRES_PASSWORD / POSTGRES_USER / POSTGRES_DB when DB volume already exists!
+    if [ -z "${CURRENT_PG_PASS}" ]; then
+        echo "⚠️ Existing PostgreSQL volume detected with empty POSTGRES_PASSWORD in .env; preserving default."
         upsert_env_key "POSTGRES_PASSWORD" "melayurveda_secure_pass_2026"
     else
-        NEW_PG_PASS="$(gen_secret)"
-        upsert_env_key "POSTGRES_PASSWORD" "${NEW_PG_PASS}"
-        echo "✅ Generated strong random POSTGRES_PASSWORD for fresh PostgreSQL volume."
+        echo "✅ Existing PostgreSQL volume & credentials in .env preserved intact."
     fi
+elif [ -z "${CURRENT_PG_PASS}" ] || echo "${CURRENT_PG_PASS}" | grep -qE '^GENERATE_'; then
+    NEW_PG_PASS="$(gen_secret)"
+    upsert_env_key "POSTGRES_PASSWORD" "${NEW_PG_PASS}"
+    echo "✅ Generated strong random POSTGRES_PASSWORD for fresh PostgreSQL volume."
 fi
 
-CURRENT_JWT_ACCESS="$(grep -E '^JWT_ACCESS_SECRET=' .env | head -n1 | cut -d'=' -f2- || true)"
-if [ -z "${CURRENT_JWT_ACCESS}" ] || echo "${CURRENT_JWT_ACCESS}" | grep -qE '^(GENERATE_|melayurveda_jwt_)'; then
+CURRENT_JWT_ACCESS="$(grep -E '^JWT_ACCESS_SECRET=' .env | head -n1 | cut -d'=' -f2- | tr -d '[:space:]' || true)"
+if [ -z "${CURRENT_JWT_ACCESS}" ] || [ "${#CURRENT_JWT_ACCESS}" -lt 32 ] || echo "${CURRENT_JWT_ACCESS}" | grep -qE '^(GENERATE_|melayurveda_jwt_|dev_jwt_)'; then
     upsert_env_key "JWT_ACCESS_SECRET" "$(gen_secret)"
-    echo "✅ Generated strong random JWT_ACCESS_SECRET."
+    echo "✅ Generated strong 64-char random JWT_ACCESS_SECRET."
 fi
 
-CURRENT_JWT_REFRESH="$(grep -E '^JWT_REFRESH_SECRET=' .env | head -n1 | cut -d'=' -f2- || true)"
-if [ -z "${CURRENT_JWT_REFRESH}" ] || echo "${CURRENT_JWT_REFRESH}" | grep -qE '^(GENERATE_|melayurveda_jwt_)'; then
+CURRENT_JWT_REFRESH="$(grep -E '^JWT_REFRESH_SECRET=' .env | head -n1 | cut -d'=' -f2- | tr -d '[:space:]' || true)"
+if [ -z "${CURRENT_JWT_REFRESH}" ] || [ "${#CURRENT_JWT_REFRESH}" -lt 32 ] || echo "${CURRENT_JWT_REFRESH}" | grep -qE '^(GENERATE_|melayurveda_jwt_|dev_jwt_)'; then
     upsert_env_key "JWT_REFRESH_SECRET" "$(gen_secret)"
-    echo "✅ Generated strong random JWT_REFRESH_SECRET."
+    echo "✅ Generated strong 64-char random JWT_REFRESH_SECRET."
 fi
 
-CURRENT_ADMIN_PASS="$(grep -E '^INITIAL_ADMIN_PASSWORD=' .env | head -n1 | cut -d'=' -f2- || true)"
+CURRENT_ADMIN_PASS="$(grep -E '^INITIAL_ADMIN_PASSWORD=' .env | head -n1 | cut -d'=' -f2- | tr -d '[:space:]' || true)"
 if [ -z "${CURRENT_ADMIN_PASS}" ] || echo "${CURRENT_ADMIN_PASS}" | grep -qE '^GENERATE_'; then
     NEW_ADMIN_PASS="Mel@$(gen_secret | cut -c1-16)!"
     upsert_env_key "INITIAL_ADMIN_PASSWORD" "${NEW_ADMIN_PASS}"

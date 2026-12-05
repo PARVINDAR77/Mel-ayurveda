@@ -57,26 +57,26 @@ if docker volume inspect melayurveda_postgres_prod_data >/dev/null 2>&1; then
     PG_VOLUME_EXISTS=true
 fi
 
-CURRENT_PG_PASS="$(grep -E '^POSTGRES_PASSWORD=' .env | head -n1 | cut -d'=' -f2- || true)"
-if [ -z "${CURRENT_PG_PASS}" ] || echo "${CURRENT_PG_PASS}" | grep -qE '^GENERATE_'; then
-    if [ "${PG_VOLUME_EXISTS}" = false ]; then
-        upsert_env_key "POSTGRES_PASSWORD" "$(gen_secret)"
-    else
+CURRENT_PG_PASS="$(grep -E '^POSTGRES_PASSWORD=' .env | head -n1 | cut -d'=' -f2- | tr -d '[:space:]' || true)"
+if [ "${PG_VOLUME_EXISTS}" = true ]; then
+    if [ -z "${CURRENT_PG_PASS}" ]; then
         upsert_env_key "POSTGRES_PASSWORD" "melayurveda_secure_pass_2026"
     fi
+elif [ -z "${CURRENT_PG_PASS}" ] || echo "${CURRENT_PG_PASS}" | grep -qE '^GENERATE_'; then
+    upsert_env_key "POSTGRES_PASSWORD" "$(gen_secret)"
 fi
 
-CURRENT_JWT_ACCESS="$(grep -E '^JWT_ACCESS_SECRET=' .env | head -n1 | cut -d'=' -f2- || true)"
-if [ -z "${CURRENT_JWT_ACCESS}" ] || echo "${CURRENT_JWT_ACCESS}" | grep -qE '^(GENERATE_|melayurveda_jwt_)'; then
+CURRENT_JWT_ACCESS="$(grep -E '^JWT_ACCESS_SECRET=' .env | head -n1 | cut -d'=' -f2- | tr -d '[:space:]' || true)"
+if [ -z "${CURRENT_JWT_ACCESS}" ] || [ "${#CURRENT_JWT_ACCESS}" -lt 32 ] || echo "${CURRENT_JWT_ACCESS}" | grep -qE '^(GENERATE_|melayurveda_jwt_|dev_jwt_)'; then
     upsert_env_key "JWT_ACCESS_SECRET" "$(gen_secret)"
 fi
 
-CURRENT_JWT_REFRESH="$(grep -E '^JWT_REFRESH_SECRET=' .env | head -n1 | cut -d'=' -f2- || true)"
-if [ -z "${CURRENT_JWT_REFRESH}" ] || echo "${CURRENT_JWT_REFRESH}" | grep -qE '^(GENERATE_|melayurveda_jwt_)'; then
+CURRENT_JWT_REFRESH="$(grep -E '^JWT_REFRESH_SECRET=' .env | head -n1 | cut -d'=' -f2- | tr -d '[:space:]' || true)"
+if [ -z "${CURRENT_JWT_REFRESH}" ] || [ "${#CURRENT_JWT_REFRESH}" -lt 32 ] || echo "${CURRENT_JWT_REFRESH}" | grep -qE '^(GENERATE_|melayurveda_jwt_|dev_jwt_)'; then
     upsert_env_key "JWT_REFRESH_SECRET" "$(gen_secret)"
 fi
 
-CURRENT_ADMIN_PASS="$(grep -E '^INITIAL_ADMIN_PASSWORD=' .env | head -n1 | cut -d'=' -f2- || true)"
+CURRENT_ADMIN_PASS="$(grep -E '^INITIAL_ADMIN_PASSWORD=' .env | head -n1 | cut -d'=' -f2- | tr -d '[:space:]' || true)"
 if [ -z "${CURRENT_ADMIN_PASS}" ] || echo "${CURRENT_ADMIN_PASS}" | grep -qE '^GENERATE_'; then
     upsert_env_key "INITIAL_ADMIN_PASSWORD" "Mel@$(gen_secret | cut -c1-16)!"
 fi
