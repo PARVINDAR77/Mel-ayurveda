@@ -75,11 +75,15 @@ describe('OrdersService Unit Tests', () => {
       },
       order: {
         findUnique: jest.fn(),
+        findFirst: jest.fn().mockResolvedValue(null),
         findMany: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
         count: jest.fn(),
         aggregate: jest.fn(),
+      },
+      orderItem: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       inventory: {
         findUnique: jest.fn(),
@@ -247,6 +251,109 @@ describe('OrdersService Unit Tests', () => {
         [RoleType.APPROVAL_OFFICER, RoleType.SUPER_ADMIN],
         expect.objectContaining({ link: '/approval/queue' }),
       );
+    });
+
+    it('should update an existing DRAFT order for the same lead in-place instead of throwing 409 Conflict', async () => {
+      const assignedLead = {
+        id: 'lead-rectify-1',
+        leadCode: 'MEL-LEAD-000202',
+        customerName: 'Aarav Patel',
+        phoneNumber: '9876543210',
+        assignedToId: mockUserSales.id,
+        status: LeadStatus.FOLLOW_UP_REQUIRED,
+      };
+      prisma.lead.findUnique.mockResolvedValue(assignedLead);
+      prisma.customer.findFirst.mockResolvedValue({
+        ...mockCustomer,
+        convertedFromId: 'lead-rectify-1',
+      });
+      prisma.customer.update.mockResolvedValue({
+        ...mockCustomer,
+        convertedFromId: 'lead-rectify-1',
+      });
+      prisma.product.findMany.mockResolvedValue([mockProduct]);
+      prisma.order.findMany.mockResolvedValue([]);
+      prisma.order.findFirst.mockResolvedValue({
+        id: 'ord-existing-draft-1',
+        orderNumber: 'MEL-ORD-2026-000202',
+      });
+      prisma.order.update.mockResolvedValue({
+        id: 'ord-existing-draft-1',
+        orderNumber: 'MEL-ORD-2026-000202',
+        status: OrderStatus.DRAFT,
+        subtotal: 999,
+        totalAmount: 999,
+      });
+
+      const res = await service.createDraftOrder(
+        {
+          leadId: 'lead-rectify-1',
+          customerName: 'Aarav Patel',
+          phoneNumber: '9876543210',
+          items: [{ productId: 'prod-1', quantity: 1 }],
+        },
+        mockUserSales,
+      );
+
+      expect(res.id).toBe('ord-existing-draft-1');
+      expect(res.orderNumber).toBe('MEL-ORD-2026-000202');
+      expect(prisma.orderItem.deleteMany).toHaveBeenCalledWith({
+        where: { orderId: 'ord-existing-draft-1' },
+      });
+      expect(prisma.order.update).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 'ord-existing-draft-1' } }),
+      );
+      expect(prisma.order.create).not.toHaveBeenCalled();
+    });
+
+    it('should preserve existing customer.convertedFromId on repeat-customer new lead so older lead drafts never conflict', async () => {
+      const repeatLead = {
+        id: 'lead-repeat-2',
+        leadCode: 'MEL-LEAD-000303',
+        customerName: 'Aarav Patel',
+        phoneNumber: '9876543210',
+        assignedToId: mockUserSales.id,
+        status: LeadStatus.INTERESTED,
+      };
+      prisma.lead.findUnique.mockResolvedValue(repeatLead);
+      prisma.customer.findFirst.mockResolvedValue({
+        ...mockCustomer,
+        convertedFromId: 'lead-original-1',
+      });
+      prisma.customer.update.mockResolvedValue({
+        ...mockCustomer,
+        convertedFromId: 'lead-original-1',
+      });
+      prisma.product.findMany.mockResolvedValue([mockProduct]);
+      prisma.order.findMany.mockResolvedValue([]);
+      prisma.order.findFirst.mockResolvedValue(null);
+      prisma.order.create.mockResolvedValue({
+        id: 'ord-repeat-2',
+        orderNumber: 'MEL-ORD-2026-000303',
+        status: OrderStatus.DRAFT,
+        subtotal: 999,
+        totalAmount: 999,
+      });
+
+      const res = await service.createDraftOrder(
+        {
+          leadId: 'lead-repeat-2',
+          customerName: 'Aarav Patel',
+          phoneNumber: '9876543210',
+          items: [{ productId: 'prod-1', quantity: 1 }],
+        },
+        mockUserSales,
+      );
+
+      expect(res.id).toBe('ord-repeat-2');
+      expect(prisma.customer.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            convertedFromId: 'lead-original-1',
+          }),
+        }),
+      );
+      expect(prisma.order.create).toHaveBeenCalled();
     });
   });
 

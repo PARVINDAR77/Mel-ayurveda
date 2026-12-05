@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { apiClient, getErrorMessage } from '../../lib/api-client';
 import { useAuth } from '../../context/auth-context';
 import {
@@ -414,6 +414,15 @@ export function CreateOrderModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [createdOrderNumber, setCreatedOrderNumber] = useState<string | null>(null);
+  const submittingRef = useRef(false);
+  const formScrollRef = useRef<HTMLFormElement>(null);
+
+  const showFormError = (msg: string) => {
+    setError(msg);
+    if (formScrollRef.current) {
+      formScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
 
   // Live Delhivery Pincode Serviceability state
   const [pincodeStatus, setPincodeStatus] = useState<any | null>(null);
@@ -725,36 +734,38 @@ export function CreateOrderModal({
   // Submit Order
   const handleSubmitOrder = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     setError(null);
 
     if (!isApprovalMode && user?.role === 'SALESPERSON' && (!effectiveLead?.id || typeof effectiveLead.id !== 'string' || effectiveLead.id.length <= 10)) {
-      setError(
+      showFormError(
         'Sales orders must be submitted from an assigned Lead via the Approval button so they enter Confirmation Team review first.',
       );
       return;
     }
 
     if (orderItems.length === 0) {
-      setError('Please prescribe at least one Ayurvedic formulation product before submitting.');
+      showFormError('Please prescribe at least one Ayurvedic formulation product before submitting.');
       return;
     }
 
     const cleanPhone = phoneNumber.replace(/\D/g, '').slice(-10);
     if (cleanPhone.length !== 10) {
-      setError('A valid 10-digit customer primary mobile number is required.');
+      showFormError('A valid 10-digit customer primary mobile number is required.');
       return;
     }
 
     if (!shippingAddress.trim()) {
-      setError('Complete shipping delivery address is required for courier dispatch.');
+      showFormError('Complete shipping delivery address is required for courier dispatch.');
       return;
     }
 
     if (!city.trim()) {
-      setError('City / District is required.');
+      showFormError('City / District is required.');
       return;
     }
 
+    submittingRef.current = true;
     try {
       setIsSubmitting(true);
       const mappedItems = orderItems.map((item) => ({
@@ -870,8 +881,9 @@ export function CreateOrderModal({
         window.dispatchEvent(new CustomEvent('order-created', { detail: resData }));
       }
     } catch (err: any) {
-      setError(getErrorMessage(err));
+      showFormError(getErrorMessage(err));
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -1014,6 +1026,7 @@ export function CreateOrderModal({
 
         {/* Modal Body - CLEAN SCROLLBAR-FREE CONTAINER */}
         <form
+          ref={formScrollRef}
           onSubmit={handleSubmitOrder}
           style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
           className="flex-1 overflow-y-auto scrollbar-none [&::-webkit-scrollbar]:hidden p-4 sm:p-6 space-y-5"
@@ -1653,10 +1666,17 @@ export function CreateOrderModal({
               </div>
 
               <div className="mt-4 space-y-2">
+                {error && (
+                  <div className="flex items-start gap-2 rounded-xl border border-red-400/60 bg-red-950/80 px-3 py-2 text-[11px] font-semibold text-red-100">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-300 mt-0.5" />
+                    <span>{error}</span>
+                  </div>
+                )}
                 <Button
                   type="submit"
                   variant="gold"
                   size="lg"
+                  disabled={isSubmitting}
                   isLoading={isSubmitting}
                   className="w-full bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-emerald-950 font-extrabold text-xs py-3 rounded-xl shadow-lg transition-all flex items-center justify-center gap-2"
                 >

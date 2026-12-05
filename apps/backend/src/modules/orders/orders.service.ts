@@ -190,13 +190,26 @@ export class OrdersService {
         });
       }
 
+      // Only attach convertedFromId when no existing customer already claims this leadId (prevents @unique collision & cross-lead hijacking)
+      let safeLeadLinkForNewOrUnlinked: string | undefined = dto.leadId || undefined;
+      if (safeLeadLinkForNewOrUnlinked && (!customer || !customer.convertedFromId)) {
+        const existingLeadOwner = await this.prisma.customer.findFirst({
+          where: { convertedFromId: safeLeadLinkForNewOrUnlinked },
+          select: { id: true },
+        });
+        if (existingLeadOwner && (!customer || existingLeadOwner.id !== customer.id)) {
+          safeLeadLinkForNewOrUnlinked = undefined;
+        }
+      }
+
       if (customer) {
-        // Sync customer record with latest order / lead details so billing queue shows correct patient details
+        // Sync customer record with latest order / lead details so billing queue shows correct patient details.
+        // Never overwrite an existing customer.convertedFromId so repeat-customer leads remain isolated!
         customer = await this.prisma.customer.update({
           where: { id: customer.id },
           data: {
             fullName: targetCustomerName,
-            convertedFromId: dto.leadId || customer.convertedFromId,
+            convertedFromId: customer.convertedFromId || safeLeadLinkForNewOrUnlinked,
             alternatePhone: dto.alternatePhone?.trim() || leadRecord?.alternatePhone || customer.alternatePhone,
             address: dto.shippingAddress?.trim() || leadRecord?.address || customer.address,
             city: dto.city?.trim() || leadRecord?.city || customer.city,
@@ -222,7 +235,7 @@ export class OrdersService {
               city: dto.city?.trim() || leadRecord?.city || 'Gujarat',
               state: dto.state?.trim() || leadRecord?.state || 'Gujarat',
               pincode: dto.pincode?.trim(),
-              convertedFromId: dto.leadId || undefined,
+              convertedFromId: safeLeadLinkForNewOrUnlinked,
             },
           });
         } catch (createErr) {
@@ -239,7 +252,7 @@ export class OrdersService {
               where: { id: customer.id },
               data: {
                 fullName: targetCustomerName,
-                convertedFromId: dto.leadId || customer.convertedFromId,
+                convertedFromId: customer.convertedFromId || safeLeadLinkForNewOrUnlinked,
               },
             });
           } else {
@@ -369,87 +382,130 @@ export class OrdersService {
     const totalAmount = gstCalc.grandTotal;
     const isSalesperson = user.role === RoleType.SALESPERSON;
 
+    const composedNotes = [
+      dto.notes?.trim(),
+      dto.leadId ? `[LEAD:${dto.leadId}] [LEAD_CUSTOMER:${targetCustomerName}]` : null,
+      (dto.isRefill || user.role === RoleType.FOLLOWUP_EXECUTIVE) ? `[REFILL_ORDER] [EXECUTIVE:${user.employeeCode}]` : null,
+      dto.followUpId ? `[FOLLOWUP:${dto.followUpId}]` : null,
+      dto.customerCareNotes ? `[CARE_NOTES:${dto.customerCareNotes.trim()}]` : null,
+    ].filter(Boolean).join(' | ');
+
+    const orderInclude = {
+      items: {
+        include: {
+          product: {
+            select: { id: true, sku: true, name: true, sellingPrice: true, mrpPrice: true, targetDisease: true },
+          },
+        },
+      },
+      customer: {
+        select: {
+          id: true,
+          customerCode: true,
+          convertedFromId: true,
+          fullName: true,
+          phoneNumber: true,
+          alternatePhone: true,
+          address: true,
+          city: true,
+          state: true,
+          pincode: true,
+          convertedFrom: {
+            select: {
+              ...(isSalesperson ? {} : { sourceType: true }),
+              productInterest: true,
+              alternatePhone: true,
+              address: true,
+            },
+          },
+        },
+      },
+    };
+
     let createdOrder: any;
     for (let attempt = 0; attempt < 3; attempt++) {
-      const orderNumber = await this.generateOrderNumber();
+      const generatedOrderNumber = await this.generateOrderNumber();
       try {
         createdOrder = await this.prisma.$transaction(async (tx) => {
-          // Guard against double-click duplicate DRAFT orders on the same leadId
+          // Match an existing DRAFT order STRICTLY belonging to THIS exact leadId (never hijack drafts from a different lead
+          // belonging to the same repeat customer). If found (e.g. SEND_BACK, REQUEST_RECTIFICATION, Approval re-verify,
+          // or double-click retry), update it idempotently in-place instead of failing with a dead-end 409 Conflict.
+          let existingDraftForLead: { id: string; orderNumber: string } | null = null;
           if (dto.leadId && !dto.isRefill && tx.order?.findFirst) {
-            const existingDraftForLead = await tx.order.findFirst({
+            existingDraftForLead = await tx.order.findFirst({
               where: {
                 status: OrderStatus.DRAFT,
                 OR: [
                   { notes: { contains: `[LEAD:${dto.leadId}]` } },
-                  { customer: { convertedFromId: dto.leadId } },
+                  {
+                    AND: [
+                      { customer: { convertedFromId: dto.leadId } },
+                      {
+                        OR: [
+                          { notes: null },
+                          { NOT: { notes: { contains: '[LEAD:' } } },
+                        ],
+                      },
+                    ],
+                  },
                 ],
               },
+              orderBy: { createdAt: 'desc' },
               select: { id: true, orderNumber: true },
             });
-            if (existingDraftForLead) {
-              throw new ConflictException(
-                `A pending DRAFT order (${existingDraftForLead.orderNumber}) already exists for this lead.`,
-              );
-            }
           }
 
-          const order = await tx.order.create({
-            data: {
-              orderNumber,
-              customerId: customer.id,
-              createdById: user.id,
-              status: OrderStatus.DRAFT,
-              subtotal: Number(subtotal.toFixed(2)),
-              discountAmount: Number(discountAmount.toFixed(2)),
-              taxAmount: Number(taxAmount.toFixed(2)),
-              totalAmount: Number(totalAmount.toFixed(2)),
-              gstMode: gstConfig.gstMode,
-              appliedGstRate: gstCalc.effectiveGstRate,
-              paymentMode: dto.paymentMode || PaymentMode.CASH_ON_DELIVERY,
-              paymentStatus: PaymentStatus.PENDING,
-              notes: [
-                dto.notes?.trim(),
-                dto.leadId ? `[LEAD:${dto.leadId}] [LEAD_CUSTOMER:${targetCustomerName}]` : null,
-                (dto.isRefill || user.role === RoleType.FOLLOWUP_EXECUTIVE) ? `[REFILL_ORDER] [EXECUTIVE:${user.employeeCode}]` : null,
-                dto.followUpId ? `[FOLLOWUP:${dto.followUpId}]` : null,
-                dto.customerCareNotes ? `[CARE_NOTES:${dto.customerCareNotes.trim()}]` : null,
-              ].filter(Boolean).join(' | '),
-              items: {
-                create: orderItemsData,
-              },
-            },
-            include: {
-              items: {
-                include: {
-                  product: {
-                    select: { id: true, sku: true, name: true, sellingPrice: true, mrpPrice: true, targetDisease: true },
-                  },
+          let order: any;
+          if (existingDraftForLead) {
+            if (tx.orderItem?.deleteMany) {
+              await tx.orderItem.deleteMany({
+                where: { orderId: existingDraftForLead.id },
+              });
+            }
+            order = await tx.order.update({
+              where: { id: existingDraftForLead.id },
+              data: {
+                customerId: customer.id,
+                subtotal: Number(subtotal.toFixed(2)),
+                discountAmount: Number(discountAmount.toFixed(2)),
+                taxAmount: Number(taxAmount.toFixed(2)),
+                totalAmount: Number(totalAmount.toFixed(2)),
+                gstMode: gstConfig.gstMode,
+                appliedGstRate: gstCalc.effectiveGstRate,
+                paymentMode: dto.paymentMode || PaymentMode.CASH_ON_DELIVERY,
+                paymentStatus: PaymentStatus.PENDING,
+                notes: composedNotes,
+                items: {
+                  create: orderItemsData,
                 },
               },
-              customer: {
-                select: {
-                  id: true,
-                  customerCode: true,
-                  convertedFromId: true,
-                  fullName: true,
-                  phoneNumber: true,
-                  alternatePhone: true,
-                  address: true,
-                  city: true,
-                  state: true,
-                  pincode: true,
-                  convertedFrom: {
-                    select: {
-                      ...(isSalesperson ? {} : { sourceType: true }),
-                      productInterest: true,
-                      alternatePhone: true,
-                      address: true,
-                    },
-                  },
+              include: orderInclude,
+            });
+          } else {
+            order = await tx.order.create({
+              data: {
+                orderNumber: generatedOrderNumber,
+                customerId: customer.id,
+                createdById: user.id,
+                status: OrderStatus.DRAFT,
+                subtotal: Number(subtotal.toFixed(2)),
+                discountAmount: Number(discountAmount.toFixed(2)),
+                taxAmount: Number(taxAmount.toFixed(2)),
+                totalAmount: Number(totalAmount.toFixed(2)),
+                gstMode: gstConfig.gstMode,
+                appliedGstRate: gstCalc.effectiveGstRate,
+                paymentMode: dto.paymentMode || PaymentMode.CASH_ON_DELIVERY,
+                paymentStatus: PaymentStatus.PENDING,
+                notes: composedNotes,
+                items: {
+                  create: orderItemsData,
                 },
               },
-            },
-          });
+              include: orderInclude,
+            });
+          }
+
+          const activeOrderNumber = order.orderNumber || generatedOrderNumber;
 
           // 1. If associated with a Lead, advance status to APPROVAL_REQUESTED and route directly to Approval Officer queue
           let targetLeadId = dto.leadId;
@@ -515,8 +571,8 @@ export class OrdersService {
                   toStatus: LeadStatus.APPROVAL_REQUESTED,
                   changedById: user.id,
                   reason: isRefillOrder
-                    ? `Course Refill Order ${orderNumber} (₹${order.totalAmount}) created by ${user.employeeCode} - Forwarded for Doctor Clinical Approval`
-                    : `Prescription Order ${orderNumber} (₹${order.totalAmount}) created by ${user.employeeCode} - Submitted for doctor clinical approval`,
+                    ? `Course Refill Order ${activeOrderNumber} (₹${order.totalAmount}) created by ${user.employeeCode} - Forwarded for Doctor Clinical Approval`
+                    : `Prescription Order ${activeOrderNumber} (₹${order.totalAmount}) ${existingDraftForLead ? 'updated' : 'created'} by ${user.employeeCode} - Submitted for doctor clinical approval`,
                 },
               });
 
@@ -531,8 +587,8 @@ export class OrdersService {
                 })
                 .join(', ');
               const noteText = isRefillOrder
-                ? `[REFILL ORDER - COURSE CONTINUATION] Formulations: ${formulationSummary} | Order ${orderNumber} (₹${order.totalAmount})${dto.customerCareNotes ? ` | Care Notes: ${dto.customerCareNotes}` : ''}`
-                : `Formulations: ${formulationSummary} | Order ${orderNumber} (₹${order.totalAmount})`;
+                ? `[REFILL ORDER - COURSE CONTINUATION] Formulations: ${formulationSummary} | Order ${activeOrderNumber} (₹${order.totalAmount})${dto.customerCareNotes ? ` | Care Notes: ${dto.customerCareNotes}` : ''}`
+                : `Formulations: ${formulationSummary} | Order ${activeOrderNumber} (₹${order.totalAmount})`;
 
               if (!existingApproval) {
                 await tx.approvalRequest.create({
@@ -562,7 +618,7 @@ export class OrdersService {
                     followUpId: dto.followUpId,
                     callerId: user.id,
                     disposition: 'CONNECTED_REFILL_WANTED',
-                    consultationNotes: `[REFILL CREATED] Customer confirmed course continuation. Prescription Order ${orderNumber} (₹${order.totalAmount}) created and forwarded for Doctor Clinical Approval.${dto.customerCareNotes ? ` Notes: ${dto.customerCareNotes}` : ''}`,
+                    consultationNotes: `[REFILL CREATED] Customer confirmed course continuation. Prescription Order ${activeOrderNumber} (₹${order.totalAmount}) created and forwarded for Doctor Clinical Approval.${dto.customerCareNotes ? ` Notes: ${dto.customerCareNotes}` : ''}`,
                     refillRequested: true,
                   },
                 });
@@ -575,7 +631,7 @@ export class OrdersService {
           await tx.auditLog.create({
             data: {
               userId: user.id,
-              action: 'ORDER_DRAFT_CREATED',
+              action: existingDraftForLead ? 'ORDER_DRAFT_UPDATED' : 'ORDER_DRAFT_CREATED',
               entityType: 'Order',
               entityId: order.id,
               newState: {
@@ -590,7 +646,7 @@ export class OrdersService {
           });
 
           this.logger.log(
-            `Draft order created: ${order.orderNumber} for customer ${customer.customerCode}. Total: ₹${order.totalAmount}`,
+            `Draft order ${existingDraftForLead ? 'updated' : 'created'}: ${order.orderNumber} for customer ${customer.customerCode}. Total: ₹${order.totalAmount}`,
           );
 
           return order;
