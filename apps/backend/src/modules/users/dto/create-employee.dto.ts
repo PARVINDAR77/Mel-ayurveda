@@ -78,4 +78,13 @@ export class CreateEmployeeDto {
   @IsArray()
   @IsString({ each: true })
   extraPermissions?: string[];
+
+  @ApiPropertyOptional({
+    example: false,
+    default: false,
+    description: 'Allow this employee to log in remotely outside the office GPS geofence',
+  })
+  @IsOptional()
+  @IsBoolean()
+  geofenceExempt?: boolean;
 }

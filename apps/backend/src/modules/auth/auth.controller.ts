@@ -2,6 +2,7 @@ import {
   Controller,
   Post,
   Get,
+  Put,
   Body,
   Req,
   Res,
@@ -14,10 +15,13 @@ import { Throttle } from '@nestjs/throttler';
 import { Request, Response } from 'express';
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
+import { TestGeofenceDto, UpdateGeofenceConfigDto } from './dto/geofence-config.dto';
 import { LoginResponseDto, UserSummaryDto } from './dto/auth-response.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
+import { Roles } from '../../common/decorators/roles.decorator';
+import { RoleType } from '@prisma/client';
 
 @ApiTags('Authentication (Bundle 01)')
 @Controller('auth')
@@ -88,5 +92,41 @@ export class AuthController {
   @ApiResponse({ status: 200, description: 'Profile retrieved', type: UserSummaryDto })
   async getMe(@CurrentUser('id') userId: string): Promise<UserSummaryDto> {
     return this.authService.getMe(userId);
+  }
+
+  @Public()
+  @Get('geofence-status')
+  @ApiOperation({ summary: 'Check whether real-time office location verification is enabled for login' })
+  @ApiResponse({ status: 200, description: 'Public geofence toggle status (without office coordinates)' })
+  async getPublicGeofenceStatus() {
+    return this.authService.getPublicGeofenceStatus();
+  }
+
+  @Get('geofence-config')
+  @Roles(RoleType.SUPER_ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Super Admin: Fetch full login geofence settings, exempt staff, and recent audit activity' })
+  async getAdminGeofenceConfig() {
+    return this.authService.getAdminGeofenceConfig();
+  }
+
+  @Put('geofence-config')
+  @Roles(RoleType.SUPER_ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Super Admin: Toggle location-based login ON/OFF and update office latitude/longitude/radius' })
+  async updateGeofenceConfig(
+    @Body() dto: UpdateGeofenceConfigDto,
+    @CurrentUser('id') actorId: string,
+  ) {
+    return this.authService.updateGeofenceConfig(dto, actorId);
+  }
+
+  @Post('geofence-config/test')
+  @Roles(RoleType.SUPER_ADMIN)
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Super Admin: Test a live coordinate pair against the saved office geofence' })
+  async testGeofenceLocation(@Body() dto: TestGeofenceDto) {
+    return this.authService.testGeofenceLocation(dto);
   }
 }

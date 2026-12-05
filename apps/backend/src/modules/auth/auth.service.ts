@@ -11,8 +11,15 @@ import { ConfigService } from '@nestjs/config';
 import { Response } from 'express';
 import { PrismaService } from '../../prisma/prisma.service';
 import { LoginDto } from './dto/login.dto';
+import { TestGeofenceDto, UpdateGeofenceConfigDto } from './dto/geofence-config.dto';
 import { LoginResponseDto, UserSummaryDto } from './dto/auth-response.dto';
 import { verifyPassword, generateSecureToken, hashToken } from '../../common/utils/password.util';
+import {
+  calculateHaversineDistanceMeters,
+  evaluateGeofenceAccess,
+  isValidCoordinate,
+} from '../../common/utils/geofence.util';
+import { RoleType } from '@prisma/client';
 import { WafService } from '../waf/waf.service';
 
 const HTTP_STATUS_LOCKED = 423;
@@ -259,6 +266,179 @@ export class AuthService {
       );
     }
 
+    // Real-time Location-Based Login (Geofence) Check — strictly AFTER password succeeds so
+    // geofence blocks NEVER increment failedLoginAttempts or trigger WAF IP bans.
+    let geofenceAuditPayload: {
+      action: 'LOGIN_GEOFENCE_ALLOWED' | 'LOGIN_GEOFENCE_BYPASSED';
+      data: Record<string, any>;
+    } | null = null;
+
+    const geofenceConfig = this.prisma.loginGeofenceConfig?.findFirst
+      ? await this.prisma.loginGeofenceConfig.findFirst({ orderBy: { updatedAt: 'desc' } })
+      : null;
+
+    if (geofenceConfig?.isEnabled) {
+      const officeName = geofenceConfig.officeName || 'Melayurveda Head Office';
+      const radiusMeters = geofenceConfig.radiusMeters || 100;
+      const maxAccuracyMeters = geofenceConfig.maxAccuracyMeters || 0;
+      const isBypassed = user.role === RoleType.SUPER_ADMIN || Boolean((user as any).geofenceExempt);
+
+      if (isBypassed) {
+        const optionalDistance =
+          isValidCoordinate(geofenceConfig.latitude, geofenceConfig.longitude) &&
+          isValidCoordinate(dto.latitude, dto.longitude)
+            ? calculateHaversineDistanceMeters(
+                geofenceConfig.latitude as number,
+                geofenceConfig.longitude as number,
+                dto.latitude as number,
+                dto.longitude as number,
+              )
+            : null;
+
+        geofenceAuditPayload = {
+          action: 'LOGIN_GEOFENCE_BYPASSED',
+          data: {
+            employeeCode: user.employeeCode,
+            role: user.role,
+            reason: user.role === RoleType.SUPER_ADMIN ? 'SUPER_ADMIN_BYPASS' : 'EMPLOYEE_REMOTE_EXEMPT',
+            officeName,
+            radiusMeters,
+            distanceMeters: optionalDistance,
+            latitude: dto.latitude ?? null,
+            longitude: dto.longitude ?? null,
+            accuracyMeters: dto.accuracyMeters ?? null,
+          },
+        };
+      } else if (!isValidCoordinate(geofenceConfig.latitude, geofenceConfig.longitude)) {
+        this.logger.warn(
+          `Geofence is enabled but office coordinates are invalid/missing; allowing ${user.employeeCode} fail-safe login.`,
+        );
+      } else {
+        const evaluation = evaluateGeofenceAccess({
+          officeLatitude: geofenceConfig.latitude as number,
+          officeLongitude: geofenceConfig.longitude as number,
+          radiusMeters,
+          maxAccuracyMeters,
+          userLatitude: dto.latitude,
+          userLongitude: dto.longitude,
+          userAccuracyMeters: dto.accuracyMeters,
+        });
+
+        if (!evaluation.allowed) {
+          try {
+            if (this.prisma.auditLog?.create) {
+              await this.prisma.auditLog.create({
+                data: {
+                  userId: user.id,
+                  action: 'LOGIN_GEOFENCE_BLOCKED',
+                  entityType: 'LoginGeofence',
+                  entityId: geofenceConfig.id,
+                  ipAddress: safeIp,
+                  newState: {
+                    employeeCode: user.employeeCode,
+                    role: user.role,
+                    verdict: evaluation.verdict,
+                    officeName,
+                    radiusMeters: evaluation.radiusMeters,
+                    distanceMeters: evaluation.distanceMeters,
+                    accuracyMeters: evaluation.accuracyMeters,
+                    maxAccuracyMeters: evaluation.maxAccuracyMeters,
+                    latitude: dto.latitude ?? null,
+                    longitude: dto.longitude ?? null,
+                    locationError: dto.locationError || null,
+                  },
+                },
+              });
+            }
+          } catch (auditErr: any) {
+            this.logger.warn(`Could not write geofence block audit log: ${auditErr.message}`);
+          }
+
+          if (evaluation.verdict === 'MISSING_LOCATION' || evaluation.verdict === 'INVALID_COORDINATES') {
+            const locHint =
+              dto.locationError === 'PERMISSION_DENIED'
+                ? 'Location permission was denied in your browser. Please allow Location access in your browser address bar and try again.'
+                : dto.locationError === 'TIMEOUT'
+                ? 'Timed out while acquiring your GPS location. Please enable GPS/Location services and try again.'
+                : 'Real-time GPS location access is required to log in. Please allow Location permission in your browser and try again.';
+
+            this.logger.warn(
+              `Geofence login blocked (${evaluation.verdict}) for ${user.employeeCode} from ${safeIp}`,
+            );
+
+            throw new HttpException(
+              {
+                statusCode: HttpStatus.FORBIDDEN,
+                error: 'GeofenceLocationRequired',
+                message: locHint,
+                officeName,
+                radiusMeters: evaluation.radiusMeters,
+                locationError: dto.locationError || evaluation.verdict,
+              },
+              HttpStatus.FORBIDDEN,
+            );
+          }
+
+          if (evaluation.verdict === 'LOW_ACCURACY') {
+            this.logger.warn(
+              `Geofence login blocked (LOW_ACCURACY: ±${evaluation.accuracyMeters}m > ${evaluation.maxAccuracyMeters}m) for ${user.employeeCode}`,
+            );
+            throw new HttpException(
+              {
+                statusCode: HttpStatus.FORBIDDEN,
+                error: 'GeofenceLowAccuracy',
+                message: `Your device GPS accuracy (±${Math.round(evaluation.accuracyMeters || 0)}m) is too coarse (maximum allowed: ±${evaluation.maxAccuracyMeters}m). Please enable precise GPS/Location and retry.`,
+                officeName,
+                radiusMeters: evaluation.radiusMeters,
+                distanceMeters: evaluation.distanceMeters,
+                accuracyMeters: evaluation.accuracyMeters,
+                maxAccuracyMeters: evaluation.maxAccuracyMeters,
+              },
+              HttpStatus.FORBIDDEN,
+            );
+          }
+
+          const distLabel =
+            evaluation.distanceMeters !== null
+              ? evaluation.distanceMeters >= 1000
+                ? `${(evaluation.distanceMeters / 1000).toFixed(2)} km (${Math.round(evaluation.distanceMeters)}m)`
+                : `${Math.round(evaluation.distanceMeters)}m`
+              : 'unknown distance';
+
+          this.logger.warn(
+            `Geofence login blocked (OUTSIDE_RADIUS: ${evaluation.distanceMeters}m > ${evaluation.radiusMeters}m) for ${user.employeeCode} from ${safeIp}`,
+          );
+
+          throw new HttpException(
+            {
+              statusCode: HttpStatus.FORBIDDEN,
+              error: 'GeofenceOutsideRadius',
+              message: `Login blocked: You are ${distLabel} away from ${officeName} (allowed radius: ${evaluation.radiusMeters}m).`,
+              officeName,
+              distanceMeters: evaluation.distanceMeters,
+              radiusMeters: evaluation.radiusMeters,
+              accuracyMeters: evaluation.accuracyMeters,
+            },
+            HttpStatus.FORBIDDEN,
+          );
+        }
+
+        geofenceAuditPayload = {
+          action: 'LOGIN_GEOFENCE_ALLOWED',
+          data: {
+            employeeCode: user.employeeCode,
+            role: user.role,
+            officeName,
+            radiusMeters: evaluation.radiusMeters,
+            distanceMeters: evaluation.distanceMeters,
+            accuracyMeters: evaluation.accuracyMeters,
+            latitude: dto.latitude ?? null,
+            longitude: dto.longitude ?? null,
+          },
+        };
+      }
+    }
+
     // Generate short-lived JWT Access Token (15m)
     const payload = {
       sub: user.id,
@@ -308,6 +488,24 @@ export class AuthService {
 
     // WAF: Reset failed login count on successful authentication
     this.wafService.recordSuccessfulAuth(safeIp);
+
+    // Record geofence verification audit log if active
+    if (geofenceAuditPayload && this.prisma.auditLog?.create && geofenceConfig) {
+      try {
+        await this.prisma.auditLog.create({
+          data: {
+            userId: user.id,
+            action: geofenceAuditPayload.action,
+            entityType: 'LoginGeofence',
+            entityId: geofenceConfig.id,
+            ipAddress: safeIp,
+            newState: geofenceAuditPayload.data,
+          },
+        });
+      } catch (auditErr: any) {
+        this.logger.warn(`Could not write geofence success audit log: ${auditErr.message}`);
+      }
+    }
 
     // Set secure HttpOnly cookie for refresh token
     res.cookie('refreshToken', rawRefreshToken, this.getRefreshCookieOptions(refreshDurationMs));
@@ -489,6 +687,212 @@ export class AuthService {
       isActive: user.isActive,
       isAcceptingLeads: user.isAcceptingLeads,
       lastLoginAt: user.lastLoginAt,
+    };
+  }
+
+  /**
+   * Public geofence status consumed by the Login page before sign-in.
+   * Deliberately omits exact office latitude/longitude for privacy & security.
+   */
+  async getPublicGeofenceStatus() {
+    const config = this.prisma.loginGeofenceConfig?.findFirst
+      ? await this.prisma.loginGeofenceConfig.findFirst({ orderBy: { updatedAt: 'desc' } })
+      : null;
+
+    const configured = Boolean(
+      config && isValidCoordinate(config.latitude, config.longitude),
+    );
+    const enabled = Boolean(config?.isEnabled && configured);
+
+    return {
+      enabled,
+      officeName: config?.officeName || 'Melayurveda Head Office',
+      radiusMeters: config?.radiusMeters || 100,
+    };
+  }
+
+  /**
+   * Super Admin full geofence configuration, exempt employees, and recent audit activity
+   */
+  async getAdminGeofenceConfig() {
+    let config = await this.prisma.loginGeofenceConfig.findFirst({
+      orderBy: { updatedAt: 'desc' },
+    });
+
+    if (!config) {
+      config = await this.prisma.loginGeofenceConfig.create({
+        data: {
+          isEnabled: false,
+          officeName: 'Melayurveda Head Office — Ahmedabad',
+          latitude: null,
+          longitude: null,
+          radiusMeters: 100,
+          maxAccuracyMeters: 0,
+        },
+      });
+    }
+
+    const [exemptEmployees, recentLogs] = await Promise.all([
+      this.prisma.user.findMany({
+        where: {
+          isActive: true,
+          role: { not: RoleType.SUPER_ADMIN },
+          geofenceExempt: true,
+        },
+        orderBy: { firstName: 'asc' },
+        select: {
+          id: true,
+          employeeCode: true,
+          firstName: true,
+          lastName: true,
+          email: true,
+          role: true,
+          geofenceExempt: true,
+        },
+      }),
+      this.prisma.auditLog.findMany({
+        where: {
+          action: {
+            in: [
+              'LOGIN_GEOFENCE_ALLOWED',
+              'LOGIN_GEOFENCE_BYPASSED',
+              'LOGIN_GEOFENCE_BLOCKED',
+            ],
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 30,
+        include: {
+          user: {
+            select: {
+              id: true,
+              employeeCode: true,
+              firstName: true,
+              lastName: true,
+              role: true,
+            },
+          },
+        },
+      }),
+    ]);
+
+    return {
+      config,
+      exemptEmployees,
+      recentLogs,
+    };
+  }
+
+  /**
+   * Super Admin update of location-based login toggle, coordinates, and radius
+   */
+  async updateGeofenceConfig(dto: UpdateGeofenceConfigDto, actorId: string) {
+    const existing = await this.prisma.loginGeofenceConfig.findFirst({
+      orderBy: { updatedAt: 'desc' },
+    });
+
+    const nextLat = dto.latitude !== undefined ? dto.latitude : existing?.latitude ?? null;
+    const nextLng = dto.longitude !== undefined ? dto.longitude : existing?.longitude ?? null;
+    const nextOfficeName =
+      dto.officeName?.trim() || existing?.officeName || 'Melayurveda Head Office — Ahmedabad';
+    const nextRadius = dto.radiusMeters ?? existing?.radiusMeters ?? 100;
+    const nextMaxAccuracy = dto.maxAccuracyMeters ?? existing?.maxAccuracyMeters ?? 0;
+
+    if (dto.isEnabled && !isValidCoordinate(nextLat, nextLng)) {
+      throw new BadRequestException(
+        'Please set valid office Latitude and Longitude coordinates before enabling Location-Based Login.',
+      );
+    }
+
+    if ((nextLat !== null || nextLng !== null) && !isValidCoordinate(nextLat, nextLng)) {
+      throw new BadRequestException(
+        'Both Latitude (-90 to 90) and Longitude (-180 to 180) must be valid numbers.',
+      );
+    }
+
+    const saved = existing
+      ? await this.prisma.loginGeofenceConfig.update({
+          where: { id: existing.id },
+          data: {
+            isEnabled: dto.isEnabled,
+            officeName: nextOfficeName,
+            latitude: nextLat,
+            longitude: nextLng,
+            radiusMeters: nextRadius,
+            maxAccuracyMeters: nextMaxAccuracy,
+            updatedById: actorId,
+          },
+        })
+      : await this.prisma.loginGeofenceConfig.create({
+          data: {
+            isEnabled: dto.isEnabled,
+            officeName: nextOfficeName,
+            latitude: nextLat,
+            longitude: nextLng,
+            radiusMeters: nextRadius,
+            maxAccuracyMeters: nextMaxAccuracy,
+            updatedById: actorId,
+          },
+        });
+
+    try {
+      if (this.prisma.auditLog?.create) {
+        await this.prisma.auditLog.create({
+          data: {
+            userId: actorId,
+            action: 'GEOFENCE_CONFIG_UPDATED',
+            entityType: 'LoginGeofenceConfig',
+            entityId: saved.id,
+            oldState: existing ? (existing as any) : undefined,
+            newState: saved as any,
+          },
+        });
+      }
+    } catch (auditErr: any) {
+      this.logger.warn(`Could not audit geofence config update: ${auditErr.message}`);
+    }
+
+    this.logger.log(
+      `Login geofence updated by ${actorId}: enabled=${saved.isEnabled}, office="${saved.officeName}", lat=${saved.latitude}, lng=${saved.longitude}, radius=${saved.radiusMeters}m`,
+    );
+
+    return saved;
+  }
+
+  /**
+   * Live Super Admin distance tester against currently configured office coordinates
+   */
+  async testGeofenceLocation(dto: TestGeofenceDto) {
+    const config = await this.prisma.loginGeofenceConfig.findFirst({
+      orderBy: { updatedAt: 'desc' },
+    });
+
+    if (!config || !isValidCoordinate(config.latitude, config.longitude)) {
+      throw new BadRequestException(
+        'Office latitude and longitude are not saved yet. Please save office coordinates first.',
+      );
+    }
+
+    const evaluation = evaluateGeofenceAccess({
+      officeLatitude: config.latitude as number,
+      officeLongitude: config.longitude as number,
+      radiusMeters: config.radiusMeters || 100,
+      maxAccuracyMeters: config.maxAccuracyMeters || 0,
+      userLatitude: dto.latitude,
+      userLongitude: dto.longitude,
+      userAccuracyMeters: dto.accuracyMeters,
+    });
+
+    return {
+      configured: true,
+      isEnabled: config.isEnabled,
+      officeName: config.officeName,
+      withinRadius: evaluation.allowed,
+      verdict: evaluation.verdict,
+      distanceMeters: evaluation.distanceMeters,
+      radiusMeters: evaluation.radiusMeters,
+      accuracyMeters: evaluation.accuracyMeters,
+      maxAccuracyMeters: evaluation.maxAccuracyMeters,
     };
   }
 }

@@ -31,6 +31,7 @@ model User {
   phoneNumber        String           @db.VarChar(20)
   role               RoleType
   extraPermissions   String[]         @default([])
+  geofenceExempt     Boolean          @default(false)
   isActive           Boolean          @default(true)
   isAcceptingLeads   Boolean          @default(true)
   lastLoginAt        DateTime?        @db.Timestamptz
@@ -1013,6 +1014,25 @@ model DelhiveryWaybillPool {
 
   @@index([environment, isConsumed])
   @@map("delhivery_waybill_pool")
+}
+
+// ==========================================
+// 12. REAL-TIME LOCATION-BASED LOGIN (GEOFENCE)
+// ==========================================
+
+model LoginGeofenceConfig {
+  id                String    @id @default(uuid()) @db.Uuid
+  isEnabled         Boolean   @default(false)
+  officeName        String    @default("Melayurveda Head Office") @db.VarChar(150)
+  latitude          Float?
+  longitude         Float?
+  radiusMeters      Int       @default(100)
+  maxAccuracyMeters Int       @default(0)
+  updatedById       String?   @db.Uuid
+  createdAt         DateTime  @default(now()) @db.Timestamptz
+  updatedAt         DateTime  @updatedAt @db.Timestamptz
+
+  @@map("login_geofence_configs")
 }
 
 

@@ -35,6 +35,7 @@ import {
   BellRing,
   Sparkles,
   BarChart3,
+  MapPin,
 } from 'lucide-react';
 import { CreateLeadModal } from '../sales/create-lead-modal';
 
@@ -123,6 +124,7 @@ function SidebarContent({ onClose }: SidebarProps) {
             title: 'Enterprise Administration',
             items: [
               { href: '/admin/employees', label: 'Employees & Roles', icon: Users },
+              { href: '/admin/location-access', label: 'Location-Based Login', icon: MapPin },
               { href: '/admin/audit', label: 'Enterprise Audit Logs', icon: History },
               { href: '/admin/recycle-bin', label: 'Recycle Bin & Vault', icon: ArchiveRestore },
             ],

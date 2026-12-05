@@ -29,6 +29,13 @@ export interface UserProfile {
   isAcceptingLeads?: boolean;
 }
 
+export interface LoginLocationPayload {
+  latitude?: number;
+  longitude?: number;
+  accuracyMeters?: number;
+  locationError?: string;
+}
+
 export interface LoginResult {
   success: boolean;
   error?: string;
@@ -37,13 +44,19 @@ export interface LoginResult {
   remainingSeconds?: number;
   lockoutCycle?: number;
   remainingAttempts?: number;
+  geofenceError?: 'GeofenceLocationRequired' | 'GeofenceOutsideRadius' | 'GeofenceLowAccuracy';
+  distanceMeters?: number | null;
+  radiusMeters?: number;
+  officeName?: string;
+  accuracyMeters?: number | null;
+  maxAccuracyMeters?: number;
 }
 
 interface AuthContextType {
   user: UserProfile | null;
   isAuthenticated: boolean;
   isLoading: boolean;
-  login: (email: string, password: string) => Promise<LoginResult>;
+  login: (email: string, password: string, location?: LoginLocationPayload) => Promise<LoginResult>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
   getPanelRoute: (role?: RoleType) => string;
@@ -150,9 +163,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     refreshUser();
   }, [refreshUser]);
 
-  const login = async (email: string, password: string): Promise<LoginResult> => {
+  const login = async (
+    email: string,
+    password: string,
+    location?: LoginLocationPayload,
+  ): Promise<LoginResult> => {
     try {
-      const res = await apiClient.post('/auth/login', { email, password });
+      const payload: Record<string, any> = { email, password };
+      if (location) {
+        if (typeof location.latitude === 'number') payload.latitude = location.latitude;
+        if (typeof location.longitude === 'number') payload.longitude = location.longitude;
+        if (typeof location.accuracyMeters === 'number') payload.accuracyMeters = location.accuracyMeters;
+        if (location.locationError) payload.locationError = location.locationError;
+      }
+
+      const res = await apiClient.post('/auth/login', payload);
       const { accessToken, user: loggedUser } = res.data;
 
       setAccessToken(accessToken);
@@ -174,6 +199,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         responseData?.error === 'AccountLocked' ||
         responseData?.statusCode === 423;
 
+      const geoErr =
+        responseData?.error === 'GeofenceLocationRequired' ||
+        responseData?.error === 'GeofenceOutsideRadius' ||
+        responseData?.error === 'GeofenceLowAccuracy'
+          ? responseData.error
+          : undefined;
+
       return {
         success: false,
         error: getErrorMessage(err),
@@ -182,6 +214,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         remainingSeconds: responseData?.remainingSeconds,
         lockoutCycle: responseData?.lockoutCycle,
         remainingAttempts: responseData?.remainingAttempts,
+        geofenceError: geoErr,
+        distanceMeters: responseData?.distanceMeters,
+        radiusMeters: responseData?.radiusMeters,
+        officeName: responseData?.officeName,
+        accuracyMeters: responseData?.accuracyMeters,
+        maxAccuracyMeters: responseData?.maxAccuracyMeters,
       };
     }
   };

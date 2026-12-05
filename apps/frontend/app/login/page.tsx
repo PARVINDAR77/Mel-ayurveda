@@ -3,6 +3,8 @@
 import React, { useState, Suspense, useEffect } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useAuth } from '../../context/auth-context';
+import { apiClient } from '../../lib/api-client';
+import { formatDistanceLabel, requestLiveLocation } from '../../lib/geolocation';
 import { Button } from '../../components/ui/button';
 import {
   Sparkles,
@@ -25,6 +27,8 @@ import {
   Eye,
   EyeOff,
   Layers,
+  MapPin,
+  Navigation,
 } from 'lucide-react';
 
 interface SeededPersona {
@@ -168,6 +172,46 @@ function LoginContent() {
   const [remainingAttempts, setRemainingAttempts] = useState<number | null>(null);
   const [lockoutExpiredNotice, setLockoutExpiredNotice] = useState(false);
 
+  // Real-Time Office Location-Based Login (Geofence) State
+  const [geofenceStatus, setGeofenceStatus] = useState<{
+    enabled: boolean;
+    officeName: string;
+    radiusMeters: number;
+  }>({
+    enabled: false,
+    officeName: 'Melayurveda Head Office',
+    radiusMeters: 100,
+  });
+  const [isAcquiringLocation, setIsAcquiringLocation] = useState(false);
+  const [geofenceDenial, setGeofenceDenial] = useState<{
+    code: 'GeofenceLocationRequired' | 'GeofenceOutsideRadius' | 'GeofenceLowAccuracy';
+    message: string;
+    distanceMeters?: number | null;
+    radiusMeters?: number;
+    officeName?: string;
+    accuracyMeters?: number | null;
+  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    apiClient
+      .get('/auth/geofence-status')
+      .then((res) => {
+        if (!active || !res?.data) return;
+        setGeofenceStatus({
+          enabled: Boolean(res.data.enabled),
+          officeName: res.data.officeName || 'Melayurveda Head Office',
+          radiusMeters: Number(res.data.radiusMeters) || 100,
+        });
+      })
+      .catch(() => {
+        // Default safely to disabled on status fetch hiccup; backend still enforces authoritatively
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   useEffect(() => {
     if (isExpired) {
       setShowExpiredNotice(true);
@@ -205,10 +249,32 @@ function LoginContent() {
     e.preventDefault();
     if (isLocked) return;
     setError(null);
+    setGeofenceDenial(null);
     setLockoutExpiredNotice(false);
     setIsLoading(true);
 
-    const result = await login(email, password);
+    // Strictly skip browser geolocation when toggle is OFF (never prompt user!)
+    let locationPayload:
+      | { latitude?: number; longitude?: number; accuracyMeters?: number; locationError?: string }
+      | undefined;
+
+    if (geofenceStatus.enabled) {
+      setIsAcquiringLocation(true);
+      const loc = await requestLiveLocation(15000);
+      setIsAcquiringLocation(false);
+      if (loc.ok) {
+        locationPayload = {
+          latitude: loc.latitude,
+          longitude: loc.longitude,
+          accuracyMeters: loc.accuracyMeters,
+        };
+      } else {
+        // Still submit credentials without coords so SUPER_ADMIN / Remote-Exempt staff are NEVER locked out by client GPS failure
+        locationPayload = { locationError: loc.errorCode };
+      }
+    }
+
+    const result = await login(email, password, locationPayload);
     if (!result.success) {
       if (result.isLocked) {
         setIsLocked(true);
@@ -218,6 +284,17 @@ function LoginContent() {
         setLockoutCycle(result.lockoutCycle || 1);
         setRemainingAttempts(null);
         setError(null);
+      } else if (result.geofenceError) {
+        setRemainingAttempts(null);
+        setError(null);
+        setGeofenceDenial({
+          code: result.geofenceError,
+          message: result.error || 'Office location verification failed.',
+          distanceMeters: result.distanceMeters,
+          radiusMeters: result.radiusMeters || geofenceStatus.radiusMeters,
+          officeName: result.officeName || geofenceStatus.officeName,
+          accuracyMeters: result.accuracyMeters,
+        });
       } else {
         if (result.remainingAttempts !== undefined) {
           setRemainingAttempts(result.remainingAttempts);
@@ -510,8 +587,44 @@ function LoginContent() {
               </div>
             )}
 
+            {/* Office Location Geofence Denied Card */}
+            {geofenceDenial && !isLocked && (
+              <div className="mt-3.5 rounded-2xl border-2 border-amber-300 bg-amber-50/95 p-3.5 text-xs text-amber-950 shadow-sm space-y-2 animate-in fade-in duration-200">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2 font-extrabold text-[11px] uppercase tracking-wider text-amber-900">
+                    <MapPin className="h-4 w-4 shrink-0 text-amber-600" />
+                    <span>
+                      {geofenceDenial.code === 'GeofenceOutsideRadius'
+                        ? 'Outside Office Geofence Zone'
+                        : geofenceDenial.code === 'GeofenceLowAccuracy'
+                        ? 'GPS Precision Too Low'
+                        : 'Live Location Access Required'}
+                    </span>
+                  </div>
+                  {geofenceDenial.distanceMeters !== null &&
+                    geofenceDenial.distanceMeters !== undefined && (
+                      <span className="shrink-0 font-mono text-[10px] font-black bg-rose-100 text-rose-800 border border-rose-200 px-2 py-0.5 rounded-md">
+                        {formatDistanceLabel(geofenceDenial.distanceMeters)} away
+                      </span>
+                    )}
+                </div>
+
+                <p className="text-[11px] leading-relaxed font-medium text-amber-900">
+                  {geofenceDenial.message}
+                </p>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-amber-200/80 text-[10px] text-amber-800">
+                  <span>
+                    Zone: <strong>{geofenceDenial.officeName || geofenceStatus.officeName}</strong> (within{' '}
+                    <strong>{geofenceDenial.radiusMeters || geofenceStatus.radiusMeters}m</strong>)
+                  </span>
+                  <span className="font-semibold text-emerald-800">Password lockout unaffected</span>
+                </div>
+              </div>
+            )}
+
             {/* Error Notice (For errors other than lockout warning) */}
-            {error && !isLocked && (remainingAttempts === null || remainingAttempts >= 5) && (
+            {error && !isLocked && !geofenceDenial && (remainingAttempts === null || remainingAttempts >= 5) && (
               <div className="mt-3.5 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-2.5 text-xs text-red-700">
                 <AlertCircle className="h-4 w-4 shrink-0 text-red-600" />
                 <span>{error}</span>
@@ -584,6 +697,17 @@ function LoginContent() {
                 </div>
               </div>
 
+              {geofenceStatus.enabled && (
+                <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-[11px] text-emerald-900">
+                  <Navigation className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                  <span className="leading-snug">
+                    <strong>Office Location Verification Active:</strong> Staff must be within{' '}
+                    <strong className="font-mono">{geofenceStatus.radiusMeters}m</strong> of{' '}
+                    <strong>{geofenceStatus.officeName}</strong> to sign in.
+                  </span>
+                </div>
+              )}
+
               <Button
                 type="submit"
                 variant="primary"
@@ -598,12 +722,18 @@ function LoginContent() {
                 icon={
                   isLocked ? (
                     <Clock className="h-4 w-4 animate-spin text-amber-300" />
+                  ) : isAcquiringLocation ? (
+                    <MapPin className="h-4 w-4 animate-bounce text-amber-300" />
                   ) : (
                     <ArrowRight className="h-4 w-4 text-amber-300" />
                   )
                 }
               >
-                {isLocked ? `Locked (${formatCountdown(lockoutSecondsRemaining)} Remaining)` : 'Sign In to Panel'}
+                {isLocked
+                  ? `Locked (${formatCountdown(lockoutSecondsRemaining)} Remaining)`
+                  : isAcquiringLocation
+                  ? 'Verifying Real-Time GPS Location...'
+                  : 'Sign In to Panel'}
               </Button>
             </form>
 

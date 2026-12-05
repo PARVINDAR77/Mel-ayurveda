@@ -64,4 +64,12 @@ export class UpdateEmployeeDto {
   @IsArray()
   @IsString({ each: true })
   extraPermissions?: string[];
+
+  @ApiPropertyOptional({
+    example: false,
+    description: 'Allow this employee to bypass office GPS geofence during login',
+  })
+  @IsOptional()
+  @IsBoolean()
+  geofenceExempt?: boolean;
 }

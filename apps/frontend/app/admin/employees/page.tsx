@@ -24,6 +24,7 @@ import {
   Unlock,
   Trash2,
   Activity,
+  MapPin,
 } from 'lucide-react';
 import { EmployeeActivityDrawer } from './employee-activity-drawer';
 import { ExportButton } from '../../../components/ui/export-button';
@@ -110,6 +111,7 @@ export default function EmployeesAdminPage() {
     role: 'SALESPERSON',
     password: '',
     extraPermissions: [] as StaffPermissionKey[],
+    geofenceExempt: false,
   });
 
   // Manage Custom Rights Modal (for existing staff)
@@ -179,6 +181,7 @@ export default function EmployeesAdminPage() {
         phoneNumber: cleanPhone,
         role: formData.role,
         extraPermissions: formData.role === 'SUPER_ADMIN' ? [] : formData.extraPermissions,
+        geofenceExempt: formData.role === 'SUPER_ADMIN' ? true : formData.geofenceExempt,
         initialPassword: formData.password || undefined,
         password: formData.password || undefined,
       };
@@ -199,12 +202,35 @@ export default function EmployeesAdminPage() {
         role: 'SALESPERSON',
         password: '',
         extraPermissions: [],
+        geofenceExempt: false,
       });
       fetchEmployees();
     } catch (err: any) {
       setError(getErrorMessage(err));
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleToggleGeofenceExempt = async (employee: any) => {
+    const nextExempt = !Boolean(employee.geofenceExempt);
+    try {
+      setError(null);
+      await apiClient.patch(`/employees/${employee.id}`, {
+        geofenceExempt: nextExempt,
+      });
+      setEmployees((prev) =>
+        prev.map((emp) =>
+          emp.id === employee.id ? { ...emp, geofenceExempt: nextExempt } : emp,
+        ),
+      );
+      setSuccessMsg(
+        nextExempt
+          ? `${employee.firstName} ${employee.lastName} (${employee.employeeCode}) is now Remote Exempt (can log in outside office geofence).`
+          : `${employee.firstName} ${employee.lastName} (${employee.employeeCode}) now requires office GPS login when Location-Based Login is ON.`,
+      );
+    } catch (err: any) {
+      setError(getErrorMessage(err));
     }
   };
 
@@ -463,14 +489,33 @@ export default function EmployeesAdminPage() {
               <span className="hidden sm:inline">Inspect</span>
             </button>
             {item.role !== 'SUPER_ADMIN' && (
-              <button
-                onClick={() => handleOpenRightsModal(item)}
-                className="flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50/70 px-2 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition shadow-2xs cursor-pointer"
-                title="Add or Manage Additional Custom Rights"
-              >
-                <ShieldCheck className="h-3.5 w-3.5 text-amber-700" />
-                <span className="hidden sm:inline">Rights</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleToggleGeofenceExempt(item)}
+                  className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition shadow-2xs cursor-pointer ${
+                    item.geofenceExempt
+                      ? 'border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                  title={
+                    item.geofenceExempt
+                      ? 'Remote Exempt active — Click to require office GPS login'
+                      : 'Office GPS required when enabled — Click to allow Remote / WFH login'
+                  }
+                >
+                  <MapPin className={`h-3.5 w-3.5 ${item.geofenceExempt ? 'text-indigo-700' : 'text-slate-400'}`} />
+                  <span className="hidden xl:inline">{item.geofenceExempt ? 'Remote OK' : 'Office GPS'}</span>
+                </button>
+                <button
+                  onClick={() => handleOpenRightsModal(item)}
+                  className="flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50/70 px-2 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition shadow-2xs cursor-pointer"
+                  title="Add or Manage Additional Custom Rights"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 text-amber-700" />
+                  <span className="hidden sm:inline">Rights</span>
+                </button>
+              </>
             )}
             <button
               onClick={() => setResetEmployee(item)}
@@ -845,6 +890,21 @@ export default function EmployeesAdminPage() {
               </div>
 
               {/* Included Default Rights Chips */}
+              <label className="flex items-start gap-2 rounded-lg border border-indigo-200 bg-indigo-50/60 p-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={formData.geofenceExempt}
+                  onChange={(e) =>
+                    setFormData({ ...formData, geofenceExempt: e.target.checked })
+                  }
+                  className="mt-0.5 h-3.5 w-3.5 rounded border-indigo-300 text-indigo-700 focus:ring-indigo-600"
+                />
+                <span className="text-[11px] leading-snug text-indigo-950">
+                  <strong className="block">Exempt from Office GPS Geofence (Work from Home / Field Staff)</strong>
+                  Allow this employee to log in from outside the configured office radius even when Location-Based Login is ON.
+                </span>
+              </label>
+
               <div className="flex flex-wrap items-center gap-1.5 pb-2 border-b border-slate-200/80">
                 <span className="text-[10px] font-bold uppercase text-slate-500 mr-1">
                   Included Main Rights:

@@ -369,6 +369,7 @@ export function hasApiPermission(
     cleanPath.startsWith('/waf/') ||
     cleanPath === '/employees' ||
     cleanPath.startsWith('/employees/') ||
+    cleanPath.startsWith('/auth/geofence-config') ||
     (cleanPath.startsWith('/users') && !cleanPath.startsWith('/users/salespersons'))
   ) {
     return false;

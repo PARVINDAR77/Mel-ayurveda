@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
-import { UnauthorizedException, HttpException } from '@nestjs/common';
+import { UnauthorizedException, BadRequestException, HttpException } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { hashPassword } from '../../common/utils/password.util';
@@ -55,6 +55,15 @@ describe('AuthService (Bundle 01 Verification)', () => {
             },
             userSession: {
               create: jest.fn(),
+            },
+            loginGeofenceConfig: {
+              findFirst: jest.fn().mockResolvedValue(null),
+              create: jest.fn(),
+              update: jest.fn(),
+            },
+            auditLog: {
+              create: jest.fn().mockResolvedValue({}),
+              findMany: jest.fn().mockResolvedValue([]),
             },
             $transaction: jest.fn((cb) => (typeof cb === 'function' ? cb(prisma) : Promise.all(cb))),
           },
@@ -149,6 +158,202 @@ describe('AuthService (Bundle 01 Verification)', () => {
           mockResponse,
         ),
       ).rejects.toThrow(HttpException);
+    });
+  });
+
+  describe('Real-Time Location-Based Login (Geofence)', () => {
+    const OFFICE_LAT = 23.0468;
+    const OFFICE_LNG = 72.6378;
+    const activeGeofence = {
+      id: 'geo-cfg-1',
+      isEnabled: true,
+      officeName: 'Melayurveda Head Office',
+      latitude: OFFICE_LAT,
+      longitude: OFFICE_LNG,
+      radiusMeters: 100,
+      maxAccuracyMeters: 0,
+    };
+
+    const staffUser = () => ({
+      ...mockUser,
+      id: 'staff-uuid-1',
+      employeeCode: 'MEL-SAL-001',
+      email: 'ramesh@melayurveda.com',
+      role: RoleType.SALESPERSON,
+      geofenceExempt: false,
+    });
+
+    it('skips geofence check completely when toggle is OFF', async () => {
+      jest.spyOn(prisma.loginGeofenceConfig, 'findFirst').mockResolvedValue({
+        ...activeGeofence,
+        isEnabled: false,
+      } as any);
+      jest.spyOn(prisma.user, 'findUnique').mockResolvedValue(staffUser() as any);
+      jest.spyOn(prisma.refreshToken, 'create').mockResolvedValue({} as any);
+      jest.spyOn(prisma.userSession, 'create').mockResolvedValue({} as any);
+      jest.spyOn(prisma.user, 'update').mockResolvedValue({} as any);
+
+      const res = await service.login(
+        { email: 'ramesh@melayurveda.com', password: 'Melayurveda@Admin2026!' },
+        '127.0.0.1',
+        'Jest',
+        mockResponse,
+      );
+      expect(res.accessToken).toBe('mock_jwt_access_token');
+    });
+
+    it('ALLOWS non-exempt staff login when inside 100m radius and logs LOGIN_GEOFENCE_ALLOWED', async () => {
+      jest.spyOn(prisma.loginGeofenceConfig, 'findFirst').mockResolvedValue(activeGeofence as any);
+      jest.spyOn(prisma.user, 'findUnique').mockResolvedValue(staffUser() as any);
+      jest.spyOn(prisma.refreshToken, 'create').mockResolvedValue({} as any);
+      jest.spyOn(prisma.userSession, 'create').mockResolvedValue({} as any);
+      jest.spyOn(prisma.user, 'update').mockResolvedValue({} as any);
+
+      const res = await service.login(
+        {
+          email: 'ramesh@melayurveda.com',
+          password: 'Melayurveda@Admin2026!',
+          latitude: OFFICE_LAT + 0.0003, // ~33m
+          longitude: OFFICE_LNG,
+          accuracyMeters: 15,
+        },
+        '127.0.0.1',
+        'Jest',
+        mockResponse,
+      );
+
+      expect(res.accessToken).toBe('mock_jwt_access_token');
+      expect(prisma.auditLog.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ action: 'LOGIN_GEOFENCE_ALLOWED' }),
+        }),
+      );
+    });
+
+    it('BLOCKS non-exempt staff login with 403 when outside 100m radius without incrementing failedLoginAttempts', async () => {
+      jest.spyOn(prisma.loginGeofenceConfig, 'findFirst').mockResolvedValue(activeGeofence as any);
+      jest.spyOn(prisma.user, 'findUnique').mockResolvedValue(staffUser() as any);
+
+      await expect(
+        service.login(
+          {
+            email: 'ramesh@melayurveda.com',
+            password: 'Melayurveda@Admin2026!',
+            latitude: OFFICE_LAT + 0.003, // ~333m away
+            longitude: OFFICE_LNG,
+            accuracyMeters: 12,
+          },
+          '127.0.0.1',
+          'Jest',
+          mockResponse,
+        ),
+      ).rejects.toMatchObject({
+        status: 403,
+        response: expect.objectContaining({ error: 'GeofenceOutsideRadius' }),
+      });
+
+      expect(prisma.user.update).not.toHaveBeenCalled();
+      expect(prisma.auditLog.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ action: 'LOGIN_GEOFENCE_BLOCKED' }),
+        }),
+      );
+    });
+
+    it('BLOCKS non-exempt staff login with 403 GeofenceLocationRequired when browser GPS is missing', async () => {
+      jest.spyOn(prisma.loginGeofenceConfig, 'findFirst').mockResolvedValue(activeGeofence as any);
+      jest.spyOn(prisma.user, 'findUnique').mockResolvedValue(staffUser() as any);
+
+      await expect(
+        service.login(
+          {
+            email: 'ramesh@melayurveda.com',
+            password: 'Melayurveda@Admin2026!',
+            locationError: 'PERMISSION_DENIED',
+          },
+          '127.0.0.1',
+          'Jest',
+          mockResponse,
+        ),
+      ).rejects.toMatchObject({
+        status: 403,
+        response: expect.objectContaining({ error: 'GeofenceLocationRequired' }),
+      });
+    });
+
+    it('ALWAYS allows SUPER_ADMIN to bypass geofence even without GPS coordinates (anti-lockout)', async () => {
+      jest.spyOn(prisma.loginGeofenceConfig, 'findFirst').mockResolvedValue(activeGeofence as any);
+      jest.spyOn(prisma.user, 'findUnique').mockResolvedValue(mockUser as any);
+      jest.spyOn(prisma.refreshToken, 'create').mockResolvedValue({} as any);
+      jest.spyOn(prisma.userSession, 'create').mockResolvedValue({} as any);
+      jest.spyOn(prisma.user, 'update').mockResolvedValue({} as any);
+
+      const res = await service.login(
+        { email: 'admin@melayurveda.com', password: 'Melayurveda@Admin2026!' },
+        '127.0.0.1',
+        'Jest',
+        mockResponse,
+      );
+
+      expect(res.accessToken).toBe('mock_jwt_access_token');
+      expect(prisma.auditLog.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ action: 'LOGIN_GEOFENCE_BYPASSED' }),
+        }),
+      );
+    });
+
+    it('allows staff with geofenceExempt=true to log in outside radius', async () => {
+      jest.spyOn(prisma.loginGeofenceConfig, 'findFirst').mockResolvedValue(activeGeofence as any);
+      jest.spyOn(prisma.user, 'findUnique').mockResolvedValue({
+        ...staffUser(),
+        geofenceExempt: true,
+      } as any);
+      jest.spyOn(prisma.refreshToken, 'create').mockResolvedValue({} as any);
+      jest.spyOn(prisma.userSession, 'create').mockResolvedValue({} as any);
+      jest.spyOn(prisma.user, 'update').mockResolvedValue({} as any);
+
+      const res = await service.login(
+        {
+          email: 'ramesh@melayurveda.com',
+          password: 'Melayurveda@Admin2026!',
+          latitude: OFFICE_LAT + 0.5, // ~55km away
+          longitude: OFFICE_LNG,
+        },
+        '127.0.0.1',
+        'Jest',
+        mockResponse,
+      );
+
+      expect(res.accessToken).toBe('mock_jwt_access_token');
+      expect(prisma.auditLog.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ action: 'LOGIN_GEOFENCE_BYPASSED' }),
+        }),
+      );
+    });
+
+    it('rejects enabling geofence in Admin config when coordinates are missing', async () => {
+      jest.spyOn(prisma.loginGeofenceConfig, 'findFirst').mockResolvedValue(null);
+
+      await expect(
+        service.updateGeofenceConfig(
+          { isEnabled: true, officeName: 'Office', radiusMeters: 100 },
+          'admin-id-1',
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('returns public geofence status WITHOUT leaking office latitude or longitude', async () => {
+      jest.spyOn(prisma.loginGeofenceConfig, 'findFirst').mockResolvedValue(activeGeofence as any);
+      const status = await service.getPublicGeofenceStatus();
+      expect(status).toEqual({
+        enabled: true,
+        officeName: 'Melayurveda Head Office',
+        radiusMeters: 100,
+      });
+      expect((status as any).latitude).toBeUndefined();
+      expect((status as any).longitude).toBeUndefined();
     });
   });
 });
