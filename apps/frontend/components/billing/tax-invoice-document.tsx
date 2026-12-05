@@ -654,20 +654,20 @@ export function TaxInvoiceDocument({ invoice, onClose, showToolbar = true }: Tax
             <p>2. All disputes are subject to Ahmedabad jurisdiction.</p>
           </div>
 
-          <div className="p-2.5 flex flex-col items-center justify-between min-h-[85px] text-center">
-            <div className="h-10 flex items-center justify-center">
-              <svg width="120" height="40" viewBox="0 0 120 40" fill="none" xmlns="http://www.w3.org/2000/svg" className="text-slate-900">
-                <path
-                  d="M10 28 C20 12, 25 5, 32 18 C38 30, 42 35, 48 20 C52 10, 60 8, 68 22 C74 32, 85 36, 95 15 C100 5, 108 12, 115 18 M20 22 L85 22"
-                  stroke="#1e293b"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </div>
-            <div className="font-black text-black text-[11px] uppercase tracking-wide">
+          <div className="p-2.5 flex flex-col items-center justify-between min-h-[96px] text-center">
+            <div className="font-black text-black text-[10.5px] uppercase tracking-wide">
               For, MELAYURVEDA (INDIA) PRIVATE LIMITED
+            </div>
+            <div className="my-1 flex items-center justify-center">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/images/authorized-signature.png"
+                alt="Authorised Signatory - Jigarsinh"
+                className="h-12 w-auto max-w-[175px] object-contain select-none"
+              />
+            </div>
+            <div className="font-bold text-black text-[10px] tracking-wide border-t border-black/40 pt-0.5 px-6">
+              Authorised Signatory
             </div>
           </div>
         </div>
