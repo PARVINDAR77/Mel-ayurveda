@@ -1,6 +1,10 @@
 import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
-import cluster from 'cluster';
+import type { Cluster } from 'node:cluster';
+import * as clusterNamespace from 'node:cluster';
 import { DispatchService } from './dispatch.service';
+
+const cluster: Cluster =
+  (clusterNamespace as any).default ?? (clusterNamespace as unknown as Cluster);
 
 @Injectable()
 export class CourierReminderScheduler implements OnModuleInit, OnModuleDestroy {

@@ -1,6 +1,10 @@
-import cluster from 'node:cluster';
+import type { Cluster } from 'node:cluster';
+import * as clusterNamespace from 'node:cluster';
 import * as os from 'node:os';
 import { Logger } from '@nestjs/common';
+
+const cluster: Cluster =
+  (clusterNamespace as any).default ?? (clusterNamespace as unknown as Cluster);
 
 /**
  * Enterprise Multi-Core Clustering Engine for Load-Balanced High-Concurrency Deployments:

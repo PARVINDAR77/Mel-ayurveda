@@ -1,7 +1,11 @@
 import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
-import cluster from 'cluster';
+import type { Cluster } from 'node:cluster';
+import * as clusterNamespace from 'node:cluster';
 import { DelhiveryService } from './delhivery.service';
 import { isAfterNinePmIst } from './utils/delhivery-status-mapper.util';
+
+const cluster: Cluster =
+  (clusterNamespace as any).default ?? (clusterNamespace as unknown as Cluster);
 
 @Injectable()
 export class DelhiverySyncScheduler implements OnModuleInit, OnModuleDestroy {
