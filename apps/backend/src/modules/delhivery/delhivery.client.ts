@@ -79,8 +79,10 @@ export class DelhiveryClient {
     this.assertToken(creds);
     const baseUrl = this.getBaseUrl(creds.environment);
     const url = `${baseUrl}${pathWithQuery}`;
+    const safePathForLog = pathWithQuery.replace(/([?&]token=)[^&]+/gi, '$1[REDACTED]');
+    const timeoutMs = options.timeoutMs || 20000;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), options.timeoutMs || 20000);
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       const response = await fetch(url, {
@@ -105,7 +107,7 @@ export class DelhiveryClient {
       if (!response.ok) {
         const snippet = typeof parsed === 'string' ? parsed.slice(0, 220) : JSON.stringify(parsed).slice(0, 220);
         this.logger.warn(
-          `Delhivery API [${options.method || 'GET'} ${pathWithQuery}] HTTP ${response.status}: ${snippet}`,
+          `Delhivery API [${options.method || 'GET'} ${safePathForLog}] HTTP ${response.status}: ${snippet}`,
         );
         throw new BadRequestException(
           `Delhivery API (${creds.environment}) returned HTTP ${response.status}: ${
@@ -118,7 +120,9 @@ export class DelhiveryClient {
     } catch (err: any) {
       if (err instanceof BadRequestException) throw err;
       if (err?.name === 'AbortError') {
-        throw new BadRequestException('Delhivery API request timed out after 20 seconds.');
+        throw new BadRequestException(
+          `Delhivery API request timed out after ${Math.round(timeoutMs / 1000)} seconds.`,
+        );
       }
       throw new BadRequestException(`Delhivery network error: ${err?.message || 'Connection failed'}`);
     } finally {
@@ -430,12 +434,18 @@ export class DelhiveryClient {
 
     for (let i = 0; i < cleanList.length; i += batchSize) {
       const chunk = cleanList.slice(i, i + batchSize);
-      const res = await this.requestJson<any>(
-        creds,
-        `/api/v1/packages/json/?waybill=${encodeURIComponent(chunk.join(','))}`,
-      );
-      if (Array.isArray(res?.ShipmentData)) {
-        allShipmentData.push(...res.ShipmentData);
+      try {
+        const res = await this.requestJson<any>(
+          creds,
+          `/api/v1/packages/json/?waybill=${encodeURIComponent(chunk.join(','))}`,
+        );
+        if (Array.isArray(res?.ShipmentData)) {
+          allShipmentData.push(...res.ShipmentData);
+        }
+      } catch (batchErr: any) {
+        this.logger.warn(
+          `Delhivery tracking batch (${i + 1}-${i + chunk.length}/${cleanList.length}) failed; continuing remaining batches: ${batchErr?.message || batchErr}`,
+        );
       }
     }
 

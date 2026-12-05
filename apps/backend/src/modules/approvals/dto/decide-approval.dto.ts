@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEnum, IsNotEmpty, IsOptional, IsString, MinLength } from 'class-validator';
+import { IsEnum, IsIn, IsNotEmpty, IsOptional, IsString, MinLength } from 'class-validator';
 import { ApprovalDecision } from '@prisma/client';
 
 export enum SendBackTarget {
@@ -9,11 +9,12 @@ export enum SendBackTarget {
 
 export class DecideApprovalDto {
   @ApiProperty({
-    enum: ApprovalDecision,
-    description: 'Final commercial and medical sign-off decision',
+    enum: [ApprovalDecision.APPROVE, ApprovalDecision.REJECT, ApprovalDecision.SEND_BACK],
+    description: 'Final commercial and medical sign-off decision (use /client-cancel-followup for CANCELLED_FOLLOWUP)',
     example: ApprovalDecision.APPROVE,
   })
   @IsEnum(ApprovalDecision)
+  @IsIn([ApprovalDecision.APPROVE, ApprovalDecision.REJECT, ApprovalDecision.SEND_BACK])
   @IsNotEmpty()
   decision: ApprovalDecision;
 

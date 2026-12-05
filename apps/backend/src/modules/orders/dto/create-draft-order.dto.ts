@@ -29,6 +29,7 @@ export class OrderItemDto {
   @ApiPropertyOptional({ description: 'Unit price (₹)' })
   @IsOptional()
   @IsNumber()
+  @Min(0)
   unitPrice?: number;
 
   @ApiPropertyOptional({ description: 'Dosage instructions or regimen' })

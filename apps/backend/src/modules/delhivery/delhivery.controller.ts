@@ -7,12 +7,9 @@ import {
   Body,
   Param,
   Query,
-  UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { RoleType } from '@prisma/client';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
-import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { DelhiveryService } from './delhivery.service';
@@ -30,7 +27,6 @@ import {
 
 @ApiTags('Delhivery One B2C Logistics Automation')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('delhivery')
 export class DelhiveryController {
   constructor(private readonly delhiveryService: DelhiveryService) {}
@@ -38,8 +34,8 @@ export class DelhiveryController {
   @Get('config')
   @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.BILLING_EXECUTIVE)
   @ApiOperation({ summary: 'Retrieve Delhivery API configuration & live logistics telemetry' })
-  async getConfig() {
-    return this.delhiveryService.getPublicConfig();
+  async getConfig(@CurrentUser() user: AuthenticatedUser) {
+    return this.delhiveryService.getPublicConfig(user);
   }
 
   @Put('config')
@@ -219,8 +215,11 @@ export class DelhiveryController {
     RoleType.BILLING_EXECUTIVE,
   )
   @ApiOperation({ summary: 'Retrieve chronological Delhivery hub scan timeline for a shipment' })
-  async getScanTimeline(@Param('shipmentId') shipmentId: string) {
-    return this.delhiveryService.getShipmentScanTimeline(shipmentId);
+  async getScanTimeline(
+    @Param('shipmentId') shipmentId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.delhiveryService.getShipmentScanTimeline(shipmentId, user);
   }
 
   // Step 7: Thermal 4R / A4 Shipping Label PDF (Single & Batch 4-Up A4)
@@ -272,7 +271,7 @@ export class DelhiveryController {
 
   // Step 9: NDR Action (RE-ATTEMPT / PICKUP_RESCHEDULE)
   @Post('shipment/:shipmentId/ndr-action')
-  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.SALESPERSON)
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
   @ApiOperation({ summary: 'Trigger Delhivery NDR RE-ATTEMPT or PICKUP_RESCHEDULE' })
   async submitNdrAction(
     @Param('shipmentId') shipmentId: string,

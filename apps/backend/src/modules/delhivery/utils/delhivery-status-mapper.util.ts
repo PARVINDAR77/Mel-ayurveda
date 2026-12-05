@@ -227,13 +227,12 @@ export function mapDelhiveryCompositeStatus(params: {
     }
 
     if (normStatus === 'pending') {
-      const canReattempt =
-        attempts <= 2 &&
-        (ACTIONABLE_FORWARD_NDR_NSL_CODES as readonly string[]).includes(nsl);
+      const isNdrCode = (ACTIONABLE_FORWARD_NDR_NSL_CODES as readonly string[]).includes(nsl);
+      const canReattempt = attempts <= 2 && isNdrCode;
 
       return {
-        shipmentStatus: canReattempt ? ShipmentStatus.PENDING_NDR : ShipmentStatus.IN_TRANSIT,
-        triggerOfdQueue: canReattempt,
+        shipmentStatus: isNdrCode ? ShipmentStatus.PENDING_NDR : ShipmentStatus.IN_TRANSIT,
+        triggerOfdQueue: isNdrCode,
         isActionableNdr: canReattempt,
         eligibleNdrAction: canReattempt ? 'RE-ATTEMPT' : undefined,
         openRtoReturnCase: false,

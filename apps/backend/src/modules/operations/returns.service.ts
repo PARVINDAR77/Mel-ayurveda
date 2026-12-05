@@ -17,6 +17,7 @@ import { InitiateReturnDto } from './dto/initiate-return.dto';
 import { LogReturnCallDto } from './dto/log-return-call.dto';
 import { ResolveReturnDto } from './dto/resolve-return.dto';
 import { syncLeadOnOrderRejection } from '../../common/utils/lead-order-sync.util';
+import { restockOrderInventoryIdempotent } from './utils/inventory-guard.util';
 
 @Injectable()
 export class ReturnsService {
@@ -29,9 +30,23 @@ export class ReturnsService {
    */
   private async generateReturnCode(): Promise<string> {
     const year = new Date().getFullYear();
+    const prefix = `MEL-RET-${year}-`;
+    const latest = this.prisma.orderReturn.findMany
+      ? await this.prisma.orderReturn.findMany({
+          where: { returnCode: { startsWith: prefix } },
+          select: { returnCode: true },
+          orderBy: { createdAt: 'desc' },
+          take: 30,
+        })
+      : [];
+    let maxNum = 0;
+    for (const r of latest || []) {
+      const parsed = parseInt(String(r.returnCode || '').replace(prefix, ''), 10);
+      if (!isNaN(parsed) && parsed > maxNum) maxNum = parsed;
+    }
     const count = await this.prisma.orderReturn.count();
-    const sequence = String(count + 1).padStart(6, '0');
-    return `MEL-RET-${year}-${sequence}`;
+    const sequence = String(Math.max(maxNum, count) + 1).padStart(6, '0');
+    return `${prefix}${sequence}`;
   }
 
   /**
@@ -47,17 +62,17 @@ export class ReturnsService {
       throw new NotFoundException(`Order with ID ${dto.orderId} not found`);
     }
 
-    // Check if an active return case already exists
+    if (order.status === OrderStatus.DRAFT || order.status === OrderStatus.CANCELLED) {
+      throw new BadRequestException(
+        `Cannot initiate a return for a ${order.status} order.`,
+      );
+    }
+
+    // Prevent duplicate return records (including already-closed/restocked returns) to eliminate double-restock exploits
     const existing = await this.prisma.orderReturn.findFirst({
       where: {
         orderId: dto.orderId,
-        status: {
-          in: [
-            ReturnStatus.PENDING_CALL,
-            ReturnStatus.CALL_CONNECTED,
-            ReturnStatus.CUSTOMER_UNREACHABLE,
-          ],
-        },
+        status: { not: ReturnStatus.REJECTED },
       },
     });
 
@@ -285,6 +300,15 @@ export class ReturnsService {
       throw new NotFoundException(`OrderReturn with ID ${returnId} not found`);
     }
 
+    if (
+      orderReturn.status === ReturnStatus.RESTOCKED_AND_CLOSED ||
+      orderReturn.status === ReturnStatus.REJECTED
+    ) {
+      throw new BadRequestException(
+        `Cannot log new calls on a closed return case (${orderReturn.status}).`,
+      );
+    }
+
     const nextStatus =
       dto.callOutcome === 'CONNECTED'
         ? ReturnStatus.CALL_CONNECTED
@@ -346,6 +370,15 @@ export class ReturnsService {
       throw new NotFoundException(`OrderReturn with ID ${returnId} not found`);
     }
 
+    if (
+      orderReturn.status === ReturnStatus.RESTOCKED_AND_CLOSED ||
+      orderReturn.status === ReturnStatus.REJECTED
+    ) {
+      throw new BadRequestException(
+        `Cannot resolve an already closed return case (${orderReturn.status}).`,
+      );
+    }
+
     return this.prisma.$transaction(async (tx) => {
       let isRestocked = orderReturn.isRestocked;
       let restockedAt = orderReturn.restockedAt;
@@ -372,36 +405,15 @@ export class ReturnsService {
           reason: `Order ${orderReturn.order?.orderNumber || orderReturn.orderId} marked RETURNED via Return Desk (${orderReturn.returnCode})`,
         });
 
-        // Restock available inventory if not already restocked
+        // Restock available inventory idempotently (checks ledger so double-restock & reservedQuantity theft cannot happen)
         if (!isRestocked) {
-          for (const item of orderReturn.order.items) {
-            const inv = await tx.inventory.findUnique({
-              where: { productId: item.productId },
-            });
-
-            if (inv) {
-              const newAvailable = inv.availableQuantity + item.quantity;
-              const newReserved = Math.max(0, inv.reservedQuantity - item.quantity);
-
-              await tx.inventory.update({
-                where: { id: inv.id },
-                data: {
-                  availableQuantity: newAvailable,
-                  reservedQuantity: newReserved,
-                },
-              });
-
-              await tx.inventoryTransaction.create({
-                data: {
-                  inventoryId: inv.id,
-                  type: InventoryTxType.RESTOCK,
-                  quantity: item.quantity,
-                  balanceAfter: newAvailable,
-                  notes: `Restocked from Return ${orderReturn.returnCode} (Order ${orderReturn.order.orderNumber})`,
-                },
-              });
-            }
-          }
+          await restockOrderInventoryIdempotent(tx, {
+            orderNumber: orderReturn.order.orderNumber,
+            items: orderReturn.order.items || [],
+            notes: `Restocked from Return ${orderReturn.returnCode} (Order ${orderReturn.order.orderNumber})`,
+            txType: InventoryTxType.RESTOCK,
+            requirePriorReservation: false,
+          });
           isRestocked = true;
           restockedAt = new Date();
         }

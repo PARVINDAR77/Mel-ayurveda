@@ -26,7 +26,7 @@ export class InventoryService {
         await this.prisma.inventory.create({
           data: {
             productId: p.id,
-            availableQuantity: 100, // Default healthy starting stock
+            availableQuantity: 0, // Never fabricate phantom 100-unit stock on GET
             reservedQuantity: 0,
             lowStockThreshold: 20,
           },
@@ -66,32 +66,32 @@ export class InventoryService {
    * Records factory / vendor warehouse replenishment transaction
    */
   async restock(dto: RestockInventoryDto, user: AuthenticatedUser) {
-    let inventory = await this.prisma.inventory.findUnique({
-      where: { productId: dto.productId },
-      include: { product: true },
-    });
-
-    if (!inventory) {
-      const product = await this.prisma.product.findUnique({
-        where: { id: dto.productId },
-      });
-      if (!product) {
-        throw new NotFoundException(`Product with ID ${dto.productId} not found`);
-      }
-      inventory = await this.prisma.inventory.create({
-        data: {
-          productId: dto.productId,
-          availableQuantity: 0,
-          reservedQuantity: 0,
-          lowStockThreshold: 20,
-        },
+    return this.prisma.$transaction(async (tx) => {
+      let inventory = await tx.inventory.findUnique({
+        where: { productId: dto.productId },
         include: { product: true },
       });
-    }
 
-    const newAvailable = inventory.availableQuantity + dto.quantity;
+      if (!inventory) {
+        const product = await tx.product.findUnique({
+          where: { id: dto.productId },
+        });
+        if (!product) {
+          throw new NotFoundException(`Product with ID ${dto.productId} not found`);
+        }
+        inventory = await tx.inventory.create({
+          data: {
+            productId: dto.productId,
+            availableQuantity: 0,
+            reservedQuantity: 0,
+            lowStockThreshold: 20,
+          },
+          include: { product: true },
+        });
+      }
 
-    return this.prisma.$transaction(async (tx) => {
+      const newAvailable = inventory.availableQuantity + dto.quantity;
+
       const updatedInv = await tx.inventory.update({
         where: { id: inventory.id },
         data: { availableQuantity: newAvailable },
@@ -144,79 +144,79 @@ export class InventoryService {
    * Flexible stock management: Add, Remove/Deduct, or Set exact count with full audit tracking
    */
   async adjustStock(dto: AdjustInventoryDto, user: AuthenticatedUser) {
-    let inventory = await this.prisma.inventory.findUnique({
-      where: { productId: dto.productId },
-      include: { product: true },
-    });
-
-    if (!inventory) {
-      const product = await this.prisma.product.findUnique({
-        where: { id: dto.productId },
-      });
-      if (!product) {
-        throw new NotFoundException(`Product with ID ${dto.productId} not found`);
-      }
-      inventory = await this.prisma.inventory.create({
-        data: {
-          productId: dto.productId,
-          availableQuantity: 0,
-          reservedQuantity: 0,
-          lowStockThreshold: dto.lowStockThreshold || 20,
-        },
+    return this.prisma.$transaction(async (tx) => {
+      let inventory = await tx.inventory.findUnique({
+        where: { productId: dto.productId },
         include: { product: true },
       });
-    }
 
-    let newAvailable = inventory.availableQuantity;
-    let txType: InventoryTxType = InventoryTxType.ADJUSTMENT;
-    let delta = 0;
-
-    switch (dto.action) {
-      case InventoryAdjustmentType.ADD:
-        delta = dto.quantity;
-        newAvailable = inventory.availableQuantity + dto.quantity;
-        txType = InventoryTxType.RESTOCK;
-        break;
-
-      case InventoryAdjustmentType.REMOVE:
-        if (dto.quantity > inventory.availableQuantity) {
-          throw new BadRequestException(
-            `Cannot remove ${dto.quantity} units. Only ${inventory.availableQuantity} units available in warehouse stock.`,
-          );
+      if (!inventory) {
+        const product = await tx.product.findUnique({
+          where: { id: dto.productId },
+        });
+        if (!product) {
+          throw new NotFoundException(`Product with ID ${dto.productId} not found`);
         }
-        delta = -dto.quantity;
-        newAvailable = inventory.availableQuantity - dto.quantity;
-        txType = InventoryTxType.ADJUSTMENT;
-        break;
+        inventory = await tx.inventory.create({
+          data: {
+            productId: dto.productId,
+            availableQuantity: 0,
+            reservedQuantity: 0,
+            lowStockThreshold: dto.lowStockThreshold ?? 20,
+          },
+          include: { product: true },
+        });
+      }
 
-      case InventoryAdjustmentType.SET_COUNT:
-        delta = dto.quantity - inventory.availableQuantity;
-        newAvailable = dto.quantity;
-        txType = InventoryTxType.ADJUSTMENT;
-        break;
+      let newAvailable = inventory.availableQuantity;
+      let txType: InventoryTxType = InventoryTxType.ADJUSTMENT;
+      let delta = 0;
 
-      default:
-        throw new BadRequestException(`Unsupported stock adjustment action: ${dto.action}`);
-    }
+      switch (dto.action) {
+        case InventoryAdjustmentType.ADD:
+          delta = dto.quantity;
+          newAvailable = inventory.availableQuantity + dto.quantity;
+          txType = InventoryTxType.RESTOCK;
+          break;
 
-    const noteParts: string[] = [];
-    if (dto.action === InventoryAdjustmentType.ADD) noteParts.push(`+${dto.quantity} Added`);
-    else if (dto.action === InventoryAdjustmentType.REMOVE) noteParts.push(`-${dto.quantity} Deducted`);
-    else noteParts.push(`Count Calibrated to ${dto.quantity}`);
+        case InventoryAdjustmentType.REMOVE:
+          if (dto.quantity > inventory.availableQuantity) {
+            throw new BadRequestException(
+              `Cannot remove ${dto.quantity} units. Only ${inventory.availableQuantity} units available in warehouse stock.`,
+            );
+          }
+          delta = -dto.quantity;
+          newAvailable = inventory.availableQuantity - dto.quantity;
+          txType = InventoryTxType.ADJUSTMENT;
+          break;
 
-    if (dto.reason) noteParts.push(`Reason: ${dto.reason}`);
-    if (dto.batchNumber) noteParts.push(`Batch: ${dto.batchNumber}`);
-    if (dto.notes) noteParts.push(dto.notes);
-    noteParts.push(`By: ${user.employeeCode}`);
+        case InventoryAdjustmentType.SET_COUNT:
+          delta = dto.quantity - inventory.availableQuantity;
+          newAvailable = dto.quantity;
+          txType = InventoryTxType.ADJUSTMENT;
+          break;
 
-    const noteStr = noteParts.join(' | ').slice(0, 255);
+        default:
+          throw new BadRequestException(`Unsupported stock adjustment action: ${dto.action}`);
+      }
 
-    return this.prisma.$transaction(async (tx) => {
+      const noteParts: string[] = [];
+      if (dto.action === InventoryAdjustmentType.ADD) noteParts.push(`+${dto.quantity} Added`);
+      else if (dto.action === InventoryAdjustmentType.REMOVE) noteParts.push(`-${dto.quantity} Deducted`);
+      else noteParts.push(`Count Calibrated to ${dto.quantity}`);
+
+      if (dto.reason) noteParts.push(`Reason: ${dto.reason}`);
+      if (dto.batchNumber) noteParts.push(`Batch: ${dto.batchNumber}`);
+      if (dto.notes) noteParts.push(dto.notes);
+      noteParts.push(`By: ${user.employeeCode}`);
+
+      const noteStr = noteParts.join(' | ').slice(0, 255);
+
       const updatedInv = await tx.inventory.update({
         where: { id: inventory.id },
         data: {
           availableQuantity: newAvailable,
-          ...(dto.lowStockThreshold ? { lowStockThreshold: dto.lowStockThreshold } : {}),
+          ...(dto.lowStockThreshold !== undefined ? { lowStockThreshold: dto.lowStockThreshold } : {}),
         },
         include: {
           product: {
@@ -271,12 +271,20 @@ export class InventoryService {
    * Retrieves chronological inventory ledger transactions
    */
   async getTransactions(productId?: string, page = 1, limit = 20) {
-    const skip = (page - 1) * limit;
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.max(1, Math.min(200, Number(limit) || 20));
+    const skip = (safePage - 1) * safeLimit;
     const where: any = {};
 
     if (productId) {
       const inv = await this.prisma.inventory.findUnique({ where: { productId } });
-      if (inv) where.inventoryId = inv.id;
+      if (!inv) {
+        return {
+          data: [],
+          meta: { page: safePage, limit: safeLimit, total: 0, totalPages: 0 },
+        };
+      }
+      where.inventoryId = inv.id;
     }
 
     const [total, transactions] = await Promise.all([
@@ -284,7 +292,7 @@ export class InventoryService {
       this.prisma.inventoryTransaction.findMany({
         where,
         skip,
-        take: limit,
+        take: safeLimit,
         orderBy: { createdAt: 'desc' },
         include: {
           inventory: {

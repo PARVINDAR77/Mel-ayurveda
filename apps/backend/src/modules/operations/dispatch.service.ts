@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -17,6 +18,10 @@ import {
 } from './dto/ofd-calling.dto';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { syncLeadOnOrderRejection } from '../../common/utils/lead-order-sync.util';
+import {
+  fulfillOrderInventoryIdempotent,
+  restockOrderInventoryIdempotent,
+} from './utils/inventory-guard.util';
 import {
   InventoryTxType,
   OrderStatus,
@@ -91,17 +96,23 @@ export class DispatchService {
   /**
    * List all shipments with order, customer, and invoice details
    */
-  async findAll(page = 1, limit = 50, status?: ShipmentStatus) {
-    const skip = (page - 1) * limit;
+  async findAll(page = 1, limit = 50, status?: ShipmentStatus, user?: AuthenticatedUser) {
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
+    const skip = (safePage - 1) * safeLimit;
     const where: any = {};
     if (status) where.status = status;
+    // Anti-IDOR: Salespersons only see shipments for orders they booked
+    if (user?.role === RoleType.SALESPERSON) {
+      where.order = { createdById: user.id };
+    }
 
     const [total, data] = await Promise.all([
       this.prisma.shipment.count({ where }),
       this.prisma.shipment.findMany({
         where,
         skip,
-        take: limit,
+        take: safeLimit,
         orderBy: { createdAt: 'desc' },
         include: {
           order: {
@@ -149,10 +160,10 @@ export class DispatchService {
     return {
       data,
       meta: {
-        page,
-        limit,
+        page: safePage,
+        limit: safeLimit,
         total,
-        totalPages: Math.ceil(total / limit),
+        totalPages: Math.ceil(total / safeLimit),
       },
     };
   }
@@ -188,6 +199,10 @@ export class DispatchService {
 
     if (order.status === OrderStatus.CANCELLED) {
       throw new BadRequestException('Cannot dispatch a CANCELLED order');
+    }
+
+    if (order.status === OrderStatus.DELIVERED || order.status === OrderStatus.RETURNED) {
+      throw new BadRequestException(`Cannot dispatch a ${order.status} order`);
     }
 
     // Invariant: Tax Invoice must be generated in Billing before dispatch
@@ -367,11 +382,10 @@ export class DispatchService {
     const updatedShipment = await this.prisma.$transaction(async (tx) => {
       let deliveredAt = shipment.deliveredAt;
 
-      // Handle delivery fulfillment
+      // Handle delivery fulfillment (idempotent: never double-decrements reservedQuantity)
       if (dto.status === ShipmentStatus.DELIVERED) {
-        deliveredAt = new Date();
+        deliveredAt = shipment.deliveredAt || new Date();
 
-        // 1. Mark order DELIVERED and mark COD as PAID
         await tx.order.update({
           where: { id: shipment.orderId },
           data: {
@@ -383,32 +397,12 @@ export class DispatchService {
           },
         });
 
-        // 2. Fulfill reserved inventory
-        for (const item of shipment.order.items) {
-          const inv = await tx.inventory.findUnique({
-            where: { productId: item.productId },
-          });
-
-          if (inv) {
-            const newReserved = Math.max(0, inv.reservedQuantity - item.quantity);
-            await tx.inventory.update({
-              where: { id: inv.id },
-              data: { reservedQuantity: newReserved },
-            });
-
-            await tx.inventoryTransaction.create({
-              data: {
-                inventoryId: inv.id,
-                type: InventoryTxType.ORDER_FULFILLED,
-                quantity: item.quantity,
-                balanceAfter: inv.availableQuantity,
-                notes: `Fulfilled for delivered Order ${shipment.order.orderNumber}`,
-              },
-            });
-          }
-        }
+        await fulfillOrderInventoryIdempotent(tx, {
+          orderNumber: shipment.order.orderNumber,
+          items: shipment.order.items || [],
+          notes: `Fulfilled for delivered Order ${shipment.order.orderNumber}`,
+        });
       } else if (dto.status === ShipmentStatus.RTO) {
-        // Return-to-Origin: Return stock to available pool & queue in Return Orders section
         await tx.order.update({
           where: { id: shipment.orderId },
           data: { status: OrderStatus.RETURNED },
@@ -425,16 +419,21 @@ export class DispatchService {
           reason: `Order ${shipment.order.orderNumber} marked RTO / Returned in Courier Dispatch (${user.employeeCode})`,
         });
 
-        // Ensure OrderReturn record exists for investigation & customer calling
         const existingReturn = await tx.orderReturn.findFirst({
           where: { orderId: shipment.orderId },
         });
 
-        if (!existingReturn) {
-          const year = new Date().getFullYear();
-          const count = await tx.orderReturn.count();
-          const returnCode = `MEL-RET-${year}-${String(count + 1).padStart(6, '0')}`;
+        // Idempotent restock prevents double-restocking when updateStatus(RTO) is repeated or combined with ReturnsService.resolveReturn
+        const restocked = await restockOrderInventoryIdempotent(tx, {
+          orderNumber: shipment.order.orderNumber,
+          items: shipment.order.items || [],
+          notes: `RTO return restocked for Order ${shipment.order.orderNumber}`,
+          txType: InventoryTxType.ORDER_CANCELLED,
+          requirePriorReservation: false,
+        });
 
+        if (!existingReturn) {
+          const returnCode = await this.generateReturnCode();
           await tx.orderReturn.create({
             data: {
               returnCode,
@@ -444,40 +443,38 @@ export class DispatchService {
               returnReason: ReturnReason.CUSTOMER_REFUSED,
               customerRemarks: 'Courier reported RTO / Failed delivery attempt at destination.',
               handledById: user.id,
-              isRestocked: true,
-              restockedAt: new Date(),
+              isRestocked: restocked.length > 0,
+              restockedAt: restocked.length > 0 ? new Date() : null,
             },
           });
-        }
-
-        for (const item of shipment.order.items) {
-          const inv = await tx.inventory.findUnique({
-            where: { productId: item.productId },
+        } else if (!existingReturn.isRestocked && restocked.length > 0) {
+          await tx.orderReturn.update({
+            where: { id: existingReturn.id },
+            data: { isRestocked: true, restockedAt: new Date() },
           });
-
-          if (inv) {
-            const newAvailable = inv.availableQuantity + item.quantity;
-            const newReserved = Math.max(0, inv.reservedQuantity - item.quantity);
-
-            await tx.inventory.update({
-              where: { id: inv.id },
-              data: {
-                availableQuantity: newAvailable,
-                reservedQuantity: newReserved,
-              },
-            });
-
-            await tx.inventoryTransaction.create({
-              data: {
-                inventoryId: inv.id,
-                type: InventoryTxType.ORDER_CANCELLED,
-                quantity: item.quantity,
-                balanceAfter: newAvailable,
-                notes: `RTO return restocked for Order ${shipment.order.orderNumber}`,
-              },
-            });
-          }
         }
+      } else if (dto.status === ShipmentStatus.CANCELLED) {
+        await tx.order.update({
+          where: { id: shipment.orderId },
+          data: { status: OrderStatus.CANCELLED },
+        });
+        await syncLeadOnOrderRejection(tx, {
+          orderId: shipment.orderId,
+          orderNumber: shipment.order.orderNumber,
+          orderNotes: shipment.order.notes,
+          customerId: shipment.order.customerId,
+          convertedFromId: (shipment.order as any)?.customer?.convertedFromId || null,
+          customerPhone: (shipment.order as any)?.customer?.phoneNumber || null,
+          changedById: user.id,
+          reason: `Order ${shipment.order.orderNumber} marked CANCELLED in Courier Dispatch (${user.employeeCode})`,
+        });
+        await restockOrderInventoryIdempotent(tx, {
+          orderNumber: shipment.order.orderNumber,
+          items: shipment.order.items || [],
+          notes: `Dispatch cancelled Order ${shipment.order.orderNumber} (${user.employeeCode})`,
+          txType: InventoryTxType.ORDER_CANCELLED,
+          requirePriorReservation: false,
+        });
       }
 
       // Update Shipment record
@@ -551,7 +548,7 @@ export class DispatchService {
   /**
    * Retrieves shipment details for an order
    */
-  async findByOrderId(orderId: string) {
+  async findByOrderId(orderId: string, user?: AuthenticatedUser) {
     const shipment = await this.prisma.shipment.findUnique({
       where: { orderId },
       include: {
@@ -568,28 +565,56 @@ export class DispatchService {
       throw new NotFoundException(`Shipment for order ID ${orderId} not found`);
     }
 
+    if (user?.role === RoleType.SALESPERSON && shipment.order?.createdById !== user.id) {
+      throw new ForbiddenException('Access denied: You can only view shipments for your own orders');
+    }
+
     return shipment;
   }
 
   /**
-   * Helper to generate unique return reference
+   * Helper to generate collision-resistant sequential return reference
    */
   private async generateReturnCode(): Promise<string> {
     const year = new Date().getFullYear();
+    const prefix = `MEL-RET-${year}-`;
+    const latest = await this.prisma.orderReturn.findMany({
+      where: { returnCode: { startsWith: prefix } },
+      select: { returnCode: true },
+      orderBy: { createdAt: 'desc' },
+      take: 30,
+    });
+    let maxNum = 0;
+    for (const r of latest || []) {
+      const parsed = parseInt(String(r.returnCode || '').replace(prefix, ''), 10);
+      if (!isNaN(parsed) && parsed > maxNum) maxNum = parsed;
+    }
     const count = await this.prisma.orderReturn.count();
-    const sequence = String(count + 1).padStart(6, '0');
-    return `MEL-RET-${year}-${sequence}`;
+    const nextNum = Math.max(maxNum, count) + 1;
+    return `${prefix}${String(nextNum).padStart(6, '0')}`;
   }
 
   /**
    * Retrieves shipments currently in OUT_FOR_DELIVERY or active doorstep calling stage
    */
-  async getOfdQueue(page = 1, limit = 50, courierPartner?: string, ofdStatus?: string, search?: string) {
-    const skip = (page - 1) * limit;
+  async getOfdQueue(
+    page = 1,
+    limit = 50,
+    courierPartner?: string,
+    ofdStatus?: string,
+    search?: string,
+    user?: AuthenticatedUser,
+  ) {
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
+    const skip = (safePage - 1) * safeLimit;
     // STRICT INVARIANT: Never show CANCELLED shipments or CANCELLED orders in OFD / NDR calling queues
     const where: any = {
       status: { not: ShipmentStatus.CANCELLED },
-      order: { status: { not: OrderStatus.CANCELLED } },
+      order: {
+        status: { not: OrderStatus.CANCELLED },
+        ...(user?.role === RoleType.SALESPERSON ? { createdById: user.id } : {}),
+      },
     };
 
     // Filter by courier partner if provided
@@ -618,7 +643,7 @@ export class DispatchService {
       this.prisma.shipment.findMany({
         where,
         skip,
-        take: limit,
+        take: safeLimit,
         orderBy: [{ ofdCallStatus: 'asc' }, { updatedAt: 'desc' }],
         include: {
           order: {
@@ -678,10 +703,10 @@ export class DispatchService {
     return {
       data,
       meta: {
-        page,
-        limit,
+        page: safePage,
+        limit: safeLimit,
         total,
-        totalPages: Math.ceil(total / limit),
+        totalPages: Math.ceil(total / safeLimit),
       },
     };
   }
@@ -750,31 +775,56 @@ export class DispatchService {
 
     const isDelivered = dto.callOutcome === OFDCallStatus.DELIVERED_CONFIRMED;
     const isRefused = dto.callOutcome === OFDCallStatus.DOORSTEP_REFUSED;
+
+    // RBAC + Anti-IDOR Guard: Salespersons cannot unilaterally mark shipments DELIVERED/PAID or escalate to RTO,
+    // and can only log OFD notes on shipments for their own orders.
+    if (user.role === RoleType.SALESPERSON) {
+      if (shipment.order?.createdById !== user.id) {
+        throw new ForbiddenException('Access denied: You can only log OFD calls for your own orders.');
+      }
+      if (isDelivered || isRefused) {
+        throw new ForbiddenException(
+          'Only Operations Management or Super Admin can confirm delivery or escalate parcels to RTO.',
+        );
+      }
+    }
+
+    let parsedRescheduleDate: Date | undefined;
+    if (dto.rescheduleDate) {
+      const dt = new Date(dto.rescheduleDate);
+      if (Number.isNaN(dt.getTime())) {
+        throw new BadRequestException('Invalid rescheduleDate timestamp format');
+      }
+      parsedRescheduleDate = dt;
+    }
+
     const now = new Date();
 
     const result = await this.prisma.$transaction(async (tx) => {
-      // 1. Update Shipment OFD fields
+      // 1. Update Shipment OFD fields without wiping existing notes/remarks when omitted
       const updatedShipment = await tx.shipment.update({
         where: { id: shipmentId },
         data: {
           ofdCallStatus: dto.callOutcome,
           ofdCallAttempts: { increment: 1 },
           ofdLastCalledAt: now,
-          ofdCallNotes: dto.callNotes || null,
-          ofdCustomerReason: dto.customerRemarks || null,
-          ofdRescheduleDate: dto.rescheduleDate ? new Date(dto.rescheduleDate) : null,
+          ...(dto.callNotes !== undefined ? { ofdCallNotes: dto.callNotes } : {}),
+          ...(dto.customerRemarks !== undefined ? { ofdCustomerReason: dto.customerRemarks } : {}),
+          ...(parsedRescheduleDate !== undefined ? { ofdRescheduleDate: parsedRescheduleDate } : {}),
           ofdConfirmedById: user.id,
-          codAmountCollected: dto.codAmountCollected ? Number(dto.codAmountCollected) : null,
+          ...(dto.codAmountCollected !== undefined
+            ? { codAmountCollected: Number(dto.codAmountCollected) }
+            : {}),
           status: isDelivered
             ? ShipmentStatus.DELIVERED
             : isRefused
             ? ShipmentStatus.RTO
             : shipment.status,
-          deliveredAt: isDelivered ? now : shipment.deliveredAt,
+          deliveredAt: isDelivered ? shipment.deliveredAt || now : shipment.deliveredAt,
         },
       });
 
-      // 2. If customer picked / parcel delivered: fulfill order & mark COD as paid
+      // 2. If customer picked / parcel delivered: fulfill order & mark COD as paid (idempotently)
       if (isDelivered) {
         await tx.order.update({
           where: { id: shipment.orderId },
@@ -787,48 +837,50 @@ export class DispatchService {
           },
         });
 
-        // Fulfill reserved warehouse inventory
-        for (const item of shipment.order.items) {
-          const inv = await tx.inventory.findUnique({
-            where: { productId: item.productId },
-          });
-
-          if (inv) {
-            const newReserved = Math.max(0, inv.reservedQuantity - item.quantity);
-            await tx.inventory.update({
-              where: { id: inv.id },
-              data: { reservedQuantity: newReserved },
-            });
-
-            await tx.inventoryTransaction.create({
-              data: {
-                inventoryId: inv.id,
-                type: InventoryTxType.ORDER_FULFILLED,
-                quantity: item.quantity,
-                balanceAfter: inv.availableQuantity,
-                notes: `OFD Doorstep Verified Delivery. Parcel picked by customer ${shipment.order.customer?.fullName || ''} (Order ${shipment.order.orderNumber}).`,
-              },
-            });
-          }
-        }
+        await fulfillOrderInventoryIdempotent(tx, {
+          orderNumber: shipment.order.orderNumber,
+          items: shipment.order.items || [],
+          notes: `OFD Doorstep Verified Delivery. Customer ${shipment.order.customer?.fullName || ''} (Order ${shipment.order.orderNumber})`,
+        });
       }
 
-      // 3. If customer refused at doorstep: automatically create OrderReturn and route to Return & RTO Desk
+      // 3. If customer refused at doorstep: mark order RETURNED, sync Lead, and create OrderReturn ONLY if none exists
       if (isRefused) {
-        const returnCode = await this.generateReturnCode();
-        await tx.orderReturn.create({
-          data: {
-            returnCode,
-            orderId: shipment.orderId,
-            shipmentId: shipment.id,
-            status: ReturnStatus.CALL_CONNECTED,
-            returnReason: dto.reasonCategory || ReturnReason.CUSTOMER_REFUSED,
-            callOutcome: 'DOORSTEP_REFUSED',
-            callNotes: dto.callNotes || 'Doorstep refusal confirmed via OFD calling.',
-            customerRemarks: dto.customerRemarks || 'Customer refused parcel at delivery door.',
-            handledById: user.id,
-          },
+        await tx.order.update({
+          where: { id: shipment.orderId },
+          data: { status: OrderStatus.RETURNED },
         });
+
+        await syncLeadOnOrderRejection(tx, {
+          orderId: shipment.orderId,
+          orderNumber: shipment.order.orderNumber,
+          orderNotes: shipment.order.notes,
+          customerId: shipment.order.customerId,
+          convertedFromId: (shipment.order as any)?.customer?.convertedFromId || null,
+          customerPhone: (shipment.order as any)?.customer?.phoneNumber || null,
+          changedById: user.id,
+          reason: `Order ${shipment.order.orderNumber} doorstep refused (RTO) via OFD desk (${user.employeeCode})`,
+        });
+
+        const existingReturn = await tx.orderReturn.findFirst({
+          where: { orderId: shipment.orderId },
+        });
+        if (!existingReturn) {
+          const returnCode = await this.generateReturnCode();
+          await tx.orderReturn.create({
+            data: {
+              returnCode,
+              orderId: shipment.orderId,
+              shipmentId: shipment.id,
+              status: ReturnStatus.CALL_CONNECTED,
+              returnReason: dto.reasonCategory || ReturnReason.CUSTOMER_REFUSED,
+              callOutcome: 'DOORSTEP_REFUSED',
+              callNotes: dto.callNotes || 'Doorstep refusal confirmed via OFD calling.',
+              customerRemarks: dto.customerRemarks || 'Customer refused parcel at delivery door.',
+              handledById: user.id,
+            },
+          });
+        }
       }
 
       // 4. Automatically record chronological ShipmentRemark if notes/remarks/followUpAt provided
@@ -952,6 +1004,10 @@ export class DispatchService {
       throw new NotFoundException(`Shipment with ID ${shipmentId} not found`);
     }
 
+    if (user.role === RoleType.SALESPERSON && shipment.order?.createdById !== user.id) {
+      throw new ForbiddenException('Access denied: You can only add remarks for your own orders.');
+    }
+
     const remarkText = (dto.remark || '').trim();
     if (!remarkText) {
       throw new BadRequestException('Remark text cannot be empty');
@@ -1010,7 +1066,20 @@ export class DispatchService {
   /**
    * Returns all chronological remarks for a specific shipment
    */
-  async getShipmentRemarks(shipmentId: string) {
+  async getShipmentRemarks(shipmentId: string, user?: AuthenticatedUser) {
+    if (user?.role === RoleType.SALESPERSON) {
+      const shipment = await this.prisma.shipment.findUnique({
+        where: { id: shipmentId },
+        select: { order: { select: { createdById: true } } },
+      });
+      if (!shipment) {
+        throw new NotFoundException(`Shipment with ID ${shipmentId} not found`);
+      }
+      if (shipment.order?.createdById !== user.id) {
+        throw new ForbiddenException('Access denied: You can only view remarks for your own orders.');
+      }
+    }
+
     return this.prisma.shipmentRemark.findMany({
       where: { shipmentId },
       orderBy: { createdAt: 'desc' },
@@ -1186,6 +1255,10 @@ export class DispatchService {
       throw new NotFoundException(`Courier remark ${remarkId} not found`);
     }
 
+    if (user.role === RoleType.SALESPERSON && existing.createdById !== user.id) {
+      throw new ForbiddenException('Access denied: You can only complete your own courier follow-up reminders.');
+    }
+
     const updatedRemarkText = dto?.resolutionNotes?.trim()
       ? `${existing.remark} [Done by ${user.employeeCode}: ${dto.resolutionNotes.trim()}]`
       : existing.remark;
@@ -1215,6 +1288,10 @@ export class DispatchService {
 
     if (!existing) {
       throw new NotFoundException(`Courier remark ${remarkId} not found`);
+    }
+
+    if (user.role === RoleType.SALESPERSON && existing.createdById !== user.id) {
+      throw new ForbiddenException('Access denied: You can only reschedule your own courier follow-up reminders.');
     }
 
     let nextFollowUpAt: Date;
@@ -1570,7 +1647,11 @@ export class DispatchService {
 
       const enrichedOrders = customer.orders.map((ord) => {
         const amt = Number(ord.totalAmount || 0);
-        if (ord.status !== OrderStatus.CANCELLED) {
+        if (
+          ord.status !== OrderStatus.CANCELLED &&
+          ord.status !== OrderStatus.RETURNED &&
+          ord.status !== OrderStatus.DRAFT
+        ) {
           totalSpent += amt;
         }
         if (ord.status === OrderStatus.DELIVERED || ord.shipment?.status === ShipmentStatus.DELIVERED) {

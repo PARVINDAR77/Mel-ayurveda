@@ -6,7 +6,6 @@ import {
   Body,
   Param,
   Query,
-  UseGuards,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { OrdersService } from './orders.service';
@@ -15,15 +14,12 @@ import { UpdateOrderDto } from './dto/update-order.dto';
 import { DecideOrderDto } from './dto/decide-order.dto';
 import { OrderQueryDto } from './dto/order-query.dto';
 import { BulkImportOrdersDto } from './dto/bulk-import-orders.dto';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
-import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { RoleType } from '@prisma/client';
 
 @ApiTags('Ayurvedic Orders & Stock Reservation (Bundle 12)')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('orders')
 export class OrdersController {
   constructor(private readonly ordersService: OrdersService) {}
@@ -104,8 +100,11 @@ export class OrdersController {
   @Roles(RoleType.SUPER_ADMIN, RoleType.SALESPERSON, RoleType.MANAGEMENT, RoleType.APPROVAL_OFFICER, RoleType.PENDING_REVIEWER)
   @ApiOperation({ summary: 'Retrieve latest formulation order linked to a lead' })
   @ApiResponse({ status: 200, description: 'Linked order returned' })
-  async findByLeadId(@Param('leadId') leadId: string) {
-    return this.ordersService.findByLeadId(leadId);
+  async findByLeadId(
+    @Param('leadId') leadId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.ordersService.findByLeadId(leadId, user);
   }
 
   @Get('metrics')
@@ -128,8 +127,11 @@ export class OrdersController {
   @Roles(RoleType.SUPER_ADMIN, RoleType.SALESPERSON, RoleType.MANAGEMENT, RoleType.APPROVAL_OFFICER, RoleType.FOLLOWUP_EXECUTIVE)
   @ApiOperation({ summary: 'Retrieve full order details with customer, items, and logistics' })
   @ApiResponse({ status: 200, description: 'Order details returned' })
-  async findById(@Param('id') id: string) {
-    return this.ordersService.findById(id);
+  async findById(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.ordersService.findById(id, user);
   }
 
   @Patch(':id/cancel')

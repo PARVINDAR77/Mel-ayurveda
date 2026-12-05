@@ -5,6 +5,7 @@ import {
   BadRequestException,
   ConflictException,
   UnauthorizedException,
+  ForbiddenException,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -20,6 +21,7 @@ import {
   isAfterNinePmIst,
   isDelhiverySellerCancelCode,
   formatDelhiveryCancellationReason,
+  sanitizeDelhiveryPhone,
   ACTIONABLE_FORWARD_NDR_NSL_CODES,
   ACTIONABLE_RVP_NDR_NSL_CODES,
 } from './utils/delhivery-status-mapper.util';
@@ -36,6 +38,11 @@ import {
 } from './dto/delhivery.dto';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { syncLeadOnOrderRejection } from '../../common/utils/lead-order-sync.util';
+import { parseIstTimestamp } from '../../common/utils/ist-date.util';
+import {
+  fulfillOrderInventoryIdempotent,
+  restockOrderInventoryIdempotent,
+} from '../operations/utils/inventory-guard.util';
 import {
   InventoryTxType,
   NotificationType,
@@ -93,8 +100,10 @@ const INDIAN_STATE_CODE_MAP: Record<string, string> = {
 export class DelhiveryService {
   private readonly logger = new Logger(DelhiveryService.name);
 
-  // 30-minute in-memory pincode serviceability cache
+  // 30-minute bounded in-memory pincode serviceability cache
   private readonly pincodeCache = new Map<string, { expiresAt: number; data: any }>();
+  // In-flight manifestation mutex per orderId to prevent duplicate live Delhivery AWBs on concurrent clicks
+  private readonly manifestLocks = new Set<string>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -169,7 +178,7 @@ export class DelhiveryService {
   /**
    * Returns masked configuration safe for Frontend UI
    */
-  async getPublicConfig() {
+  async getPublicConfig(user?: AuthenticatedUser) {
     const config = await this.getOrCreateConfig();
     const [waybillPoolAvailable, activeShipmentsCount, openPickupsCount] = await Promise.all([
       this.prisma.delhiveryWaybillPool.count({
@@ -188,8 +197,12 @@ export class DelhiveryService {
       }),
     ]);
 
+    const effectiveStagingToken =
+      config.stagingApiToken?.trim() || process.env.DELHIVERY_STAGING_TOKEN?.trim() || '';
+    const effectiveProductionToken =
+      config.productionApiToken?.trim() || process.env.DELHIVERY_API_TOKEN?.trim() || '';
     const activeToken =
-      config.environment === 'production' ? config.productionApiToken : config.stagingApiToken;
+      config.environment === 'production' ? effectiveProductionToken : effectiveStagingToken;
 
     let lastWebhookAt: Date | null = null;
     let eventsLast24h = 0;
@@ -220,13 +233,18 @@ export class DelhiveryService {
       // Non-blocking telemetry
     }
 
+    const canRevealWebhookSecret = !user || user.role === RoleType.SUPER_ADMIN;
+
     return {
       ...config,
-      stagingApiToken: this.maskSecret(config.stagingApiToken),
-      productionApiToken: this.maskSecret(config.productionApiToken),
-      hasStagingToken: Boolean(config.stagingApiToken?.trim()),
-      hasProductionToken: Boolean(config.productionApiToken?.trim()),
-      isTokenConfigured: Boolean(activeToken?.trim()),
+      webhookSecret: canRevealWebhookSecret
+        ? config.webhookSecret
+        : this.maskSecret(config.webhookSecret),
+      stagingApiToken: this.maskSecret(effectiveStagingToken || null),
+      productionApiToken: this.maskSecret(effectiveProductionToken || null),
+      hasStagingToken: Boolean(effectiveStagingToken),
+      hasProductionToken: Boolean(effectiveProductionToken),
+      isTokenConfigured: Boolean(activeToken),
       baseUrl: this.delhiveryClient.getBaseUrl(
         config.environment === 'production' ? 'production' : 'staging',
       ),
@@ -315,7 +333,7 @@ export class DelhiveryService {
       },
     });
 
-    return this.getPublicConfig();
+    return this.getPublicConfig(user);
   }
 
   /**
@@ -387,6 +405,10 @@ export class DelhiveryService {
       tat: tatInfo,
     };
 
+    if (this.pincodeCache.size >= 1000) {
+      const oldestKey = this.pincodeCache.keys().next().value;
+      if (oldestKey) this.pincodeCache.delete(oldestKey);
+    }
     this.pincodeCache.set(cacheKey, {
       expiresAt: Date.now() + 30 * 60 * 1000,
       data: result,
@@ -528,6 +550,24 @@ export class DelhiveryService {
     dto: ManifestDelhiveryOrderDto,
     user: AuthenticatedUser,
   ) {
+    if (this.manifestLocks.has(orderId)) {
+      throw new ConflictException(
+        `Manifestation is already in progress for Order ${orderId}. Please wait a moment.`,
+      );
+    }
+    this.manifestLocks.add(orderId);
+    try {
+      return await this.manifestOrderInternal(orderId, dto, user);
+    } finally {
+      this.manifestLocks.delete(orderId);
+    }
+  }
+
+  private async manifestOrderInternal(
+    orderId: string,
+    dto: ManifestDelhiveryOrderDto,
+    user: AuthenticatedUser,
+  ) {
     const { creds, config } = await this.getActiveCredentials();
 
     const order = await this.prisma.order.findUnique({
@@ -542,6 +582,17 @@ export class DelhiveryService {
 
     if (!order) {
       throw new NotFoundException(`Order ${orderId} not found`);
+    }
+    const blockedManifestStatuses: OrderStatus[] = [
+      OrderStatus.DRAFT,
+      OrderStatus.CANCELLED,
+      OrderStatus.RETURNED,
+      OrderStatus.DELIVERED,
+    ];
+    if (blockedManifestStatuses.includes(order.status)) {
+      throw new BadRequestException(
+        `Cannot manifest Order ${order.orderNumber}: order is in ${order.status} status.`,
+      );
     }
     if (!order.invoice) {
       throw new BadRequestException(
@@ -588,7 +639,8 @@ export class DelhiveryService {
       cod_amount: isCod ? grandTotal.toFixed(2) : 0,
       total_amount: grandTotal.toFixed(2),
       products_desc: productNames || 'Ayurvedic Wellness Formulations',
-      hsn_code: '30049011',
+      hsn_code:
+        order.items.find((it) => it.product?.hsnCode)?.product?.hsnCode || '30049011',
       seller_name: config.sellerName,
       seller_add: config.sellerAddress,
       seller_inv: order.invoice.invoiceNumber,
@@ -836,14 +888,12 @@ export class DelhiveryService {
     orderId: string,
     user: AuthenticatedUser,
   ): Promise<{ shipment: any | null; warning?: string }> {
-    const config = await this.getOrCreateConfig();
+    const { creds, config } = await this.getActiveCredentials();
     if (!config.isActive || !config.autoManifestOnInvoice) {
       return { shipment: null };
     }
 
-    const activeToken =
-      config.environment === 'production' ? config.productionApiToken : config.stagingApiToken;
-    if (!activeToken?.trim()) {
+    if (!creds.apiToken?.trim()) {
       return {
         shipment: null,
         warning: 'Delhivery API token not configured yet — configure it in Delhivery API Automation to auto-generate live AWB labels.',
@@ -919,7 +969,8 @@ export class DelhiveryService {
       cod_amount: 0,
       total_amount: Number(order.totalAmount || 0).toFixed(2),
       products_desc: productNames,
-      hsn_code: '30049011',
+      hsn_code:
+        order.items.find((it) => it.product?.hsnCode)?.product?.hsnCode || '30049011',
       quantity: String(order.items.reduce((s, i) => s + i.quantity, 0) || 1),
       weight: weightGrams,
       shipping_mode: 'Surface',
@@ -1017,12 +1068,18 @@ export class DelhiveryService {
       gm: dto.weightGrams,
     });
 
+    if (res && (res.status === false || res.error)) {
+      const errText = String(res.error || res.remark || res.rmk || res.message || 'Edit rejected by Delhivery');
+      throw new BadRequestException(`Delhivery rejected shipment edit for AWB ${shipment.trackingAwb}: ${errText}`);
+    }
+
     if (dto.add || dto.phone || dto.name) {
       await this.prisma.customer.update({
         where: { id: shipment.order.customerId },
         data: {
           ...(dto.name ? { fullName: dto.name.trim() } : {}),
           ...(dto.add ? { address: dto.add.trim() } : {}),
+          ...(dto.phone ? { phoneNumber: sanitizeDelhiveryPhone(dto.phone) } : {}),
         },
       });
     }
@@ -1061,10 +1118,8 @@ export class DelhiveryService {
       };
     }
 
-    const config = await this.getOrCreateConfig();
-    const activeToken =
-      config.environment === 'production' ? config.productionApiToken : config.stagingApiToken;
-    if (!config.isActive || !activeToken?.trim()) {
+    const { creds, config } = await this.getActiveCredentials();
+    if (!config.isActive || !creds.apiToken?.trim()) {
       return {
         attempted: false,
         delhiveryCancelled: false,
@@ -1073,7 +1128,6 @@ export class DelhiveryService {
     }
 
     try {
-      const { creds } = await this.getActiveCredentials();
       const res = await this.delhiveryClient.cancelShipment(creds, cleanAwb);
 
       const errText = String(
@@ -1163,7 +1217,9 @@ export class DelhiveryService {
       ShipmentStatus.OUT_FOR_DELIVERY,
       ShipmentStatus.DELIVERED,
       ShipmentStatus.RTO,
+      ShipmentStatus.RTO_IN_TRANSIT,
       ShipmentStatus.CANCELLED,
+      ShipmentStatus.LOST,
     ];
     if (cancelBlockedStatuses.includes(shipment.status)) {
       throw new BadRequestException(`Cannot cancel shipment in ${shipment.status} state.`);
@@ -1171,6 +1227,16 @@ export class DelhiveryService {
 
     const { creds } = await this.getActiveCredentials();
     const res = await this.delhiveryClient.cancelShipment(creds, shipment.trackingAwb);
+
+    if (res && res.status === false) {
+      const errText = String(res.error || res.remark || res.rmk || res.message || '').trim();
+      const lower = errText.toLowerCase();
+      if (!(lower.includes('already') && lower.includes('cancel'))) {
+        throw new BadRequestException(
+          `Delhivery rejected cancellation for AWB ${shipment.trackingAwb}: ${errText || 'Unknown error'}`,
+        );
+      }
+    }
 
     const isPrePickup =
       shipment.status === ShipmentStatus.MANIFESTED ||
@@ -1225,35 +1291,54 @@ export class DelhiveryService {
           reason: `Order ${shipment.order.orderNumber} cancelled pre-pickup via Delhivery (${user.employeeCode})${cleanReason ? `: ${cleanReason}` : ''}`,
         });
 
-        // Restore reserved stock back to available warehouse pool since box never left warehouse (idempotent)
-        for (const item of shipment.order.items) {
-          const inv = await tx.inventory.findUnique({ where: { productId: item.productId } });
-          if (inv) {
-            const alreadyRestocked = await tx.inventoryTransaction.findFirst({
-              where: {
-                inventoryId: inv.id,
-                type: InventoryTxType.ORDER_CANCELLED,
-                notes: { contains: shipment.order.orderNumber },
-              },
-            });
-            if (!alreadyRestocked) {
-              const newAvailable = inv.availableQuantity + item.quantity;
-              const newReserved = Math.max(0, inv.reservedQuantity - item.quantity);
-              await tx.inventory.update({
-                where: { id: inv.id },
-                data: { availableQuantity: newAvailable, reservedQuantity: newReserved },
-              });
-              await tx.inventoryTransaction.create({
-                data: {
-                  inventoryId: inv.id,
-                  type: InventoryTxType.ORDER_CANCELLED,
-                  quantity: item.quantity,
-                  balanceAfter: newAvailable,
-                  notes: `Pre-pickup Delhivery shipment ${shipment.trackingAwb} cancelled for Order ${shipment.order.orderNumber}${cleanReason ? ` (${cleanReason})` : ''}`,
-                },
-              });
-            }
-          }
+        // Restore reserved stock back to available warehouse pool since box never left warehouse (idempotent + safe 255-char notes)
+        await restockOrderInventoryIdempotent(tx, {
+          orderNumber: shipment.order.orderNumber,
+          items: shipment.order.items || [],
+          notes: `Pre-pickup Delhivery shipment ${shipment.trackingAwb} cancelled for Order ${shipment.order.orderNumber}${cleanReason ? ` (${cleanReason})` : ''}`,
+          txType: InventoryTxType.ORDER_CANCELLED,
+          requirePriorReservation: false,
+        });
+      } else {
+        // Post-pickup cancellation triggers in-transit RTO: sync Order/Lead and ensure an OrderReturn desk case exists
+        await tx.order.update({
+          where: { id: shipment.orderId },
+          data: { status: OrderStatus.RETURNED },
+        });
+
+        await syncLeadOnOrderRejection(tx, {
+          orderId: shipment.orderId,
+          orderNumber: shipment.order.orderNumber,
+          orderNotes: shipment.order.notes,
+          customerId: shipment.order.customerId,
+          convertedFromId:
+            shipment.order.customer?.convertedFromId ||
+            shipment.order.customer?.convertedFrom?.id ||
+            null,
+          customerPhone: shipment.order.customer?.phoneNumber || null,
+          changedById: user.id,
+          reason: `Order ${shipment.order.orderNumber} cancelled in-transit -> RTO via Delhivery (${user.employeeCode})${cleanReason ? `: ${cleanReason}` : ''}`,
+        });
+
+        const existingReturn = await tx.orderReturn.findFirst({
+          where: { orderId: shipment.orderId },
+        });
+        if (!existingReturn) {
+          const year = new Date().getFullYear();
+          const count = await tx.orderReturn.count();
+          const returnCode = `MEL-RET-${year}-${String(count + 1).padStart(6, '0')}`;
+          await tx.orderReturn.create({
+            data: {
+              returnCode,
+              orderId: shipment.orderId,
+              shipmentId: shipment.id,
+              status: ReturnStatus.PENDING_CALL,
+              returnReason: ReturnReason.CUSTOMER_REFUSED,
+              customerRemarks: instructionsText,
+              handledById: user.id,
+              isRestocked: false,
+            },
+          });
         }
       }
 
@@ -1411,6 +1496,20 @@ export class DelhiveryService {
     const liveWaybills: string[] = [];
 
     for (const order of orders) {
+      if (
+        order.status === OrderStatus.CANCELLED ||
+        order.status === OrderStatus.RETURNED ||
+        order.status === OrderStatus.DRAFT ||
+        order.shipment?.status === ShipmentStatus.CANCELLED
+      ) {
+        failed.push({
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          error: `Shipping label voided/blocked because order is ${order.status}.`,
+        });
+        continue;
+      }
+
       let shipment = order.shipment;
 
       if (!shipment && order.invoice) {
@@ -1430,13 +1529,15 @@ export class DelhiveryService {
         liveWaybills.push(shipment.trackingAwb);
       }
 
+      const isCod = order.paymentMode === PaymentMode.CASH_ON_DELIVERY;
+
       labels.push({
         orderId: order.id,
         orderNumber: order.orderNumber,
         invoiceNumber: order.invoice?.invoiceNumber || null,
         issuedAt: order.invoice?.issuedAt || order.createdAt,
         paymentMode: order.paymentMode,
-        collectibleAmount: Number(order.invoice?.grandTotal || order.totalAmount || 0),
+        collectibleAmount: isCod ? Number(order.invoice?.grandTotal || order.totalAmount || 0) : 0,
         customer: {
           fullName: order.customer?.fullName || 'Patient',
           phoneNumber: order.customer?.phoneNumber || '',
@@ -1469,14 +1570,12 @@ export class DelhiveryService {
 
     // Fetch official multi-waybill Delhivery PDF link if live Delhivery token is active
     let officialBatchPdfUrl: string | null = null;
-    const activeToken =
-      config.environment === 'production' ? config.productionApiToken : config.stagingApiToken;
+    const { creds: activeCreds } = await this.getActiveCredentials();
 
-    if (liveWaybills.length > 0 && activeToken?.trim()) {
+    if (liveWaybills.length > 0 && activeCreds.apiToken?.trim()) {
       try {
-        const { creds } = await this.getActiveCredentials();
         const batchSlip = await this.delhiveryClient.generateShippingLabel(
-          creds,
+          activeCreds,
           liveWaybills,
           true,
           size,
@@ -1537,6 +1636,18 @@ export class DelhiveryService {
       pickup_location: warehouseName,
       expected_package_count: expectedCount,
     });
+
+    if (!res || res.error || res.success === false || !res.pickup_id) {
+      const errDetail =
+        res?.error?.message ||
+        res?.error ||
+        res?.message ||
+        res?.pr_exist ||
+        'Delhivery did not return a valid pickup_id';
+      throw new BadRequestException(
+        `Delhivery Pickup Request rejected: ${typeof errDetail === 'string' ? errDetail : JSON.stringify(errDetail)}`,
+      );
+    }
 
     const pickupRecord = await this.prisma.delhiveryPickupRequest.create({
       data: {
@@ -1635,7 +1746,21 @@ export class DelhiveryService {
       };
     } catch (err: any) {
       const msg = String(err?.message || '');
-      if (!isAfterNinePmIst() || msg.toLowerCase().includes('dispatch')) {
+      const lowerMsg = msg.toLowerCase();
+      const isAuthOrValidationError =
+        lowerMsg.includes('http 401') ||
+        lowerMsg.includes('http 403') ||
+        lowerMsg.includes('unauthorized') ||
+        lowerMsg.includes('invalid token') ||
+        lowerMsg.includes('not configured') ||
+        lowerMsg.includes('invalid waybill') ||
+        lowerMsg.includes('not found');
+      const isDispatchLockError =
+        lowerMsg.includes('dispatch') ||
+        lowerMsg.includes('open bag') ||
+        lowerMsg.includes('after 9') ||
+        lowerMsg.includes('cut-off');
+      if (!isAuthOrValidationError && (isDispatchLockError || !isAfterNinePmIst())) {
         await this.prisma.shipment.update({
           where: { id: shipment.id },
           data: {
@@ -1663,7 +1788,17 @@ export class DelhiveryService {
    */
   async flushQueuedNdrActions() {
     const queued = await this.prisma.shipment.findMany({
-      where: { pendingNdrAction: { not: null } },
+      where: {
+        pendingNdrAction: { not: null },
+        status: {
+          notIn: [
+            ShipmentStatus.DELIVERED,
+            ShipmentStatus.RTO,
+            ShipmentStatus.CANCELLED,
+            ShipmentStatus.LOST,
+          ],
+        },
+      },
       take: 500,
     });
     if (queued.length === 0) return { processed: 0 };
@@ -1715,8 +1850,29 @@ export class DelhiveryService {
     '3.7.116.186',
   ]);
 
+  private isPrivateOrLoopbackIp(ip: string): boolean {
+    if (!ip) return true; // Unit tests or local invocations without TCP socket peer
+    const clean = ip.trim().replace(/^::ffff:/i, '');
+    return (
+      clean === '127.0.0.1' ||
+      clean === '::1' ||
+      clean === 'localhost' ||
+      clean.startsWith('10.') ||
+      clean.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(clean)
+    );
+  }
+
+  private safeSecretEqual(candidate: string, expected: string): boolean {
+    if (!candidate || !expected) return false;
+    const a = Buffer.from(candidate, 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+
   /**
-   * Extracts the trusted peer IP behind Nginx / Cloudflare without trusting spoofed client-prepended XFF entries.
+   * Extracts the trusted peer IP behind Nginx without trusting spoofable CF-Connecting-IP / XFF headers.
    */
   private extractTrustedSourceIp(headers: Record<string, any>, remoteIp?: string): string {
     const normalizeIp = (raw?: any): string =>
@@ -1724,8 +1880,20 @@ export class DelhiveryService {
         .trim()
         .replace(/^::ffff:/i, '');
 
-    // If proxied through Cloudflare, CF-Connecting-IP is overwritten at the edge
-    if (headers?.['cf-ray'] && headers?.['cf-connecting-ip']) {
+    const normalizedRemote = normalizeIp(remoteIp);
+    const fromTrustedProxy = this.isPrivateOrLoopbackIp(normalizedRemote);
+
+    // If TCP peer is a direct public client (not behind local Nginx/Docker proxy), never trust forwarded headers
+    if (!fromTrustedProxy) {
+      return normalizedRemote;
+    }
+
+    // Only honor CF-Connecting-IP when explicitly configured behind Cloudflare Tunnel/Proxy
+    if (
+      process.env.TRUST_CLOUDFLARE_HEADERS === 'true' &&
+      headers?.['cf-ray'] &&
+      headers?.['cf-connecting-ip']
+    ) {
       return normalizeIp(headers['cf-connecting-ip']);
     }
 
@@ -1745,7 +1913,7 @@ export class DelhiveryService {
       }
     }
 
-    return normalizeIp(remoteIp);
+    return normalizedRemote;
   }
 
   /**
@@ -1882,7 +2050,7 @@ export class DelhiveryService {
       nslCode: nslCode ? String(nslCode).trim() : null,
       scannedLocation: scannedLocation ? String(scannedLocation).trim() : null,
       instructions: instructions ? String(instructions).trim() : null,
-      scanDateTime: rawDateTime ? new Date(rawDateTime) : new Date(),
+      scanDateTime: parseIstTimestamp(rawDateTime),
       scans,
     };
   }
@@ -1911,40 +2079,42 @@ export class DelhiveryService {
     const config = await this.getOrCreateConfig();
     const safeHeaders = headers || {};
 
-    const explicitProvidedSecret = String(
-      safeHeaders['x-delhivery-webhook-secret'] ||
-        safeHeaders['x-webhook-secret'] ||
-        (typeof safeHeaders['authorization'] === 'string'
-          ? safeHeaders['authorization'].replace(/^(Bearer|Token)\s+/i, '').trim()
-          : ''),
-    ).trim();
-
-    // Accept the secret whether sent under X-DELHIVERY-WEBHOOK-SECRET or another custom header key
-    const hasMatchingSecret =
-      Boolean(config.webhookSecret) &&
-      Object.values(safeHeaders).some((val) => {
-        const str = String(val || '').trim();
-        if (!str) return false;
-        return (
-          str === config.webhookSecret ||
-          str.replace(/^(Bearer|Token)\s+/i, '').trim() === config.webhookSecret ||
-          str.includes(config.webhookSecret)
-        );
+    const designatedHeaderCandidates: string[] = [
+      safeHeaders['x-delhivery-webhook-secret'],
+      safeHeaders['x-webhook-secret'],
+      safeHeaders['x-delhivery-token'],
+      safeHeaders['x-api-key'],
+      safeHeaders['authorization'],
+    ]
+      .filter((v) => typeof v === 'string' && v.trim().length > 0)
+      .flatMap((v) => {
+        const trimmed = String(v).trim();
+        const stripped = trimmed.replace(/^(Bearer|Token)\s+/i, '').trim();
+        return stripped !== trimmed ? [trimmed, stripped] : [trimmed];
       });
+
+    const explicitProvidedSecret = designatedHeaderCandidates[0] || '';
+    const expectedSecret = (config.webhookSecret || '').trim();
+
+    // Constant-time comparison strictly on designated authentication headers (no arbitrary header substring matching)
+    const hasMatchingSecret =
+      Boolean(expectedSecret) &&
+      designatedHeaderCandidates.some((candidate) =>
+        this.safeSecretEqual(candidate, expectedSecret),
+      );
 
     const sourceIp = this.extractTrustedSourceIp(safeHeaders, remoteIp);
     const isOfficialDelhiveryIp =
       Boolean(sourceIp) && DelhiveryService.DELHIVERY_OFFICIAL_WEBHOOK_IPS.has(sourceIp);
 
-    // Authorize if webhook secret matches OR if trusted peer IP is in Delhivery's official PROD/DEV IP whitelist
-    // (Delhivery's webhook service may attach its own Authorization header from official PROD IPs like 13.127.20.101)
-    const isAuthorized = !config.webhookSecret || hasMatchingSecret || isOfficialDelhiveryIp;
+    // Fail-closed: require either constant-time secret match OR trusted official Delhivery PROD/DEV IP
+    const isAuthorized = hasMatchingSecret || isOfficialDelhiveryIp;
 
     const authMethod = hasMatchingSecret
       ? 'WEBHOOK_SECRET'
       : isOfficialDelhiveryIp
       ? 'DELHIVERY_IP_WHITELIST'
-      : 'OPEN';
+      : 'REJECTED';
 
     const shipmentNodes = this.extractWebhookShipmentNodes(payload);
     const firstParsed =
@@ -2242,6 +2412,7 @@ export class DelhiveryService {
         awb: cleanAwb,
         statusType: logState.statusType || 'UD',
         status: logState.status,
+        statusCode: logState.statusCode || null,
         nslCode: logState.nslCode || null,
         scannedLocation: logState.scannedLocation || null,
         instructions: logState.instructions || null,
@@ -2305,22 +2476,35 @@ export class DelhiveryService {
       return { synced: 0, message: 'Delhivery API token not configured' };
     }
 
-    const shipments = await this.prisma.shipment.findMany({
-      where: specificShipmentId
-        ? { id: specificShipmentId }
-        : {
-            courierPartner: { contains: 'Delhivery', mode: 'insensitive' },
-            status: {
-              notIn: [
-                ShipmentStatus.DELIVERED,
-                ShipmentStatus.RTO,
-                ShipmentStatus.CANCELLED,
-                ShipmentStatus.LOST,
-              ],
-            },
+    const baseWhere = specificShipmentId
+      ? { id: specificShipmentId }
+      : {
+          courierPartner: { contains: 'Delhivery', mode: 'insensitive' as const },
+          status: {
+            notIn: [
+              ShipmentStatus.DELIVERED,
+              ShipmentStatus.RTO,
+              ShipmentStatus.CANCELLED,
+              ShipmentStatus.LOST,
+            ],
           },
-      take: 250,
-    });
+        };
+
+    const shipments: any[] = [];
+    const pageSize = 250;
+    const maxPages = specificShipmentId ? 1 : 10; // Up to 2,500 active shipments per cycle
+
+    for (let page = 0; page < maxPages; page++) {
+      const batch = await this.prisma.shipment.findMany({
+        where: baseWhere,
+        skip: page * pageSize,
+        take: pageSize,
+        orderBy: { updatedAt: 'asc' },
+      });
+      if (!batch || batch.length === 0) break;
+      shipments.push(...batch);
+      if (batch.length < pageSize) break;
+    }
 
     if (shipments.length === 0) {
       return { synced: 0, updated: 0 };
@@ -2452,6 +2636,65 @@ export class DelhiveryService {
     }
 
     if (!shipment) {
+      // Fallback: Check if this AWB belongs to a Reverse Pickup (RVP) OrderReturn recorded in callNotes
+      const matchedRvpReturn = this.prisma.orderReturn?.findFirst
+        ? await this.prisma.orderReturn.findFirst({
+            where: { callNotes: { contains: input.awb } },
+            include: {
+              order: {
+                include: {
+                  items: true,
+                  customer: { include: { convertedFrom: true } },
+                },
+              },
+            },
+          })
+        : null;
+
+      if (matchedRvpReturn && matchedRvpReturn.order) {
+        const rvpMapped = mapDelhiveryCompositeStatus({
+          statusType: input.statusType,
+          status: input.status,
+          statusCode: input.statusCode,
+          nslCode: input.nslCode,
+          instructions: input.instructions,
+          attemptCount: input.attemptCount ?? 1,
+          shipmentDirection: 'REVERSE_PICKUP',
+        });
+
+        if (rvpMapped.restockReturnedInventory && !matchedRvpReturn.isRestocked) {
+          await this.prisma.$transaction(async (tx) => {
+            await tx.order.update({
+              where: { id: matchedRvpReturn.orderId },
+              data: { status: OrderStatus.RETURNED },
+            });
+            await restockOrderInventoryIdempotent(tx, {
+              orderNumber: matchedRvpReturn.order.orderNumber,
+              items: matchedRvpReturn.order.items || [],
+              notes: `Delhivery RVP DTO Received (${input.awb}) for Order ${matchedRvpReturn.order.orderNumber}`,
+              txType: InventoryTxType.RESTOCK,
+              requirePriorReservation: false,
+            });
+            await tx.orderReturn.update({
+              where: { id: matchedRvpReturn.id },
+              data: {
+                status: ReturnStatus.RESTOCKED_AND_CLOSED,
+                isRestocked: true,
+                restockedAt: new Date(),
+              },
+            });
+          });
+        }
+
+        return {
+          matched: true,
+          autoLinked: false,
+          newlyCancelled: false,
+          shipmentId: matchedRvpReturn.shipmentId || null,
+          orderNumber: matchedRvpReturn.order.orderNumber,
+        };
+      }
+
       this.logger.debug(`Received Delhivery scan for unknown AWB ${input.awb}; logged cleanly.`);
       return { matched: false, autoLinked: false, orderNumber: null };
     }
@@ -2470,7 +2713,26 @@ export class DelhiveryService {
     });
 
     const scanTime = isNaN(input.scanDateTime.getTime()) ? new Date() : input.scanDateTime;
-    const isPortalCancellation = mapped.targetOrderStatus === OrderStatus.CANCELLED;
+    const terminalStatuses: ShipmentStatus[] = [
+      ShipmentStatus.DELIVERED,
+      ShipmentStatus.RTO,
+      ShipmentStatus.CANCELLED,
+    ];
+    const isCurrentTerminal = terminalStatuses.includes(shipment.status);
+    const isTargetTerminal = terminalStatuses.includes(mapped.shipmentStatus);
+    const isReverseDtoArrival =
+      mapped.journeyLabel === 'REVERSE' && mapped.restockReturnedInventory;
+    const isStaleOutOfOrderScan =
+      Boolean(shipment.lastScanAt) &&
+      scanTime.getTime() < new Date(shipment.lastScanAt!).getTime() - 1000 &&
+      !isTargetTerminal;
+    // Prevent stale/delayed non-terminal scans from regressing a DELIVERED/RTO/CANCELLED shipment
+    const shouldApplyStateTransition =
+      isReverseDtoArrival ||
+      (!isStaleOutOfOrderScan && (!isCurrentTerminal || isTargetTerminal));
+
+    const isPortalCancellation =
+      shouldApplyStateTransition && mapped.targetOrderStatus === OrderStatus.CANCELLED;
     const displayInstructions = isPortalCancellation
       ? formatDelhiveryCancellationReason({
           statusCode: input.statusCode,
@@ -2481,7 +2743,7 @@ export class DelhiveryService {
       : input.instructions || shipment.delhiveryInstructions;
 
     await this.prisma.$transaction(async (tx) => {
-      // 1. Deduplicate and append scan event(s)
+      // 1. Deduplicate and append scan event(s) (always record timeline history even for delayed scans)
       const existingScan = await tx.shipmentScanEvent.findFirst({
         where: {
           shipmentId: shipment.id,
@@ -2505,6 +2767,10 @@ export class DelhiveryService {
             rawPayload: input.rawPayload || undefined,
           },
         });
+      }
+
+      if (!shouldApplyStateTransition) {
+        return;
       }
 
       // 2. Update Shipment status & telemetry
@@ -2571,35 +2837,11 @@ export class DelhiveryService {
         });
 
         if (mapped.fulfillReservedInventory) {
-          for (const item of shipment.order.items) {
-            const inv = await tx.inventory.findUnique({ where: { productId: item.productId } });
-            if (!inv) continue;
-
-            const alreadyFulfilled = await tx.inventoryTransaction.findFirst({
-              where: {
-                inventoryId: inv.id,
-                type: InventoryTxType.ORDER_FULFILLED,
-                notes: { contains: shipment.order.orderNumber },
-              },
-            });
-
-            if (!alreadyFulfilled) {
-              const newReserved = Math.max(0, inv.reservedQuantity - item.quantity);
-              await tx.inventory.update({
-                where: { id: inv.id },
-                data: { reservedQuantity: newReserved },
-              });
-              await tx.inventoryTransaction.create({
-                data: {
-                  inventoryId: inv.id,
-                  type: InventoryTxType.ORDER_FULFILLED,
-                  quantity: item.quantity,
-                  balanceAfter: inv.availableQuantity,
-                  notes: `Delhivery Delivered (${input.awb}) for Order ${shipment.order.orderNumber}`,
-                },
-              });
-            }
-          }
+          await fulfillOrderInventoryIdempotent(tx, {
+            orderNumber: shipment.order.orderNumber,
+            items: shipment.order.items || [],
+            notes: `Delhivery Delivered (${input.awb}) for Order ${shipment.order.orderNumber}`,
+          });
         }
       }
 
@@ -2646,34 +2888,47 @@ export class DelhiveryService {
           });
         }
 
-        // Physical warehouse restock ONLY when terminal DL:RTO / DL:DTO arrives and not yet restocked!
+        // Physical warehouse restock ONLY when terminal DL:RTO arrives and not yet restocked!
         if (mapped.restockReturnedInventory && !returnCase.isRestocked) {
-          for (const item of shipment.order.items) {
-            const inv = await tx.inventory.findUnique({ where: { productId: item.productId } });
-            if (!inv) continue;
-
-            const newAvailable = inv.availableQuantity + item.quantity;
-            const newReserved = Math.max(0, inv.reservedQuantity - item.quantity);
-
-            await tx.inventory.update({
-              where: { id: inv.id },
-              data: { availableQuantity: newAvailable, reservedQuantity: newReserved },
-            });
-
-            await tx.inventoryTransaction.create({
-              data: {
-                inventoryId: inv.id,
-                type: InventoryTxType.ORDER_CANCELLED,
-                quantity: item.quantity,
-                balanceAfter: newAvailable,
-                notes: `Delhivery Physical RTO Received (${input.awb}) for Order ${shipment.order.orderNumber}`,
-              },
-            });
-          }
+          await restockOrderInventoryIdempotent(tx, {
+            orderNumber: shipment.order.orderNumber,
+            items: shipment.order.items || [],
+            notes: `Delhivery Physical RTO Received (${input.awb}) for Order ${shipment.order.orderNumber}`,
+            txType: InventoryTxType.ORDER_CANCELLED,
+            requirePriorReservation: false,
+          });
 
           await tx.orderReturn.update({
             where: { id: returnCase.id },
             data: {
+              isRestocked: true,
+              restockedAt: new Date(),
+            },
+          });
+        }
+      } else if (mapped.journeyLabel === 'REVERSE' && mapped.restockReturnedInventory) {
+        // 4b. Reverse Pickup Delivered To Origin (DL:DTO) — restock warehouse & mark order/return closed!
+        await tx.order.update({
+          where: { id: shipment.orderId },
+          data: { status: OrderStatus.RETURNED },
+        });
+
+        await restockOrderInventoryIdempotent(tx, {
+          orderNumber: shipment.order.orderNumber,
+          items: shipment.order.items || [],
+          notes: `Delhivery Reverse Pickup DTO (${input.awb}) for Order ${shipment.order.orderNumber}`,
+          txType: InventoryTxType.RESTOCK,
+          requirePriorReservation: false,
+        });
+
+        const existingReturn = await tx.orderReturn.findFirst({
+          where: { orderId: shipment.orderId },
+        });
+        if (existingReturn && !existingReturn.isRestocked) {
+          await tx.orderReturn.update({
+            where: { id: existingReturn.id },
+            data: {
+              status: ReturnStatus.RESTOCKED_AND_CLOSED,
               isRestocked: true,
               restockedAt: new Date(),
             },
@@ -2718,47 +2973,20 @@ export class DelhiveryService {
 
         // Idempotent warehouse stock restoration (never double-restocks on repeat scans/webhooks)
         if (mapped.restockReturnedInventory && Array.isArray(shipment.order.items)) {
-          for (const item of shipment.order.items) {
-            const inv = await tx.inventory.findUnique({ where: { productId: item.productId } });
-            if (!inv) continue;
-
-            const alreadyRestocked = await tx.inventoryTransaction.findFirst({
-              where: {
-                inventoryId: inv.id,
-                type: InventoryTxType.ORDER_CANCELLED,
-                notes: { contains: shipment.order.orderNumber },
-              },
-            });
-
-            if (!alreadyRestocked) {
-              const newAvailable = inv.availableQuantity + item.quantity;
-              const newReserved = Math.max(0, inv.reservedQuantity - item.quantity);
-
-              await tx.inventory.update({
-                where: { id: inv.id },
-                data: {
-                  availableQuantity: newAvailable,
-                  reservedQuantity: newReserved,
-                },
-              });
-
-              await tx.inventoryTransaction.create({
-                data: {
-                  inventoryId: inv.id,
-                  type: InventoryTxType.ORDER_CANCELLED,
-                  quantity: item.quantity,
-                  balanceAfter: newAvailable,
-                  notes: `Delhivery Cancelled (${input.awb}, ${cancelCode}) for Order ${shipment.order.orderNumber}`,
-                },
-              });
-            }
-          }
+          await restockOrderInventoryIdempotent(tx, {
+            orderNumber: shipment.order.orderNumber,
+            items: shipment.order.items,
+            notes: `Delhivery Cancelled (${input.awb}, ${cancelCode}) for Order ${shipment.order.orderNumber}`,
+            txType: InventoryTxType.ORDER_CANCELLED,
+            requirePriorReservation: false,
+          });
         }
       }
     });
 
     // Notify the assigned Salesperson, Billing Desk, Admin Control & Courier Tracking once on new cancellation
     const wasNewlyCancelled =
+      shouldApplyStateTransition &&
       mapped.targetOrderStatus === OrderStatus.CANCELLED &&
       (previousShipmentStatus !== ShipmentStatus.CANCELLED ||
         previousOrderStatus !== OrderStatus.CANCELLED);
@@ -2780,7 +3008,22 @@ export class DelhiveryService {
   /**
    * Retrieves chronological scan events for a shipment
    */
-  async getShipmentScanTimeline(shipmentId: string) {
+  async getShipmentScanTimeline(shipmentId: string, user?: AuthenticatedUser) {
+    if (user?.role === RoleType.SALESPERSON) {
+      const shipment = await this.prisma.shipment.findUnique({
+        where: { id: shipmentId },
+        select: { order: { select: { createdById: true } } },
+      });
+      if (!shipment) {
+        throw new NotFoundException(`Shipment ${shipmentId} not found`);
+      }
+      if (shipment.order?.createdById !== user.id) {
+        throw new ForbiddenException(
+          'Access denied: You can only view scan timelines for your own orders.',
+        );
+      }
+    }
+
     return this.prisma.shipmentScanEvent.findMany({
       where: { shipmentId },
       orderBy: { scanDateTime: 'desc' },

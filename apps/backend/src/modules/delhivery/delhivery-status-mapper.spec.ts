@@ -45,7 +45,7 @@ describe('Delhivery Status Mapper & Payload Sanitizer', () => {
       expect(res.triggerOfdQueue).toBe(true);
     });
 
-    it('blocks NDR RE-ATTEMPT when attempt count exceeds 2', () => {
+    it('blocks NDR RE-ATTEMPT when attempt count exceeds 2 while preserving PENDING_NDR status', () => {
       const res = mapDelhiveryCompositeStatus({
         statusType: 'UD',
         status: 'Pending',
@@ -53,7 +53,8 @@ describe('Delhivery Status Mapper & Payload Sanitizer', () => {
         attemptCount: 3,
       });
       expect(res.isActionableNdr).toBe(false);
-      expect(res.shipmentStatus).toBe(ShipmentStatus.IN_TRANSIT);
+      expect(res.eligibleNdrAction).toBeUndefined();
+      expect(res.shipmentStatus).toBe(ShipmentStatus.PENDING_NDR);
     });
 
     it('maps DL:Delivered to DELIVERED and fulfills reserved inventory', () => {

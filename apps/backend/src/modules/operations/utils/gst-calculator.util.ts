@@ -187,16 +187,17 @@ export function calculateMultiItemGstBreakdown(
   });
 
   const grossAgreedSubtotal = round2(rawLines.reduce((sum, l) => sum + l.agreedTotal, 0));
-  const agreedNetAmount = round2(Math.max(0, grossAgreedSubtotal - orderDiscount));
+  const effectiveDiscount = round2(Math.min(orderDiscount, grossAgreedSubtotal));
+  const agreedNetAmount = round2(Math.max(0, grossAgreedSubtotal - effectiveDiscount));
 
-  let remainingDiscount = Math.min(orderDiscount, grossAgreedSubtotal);
+  let remainingDiscount = effectiveDiscount;
   const breakdowns: LineItemGstBreakdown[] = rawLines.map((line, idx) => {
     let lineDiscountShare = 0;
-    if (orderDiscount > 0 && grossAgreedSubtotal > 0) {
+    if (effectiveDiscount > 0 && grossAgreedSubtotal > 0) {
       if (idx === rawLines.length - 1) {
         lineDiscountShare = round2(remainingDiscount);
       } else {
-        lineDiscountShare = round2((line.agreedTotal / grossAgreedSubtotal) * orderDiscount);
+        lineDiscountShare = round2((line.agreedTotal / grossAgreedSubtotal) * effectiveDiscount);
         remainingDiscount = round2(Math.max(0, remainingDiscount - lineDiscountShare));
       }
     }
@@ -282,6 +283,22 @@ export function calculateMultiItemGstBreakdown(
   const totalTax = round2(Math.max(0, baseTax + manualAdjustment));
   const totalMrp = round2(breakdowns.reduce((s, b) => s + b.mrpLineTotal, 0));
   const totalCustomerDiscount = round2(breakdowns.reduce((s, b) => s + b.discountAmount, 0));
+
+  // Reconcile manualAdjustment into the highest-taxable slab so sum(slabs.totalTax) === totalTax
+  if (manualAdjustment !== 0 && slabs.length > 0) {
+    const primarySlab = slabs.reduce(
+      (best, cur) => (cur.taxableAmount >= best.taxableAmount ? cur : best),
+      slabs[0],
+    );
+    const adjustedSlabTax = round2(Math.max(0, primarySlab.totalTax + manualAdjustment));
+    primarySlab.totalTax = adjustedSlabTax;
+    if (options.isIntraState) {
+      primarySlab.cgstAmount = round2(adjustedSlabTax / 2);
+      primarySlab.sgstAmount = round2(adjustedSlabTax - primarySlab.cgstAmount);
+    } else {
+      primarySlab.igstAmount = adjustedSlabTax;
+    }
+  }
 
   const uniqueRates = Array.from(slabMap.keys());
   const effectiveGstRate =

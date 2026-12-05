@@ -1,20 +1,22 @@
-import { IsNotEmpty, IsOptional, IsString, IsEnum, IsNumber, Min } from 'class-validator';
+import { IsNotEmpty, IsOptional, IsString, IsIn, IsNumber, Min } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 import { ReturnStatus } from '@prisma/client';
+
+const RESOLVABLE_RETURN_STATUSES = [
+  ReturnStatus.RESTOCKED_AND_CLOSED,
+  ReturnStatus.RE_ATTEMPT_SCHEDULED,
+  ReturnStatus.RETURN_APPROVED,
+  ReturnStatus.REJECTED,
+] as const;
 
 export class ResolveReturnDto {
   @ApiProperty({
     description: 'Final resolution status',
-    enum: [
-      ReturnStatus.RESTOCKED_AND_CLOSED,
-      ReturnStatus.RE_ATTEMPT_SCHEDULED,
-      ReturnStatus.RETURN_APPROVED,
-      ReturnStatus.REJECTED,
-    ],
+    enum: RESOLVABLE_RETURN_STATUSES,
     example: ReturnStatus.RESTOCKED_AND_CLOSED,
   })
   @IsNotEmpty()
-  @IsEnum(ReturnStatus)
+  @IsIn(RESOLVABLE_RETURN_STATUSES)
   resolutionStatus: ReturnStatus;
 
   @ApiProperty({

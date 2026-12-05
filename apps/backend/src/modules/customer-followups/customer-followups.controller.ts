@@ -6,7 +6,6 @@ import {
   Body,
   Param,
   Query,
-  UseGuards,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { CustomerFollowupsService } from './customer-followups.service';
@@ -14,15 +13,12 @@ import { BatchAssignCustomerFollowUpDto } from './dto/batch-assign-customer-foll
 import { LogCustomerFollowUpDto } from './dto/log-customer-follow-up.dto';
 import { UpdateFollowUpStatusDto } from './dto/update-follow-up-status.dto';
 import { CustomerFollowUpQueryDto } from './dto/customer-follow-up-query.dto';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
-import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { RoleType } from '@prisma/client';
 
 @ApiTags('Customer Care & Post-Sales Follow-Up (Bundle 15)')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('customer-followups')
 export class CustomerFollowupsController {
   constructor(private readonly service: CustomerFollowupsService) {}
@@ -87,16 +83,22 @@ export class CustomerFollowupsController {
   @Roles(RoleType.FOLLOWUP_EXECUTIVE, RoleType.SALESPERSON, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
   @ApiOperation({ summary: 'Complete 360-degree past history dossier for any client (orders, creators, follow-ups, calls, clinical notes)' })
   @ApiResponse({ status: 200, description: 'Client 360 history returned' })
-  async getClientFullHistory(@Param('customerId') customerId: string) {
-    return this.service.getClientFullHistory(customerId);
+  async getClientFullHistory(
+    @Param('customerId') customerId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.service.getClientFullHistory(customerId, user);
   }
 
   @Get(':id')
   @Roles(RoleType.FOLLOWUP_EXECUTIVE, RoleType.SALESPERSON, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
   @ApiOperation({ summary: 'Retrieve detailed client dossier, past orders, and consultation logs' })
   @ApiResponse({ status: 200, description: 'Follow-up detail returned' })
-  async getFollowUpById(@Param('id') id: string) {
-    return this.service.getFollowUpById(id);
+  async getFollowUpById(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.service.getFollowUpById(id, user);
   }
 
   @Post(':id/log')

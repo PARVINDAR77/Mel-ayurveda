@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Patch, Post, Put, Param, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Patch, Post, Put, Param, Query } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { InvoicesService } from './invoices.service';
 import {
@@ -6,15 +6,12 @@ import {
   GenerateInvoiceWithGstDto,
   UpdateGstConfigDto,
 } from './dto/gst-config.dto';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
-import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { RoleType } from '@prisma/client';
 
 @ApiTags('Operations & GST Invoicing (Bundle 13)')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('invoices')
 export class InvoicesController {
   constructor(private readonly invoicesService: InvoicesService) {}
@@ -63,12 +60,14 @@ export class InvoicesController {
     @Query('limit') limit?: number,
     @Query('search') search?: string,
     @Query('date') date?: string,
+    @CurrentUser() user?: AuthenticatedUser,
   ) {
     return this.invoicesService.getBillingQueue(
       Number(page) || 1,
       Number(limit) || 50,
       search,
       date,
+      user,
     );
   }
 
@@ -161,23 +160,30 @@ export class InvoicesController {
     @Query('limit') limit?: number,
     @Query('search') search?: string,
     @Query('date') date?: string,
+    @CurrentUser() user?: AuthenticatedUser,
   ) {
-    return this.invoicesService.findAll(Number(page) || 1, Number(limit) || 50, search, date);
+    return this.invoicesService.findAll(Number(page) || 1, Number(limit) || 50, search, date, user);
   }
 
   @Get('order/:orderId')
   @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.SALESPERSON, RoleType.BILLING_EXECUTIVE)
   @ApiOperation({ summary: 'Retrieve invoice for a specific order' })
   @ApiResponse({ status: 200, description: 'Invoice returned' })
-  async findByOrderId(@Param('orderId') orderId: string) {
-    return this.invoicesService.findByOrderId(orderId);
+  async findByOrderId(
+    @Param('orderId') orderId: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.invoicesService.findByOrderId(orderId, user);
   }
 
   @Get(':id')
   @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.SALESPERSON, RoleType.BILLING_EXECUTIVE)
   @ApiOperation({ summary: 'Retrieve invoice by ID' })
   @ApiResponse({ status: 200, description: 'Invoice returned' })
-  async findById(@Param('id') id: string) {
-    return this.invoicesService.findById(id);
+  async findById(
+    @Param('id') id: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.invoicesService.findById(id, user);
   }
 }

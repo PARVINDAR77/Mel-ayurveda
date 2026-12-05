@@ -6,22 +6,18 @@ import {
   Body,
   Param,
   Query,
-  UseGuards,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { PendingReviewsService } from './pending-reviews.service';
 import { SubmitPendingReviewDto } from './dto/submit-pending-review.dto';
 import { DecidePendingReviewDto } from './dto/decide-pending-review.dto';
 import { PendingQueueQueryDto, PendingQueueFilter } from './dto/pending-queue-query.dto';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
-import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { RoleType } from '@prisma/client';
 
 @ApiTags('Pending Review Workflow (Bundle 09)')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('pending-reviews')
 export class PendingReviewsController {
   constructor(private readonly pendingReviewsService: PendingReviewsService) {}
@@ -73,16 +69,22 @@ export class PendingReviewsController {
   )
   @ApiOperation({ summary: 'Retrieve review history for a specific lead' })
   @ApiResponse({ status: 200, description: 'Lead reviews returned' })
-  async getReviewsForLead(@Param('leadId') leadId: string) {
-    return this.pendingReviewsService.getReviewsForLead(leadId);
+  async getReviewsForLead(
+    @Param('leadId') leadId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.pendingReviewsService.getReviewsForLead(leadId, user);
   }
 
   @Get(':id')
   @Roles(RoleType.PENDING_REVIEWER, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
   @ApiOperation({ summary: 'Retrieve comprehensive clinical & commercial audit dossier for review' })
   @ApiResponse({ status: 200, description: 'Full review dossier returned' })
-  async getReviewDossier(@Param('id') id: string) {
-    return this.pendingReviewsService.getReviewDossier(id);
+  async getReviewDossier(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.pendingReviewsService.getReviewDossier(id, user);
   }
 
   @Patch(':id/claim')

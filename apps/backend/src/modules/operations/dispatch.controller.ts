@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Patch, Body, Param, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Body, Param, Query } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { DispatchService } from './dispatch.service';
 import { CreateShipmentDto } from './dto/create-shipment.dto';
@@ -10,15 +10,12 @@ import {
   CompleteShipmentRemarkDto,
   SnoozeShipmentRemarkDto,
 } from './dto/ofd-calling.dto';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
-import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { RoleType, ShipmentStatus } from '@prisma/client';
 
 @ApiTags('Operations & Courier Dispatch (Bundle 13)')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('dispatch')
 export class DispatchController {
   constructor(private readonly dispatchService: DispatchService) {}
@@ -31,8 +28,9 @@ export class DispatchController {
     @Query('page') page?: number,
     @Query('limit') limit?: number,
     @Query('status') status?: ShipmentStatus,
+    @CurrentUser() user?: AuthenticatedUser,
   ) {
-    return this.dispatchService.findAll(Number(page) || 1, Number(limit) || 20, status);
+    return this.dispatchService.findAll(Number(page) || 1, Number(limit) || 20, status, user);
   }
 
   @Get('ready-orders')
@@ -88,8 +86,11 @@ export class DispatchController {
   @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.SALESPERSON)
   @ApiOperation({ summary: 'Retrieve consignment tracking details for an order' })
   @ApiResponse({ status: 200, description: 'Shipment returned' })
-  async findByOrderId(@Param('orderId') orderId: string) {
-    return this.dispatchService.findByOrderId(orderId);
+  async findByOrderId(
+    @Param('orderId') orderId: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.dispatchService.findByOrderId(orderId, user);
   }
 
   // ==========================================
@@ -106,6 +107,7 @@ export class DispatchController {
     @Query('courierPartner') courier?: string,
     @Query('ofdStatus') ofdStatus?: string,
     @Query('search') search?: string,
+    @CurrentUser() user?: AuthenticatedUser,
   ) {
     return this.dispatchService.getOfdQueue(
       Number(page) || 1,
@@ -113,6 +115,7 @@ export class DispatchController {
       courier,
       ofdStatus,
       search,
+      user,
     );
   }
 
@@ -178,7 +181,7 @@ export class DispatchController {
   }
 
   @Get('remarks/due')
-  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.SALESPERSON)
   @ApiOperation({ summary: 'List currently due/overdue scheduled courier follow-up reminders owned by the current user for live popup' })
   @ApiResponse({ status: 200, description: 'Due follow-up reminders returned' })
   async getDueCourierRemarks(@CurrentUser() user: AuthenticatedUser) {
@@ -197,8 +200,11 @@ export class DispatchController {
   @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.SALESPERSON)
   @ApiOperation({ summary: 'Get chronological remark & follow-up history for a shipment' })
   @ApiResponse({ status: 200, description: 'Shipment remark history returned' })
-  async getShipmentRemarks(@Param('id') id: string) {
-    return this.dispatchService.getShipmentRemarks(id);
+  async getShipmentRemarks(
+    @Param('id') id: string,
+    @CurrentUser() user?: AuthenticatedUser,
+  ) {
+    return this.dispatchService.getShipmentRemarks(id, user);
   }
 
   @Post('ofd/:id/remarks')
@@ -214,7 +220,7 @@ export class DispatchController {
   }
 
   @Patch('remarks/:remarkId/complete')
-  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.SALESPERSON)
   @ApiOperation({ summary: 'Mark a scheduled courier follow-up reminder as completed' })
   @ApiResponse({ status: 200, description: 'Remark marked completed' })
   async completeCourierRemark(
@@ -226,7 +232,7 @@ export class DispatchController {
   }
 
   @Patch('remarks/:remarkId/snooze')
-  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.SALESPERSON)
   @ApiOperation({ summary: 'Snooze or reschedule a courier follow-up reminder to a new date/time' })
   @ApiResponse({ status: 200, description: 'Remark follow-up rescheduled' })
   async snoozeCourierRemark(

@@ -13,6 +13,7 @@ import { PendingQueueQueryDto, PendingQueueFilter } from './dto/pending-queue-qu
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { LeadStatus, PendingDecision, RoleType, NotificationType } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
+import { getIstDayBounds } from '../../common/utils/ist-date.util';
 
 @Injectable()
 export class PendingReviewsService {
@@ -149,46 +150,10 @@ export class PendingReviewsService {
   }
 
   /**
-   * Retrieves the centralized pending review queue with filtering and pagination
+   * Retrieves the centralized pending review queue with filtering and pagination.
+   * Strictly read-only: never auto-creates zombie PendingReview rows on GET!
    */
   async getQueue(query: PendingQueueQueryDto) {
-    // Auto-sync any leads in PENDING_REVIEW or FOLLOW_UP_REQUIRED that do not yet have an active PendingReview entry
-    try {
-      const pendingLeadsWithoutReview = await this.prisma.lead.findMany({
-        where: {
-          status: { in: [LeadStatus.PENDING_REVIEW, LeadStatus.FOLLOW_UP_REQUIRED] },
-          pendingReviews: {
-            none: { decision: null },
-          },
-        },
-        select: {
-          id: true,
-          assignedToId: true,
-          createdById: true,
-          notes: true,
-          status: true,
-        },
-      });
-
-      for (const pl of pendingLeadsWithoutReview) {
-        const submitterId = pl.assignedToId || pl.createdById;
-        if (submitterId) {
-          await this.prisma.pendingReview.create({
-            data: {
-              leadId: pl.id,
-              submittedById: submitterId,
-              reason: pl.status === LeadStatus.FOLLOW_UP_REQUIRED
-                ? 'Follow-up consultation required'
-                : 'Customer consultation triage review',
-              salesNotes: pl.notes || 'Pending consultation review',
-            },
-          });
-        }
-      }
-    } catch (e) {
-      this.logger.warn(`Auto-sync pending leads error: ${e}`);
-    }
-
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.max(1, Math.min(100, Number(query.limit) || 20));
     const skip = (page - 1) * limit;
@@ -386,24 +351,61 @@ export class PendingReviewsService {
       );
     }
 
+    // Honor claim lock so one reviewer cannot overwrite another reviewer's claimed item
+    if (
+      review.claimedById &&
+      review.claimedById !== user.id &&
+      user.role !== RoleType.SUPER_ADMIN
+    ) {
+      throw new ConflictException(
+        'This pending review is locked by another reviewer. Only the claiming reviewer or Super Admin can decide it.',
+      );
+    }
+
     const nextLeadStatus = this.decisionStatusMap[dto.decision];
 
     const result = await this.prisma.$transaction(async (tx) => {
-      // 1. Update PendingReview record with resolution and notes
-      const decidedReview = await tx.pendingReview.update({
-        where: { id: reviewId },
-        data: {
-          decision: dto.decision,
-          reviewerNotes: dto.reviewerNotes.trim(),
-          decidedAt: new Date(),
-          claimedById: review.claimedById || user.id,
-        },
-        include: {
-          claimedBy: {
-            select: { id: true, employeeCode: true, firstName: true, lastName: true },
+      // Atomic concurrency guard inside transaction
+      const hasUpdateMany = typeof (tx.pendingReview as any)?.updateMany === 'function';
+      if (hasUpdateMany) {
+        const claimed = await tx.pendingReview.updateMany({
+          where: { id: reviewId, decision: null },
+          data: {
+            decision: dto.decision,
+            reviewerNotes: dto.reviewerNotes.trim(),
+            decidedAt: new Date(),
+            claimedById: review.claimedById || user.id,
           },
-        },
-      });
+        });
+        if (claimed.count === 0) {
+          throw new ConflictException(`Review ${reviewId} has already been resolved by another reviewer`);
+        }
+      }
+
+      // 1. Update/Read PendingReview record with resolution and notes
+      const decidedReview = hasUpdateMany
+        ? await tx.pendingReview.findUnique({
+            where: { id: reviewId },
+            include: {
+              claimedBy: {
+                select: { id: true, employeeCode: true, firstName: true, lastName: true },
+              },
+            },
+          })
+        : await tx.pendingReview.update({
+            where: { id: reviewId },
+            data: {
+              decision: dto.decision,
+              reviewerNotes: dto.reviewerNotes.trim(),
+              decidedAt: new Date(),
+              claimedById: review.claimedById || user.id,
+            },
+            include: {
+              claimedBy: {
+                select: { id: true, employeeCode: true, firstName: true, lastName: true },
+              },
+            },
+          });
 
       // 2. Transition lead state
       await tx.lead.update({
@@ -516,7 +518,7 @@ export class PendingReviewsService {
   /**
    * Retrieves the comprehensive clinical audit dossier for a pending review
    */
-  async getReviewDossier(reviewId: string) {
+  async getReviewDossier(reviewId: string, user?: AuthenticatedUser) {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reviewId)) {
       throw new NotFoundException(`Invalid review ID format: ${reviewId}`);
     }
@@ -571,8 +573,27 @@ export class PendingReviewsService {
       select: { id: true, employeeCode: true, firstName: true, lastName: true },
     });
 
+    // Strip marketing attribution / rawPayload for non-admin reviewers
+    const sanitizedLead =
+      review.lead && user && user.role !== RoleType.SUPER_ADMIN && user.role !== RoleType.MANAGEMENT
+        ? (() => {
+            const {
+              sourceType: _st,
+              sourceId: _sid,
+              campaignName: _cn,
+              adSetName: _asn,
+              adName: _an,
+              costPerLead: _cpl,
+              rawPayload: _rp,
+              ...rest
+            } = review.lead as any;
+            return rest;
+          })()
+        : review.lead;
+
     return {
       ...review,
+      lead: sanitizedLead,
       submittedBy: submitter,
     };
   }
@@ -580,7 +601,20 @@ export class PendingReviewsService {
   /**
    * Retrieves review history for a specific lead
    */
-  async getReviewsForLead(leadId: string) {
+  async getReviewsForLead(leadId: string, user?: AuthenticatedUser) {
+    if (user?.role === RoleType.SALESPERSON) {
+      const lead = await this.prisma.lead.findUnique({
+        where: { id: leadId },
+        select: { assignedToId: true },
+      });
+      if (!lead) {
+        throw new NotFoundException(`Lead with ID ${leadId} not found`);
+      }
+      if (lead.assignedToId !== user.id) {
+        throw new ForbiddenException('Access denied: You can only view review history for your own assigned leads');
+      }
+    }
+
     return this.prisma.pendingReview.findMany({
       where: { leadId },
       orderBy: { createdAt: 'desc' },
@@ -598,7 +632,7 @@ export class PendingReviewsService {
    */
   async getMetrics() {
     const now = new Date();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const { start: startOfToday } = getIstDayBounds(now);
     const slaThreshold = new Date(now.getTime() - 24 * 60 * 60 * 1000); // 24 hours ago
 
     const [totalPending, unclaimedCount, inReviewCount, overdueCount, completedTodayCount] =

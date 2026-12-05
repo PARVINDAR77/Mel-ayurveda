@@ -1,5 +1,5 @@
-import { IsEnum, IsInt, IsOptional, IsString, Min } from 'class-validator';
-import { Type } from 'class-transformer';
+import { IsBoolean, IsEnum, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { RoleType } from '@prisma/client';
 
@@ -16,6 +16,7 @@ export class EmployeeQueryDto {
   @Type(() => Number)
   @IsInt()
   @Min(1)
+  @Max(200)
   limit: number = 20;
 
   @ApiPropertyOptional({ enum: RoleType, description: 'Filter by role' })
@@ -25,6 +26,12 @@ export class EmployeeQueryDto {
 
   @ApiPropertyOptional({ example: true, description: 'Filter by active status' })
   @IsOptional()
+  @Transform(({ value }) => {
+    if (value === true || value === 'true') return true;
+    if (value === false || value === 'false') return false;
+    return undefined;
+  })
+  @IsBoolean()
   isActive?: boolean;
 
   @ApiPropertyOptional({ example: 'Ramesh', description: 'Search by name, email, employee code, or phone' })

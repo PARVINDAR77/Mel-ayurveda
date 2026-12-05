@@ -9,6 +9,7 @@ import {
   IsBoolean,
   IsArray,
 } from 'class-validator';
+import { Transform } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { RoleType } from '@prisma/client';
 
@@ -34,6 +35,13 @@ export class UpdateEmployeeDto {
 
   @ApiPropertyOptional({ example: '9876543210' })
   @IsOptional()
+  @Transform(({ value }) => {
+    if (typeof value !== 'string') return value;
+    const digits = value.replace(/\D/g, '');
+    if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+    if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
+    return digits || value.trim();
+  })
   @Matches(/^[6-9]\d{9}$/, { message: 'Must be a valid 10-digit Indian mobile number' })
   phoneNumber?: string;
 

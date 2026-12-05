@@ -1,4 +1,4 @@
-import { IsBoolean, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { IsBoolean, IsNotEmpty, IsOptional, IsString, MinLength } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class ToggleStatusDto {
@@ -14,13 +14,15 @@ export class ToggleStatusDto {
 }
 
 export class ResetPasswordDto {
-  @ApiPropertyOptional({ example: 'NewSuperPass2026!', description: 'New password for the employee account' })
+  @ApiPropertyOptional({ example: 'NewSuperPass2026!', description: 'New password for the employee account (min 8 chars)' })
   @IsOptional()
   @IsString()
+  @MinLength(8, { message: 'Password must be at least 8 characters long' })
   newPassword?: string;
 
-  @ApiPropertyOptional({ example: 'NewSuperPass2026!', description: 'Alias for newPassword' })
+  @ApiPropertyOptional({ example: 'NewSuperPass2026!', description: 'Alias for newPassword (min 8 chars)' })
   @IsOptional()
   @IsString()
+  @MinLength(8, { message: 'Password must be at least 8 characters long' })
   password?: string;
 }

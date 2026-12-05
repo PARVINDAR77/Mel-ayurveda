@@ -6,6 +6,7 @@ import {
   ForbiddenException,
   Logger,
 } from '@nestjs/common';
+import * as crypto from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { DecideApprovalDto, SendBackTarget } from './dto/decide-approval.dto';
 import { ApprovalQueueQueryDto, ApprovalQueueFilter } from './dto/approval-queue-query.dto';
@@ -30,6 +31,7 @@ import {
   evaluatePendingSheetRowState,
   parsePendingSheetStatus,
 } from './pending-sheet-row-state.util';
+import { getIstDayBounds } from '../../common/utils/ist-date.util';
 
 @Injectable()
 export class ApprovalsService {
@@ -148,10 +150,11 @@ export class ApprovalsService {
   /**
    * Retrieves the centralized Approval Queue for medical advisors & commercial heads.
    */
-  async getQueue(query: ApprovalQueueQueryDto) {
+  async getQueue(query: ApprovalQueueQueryDto, user?: AuthenticatedUser) {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.max(1, Math.min(200, Number(query.limit) || 20));
     const skip = (page - 1) * limit;
+    const isSalesperson = user?.role === RoleType.SALESPERSON;
 
     const where: any = {};
     const filter = query.filter || ApprovalQueueFilter.ALL_ACTIVE;
@@ -168,15 +171,20 @@ export class ApprovalsService {
       where.decision = { not: null };
     }
 
+    const leadFilter: any = {};
+    if (isSalesperson && user?.id) {
+      leadFilter.assignedToId = user.id;
+    }
     if (query.search) {
       const s = query.search.trim();
-      where.lead = {
-        OR: [
-          { customerName: { contains: s, mode: 'insensitive' } },
-          { phoneNumber: { contains: s } },
-          { leadCode: { contains: s, mode: 'insensitive' } },
-        ],
-      };
+      leadFilter.OR = [
+        { customerName: { contains: s, mode: 'insensitive' } },
+        { phoneNumber: { contains: s } },
+        { leadCode: { contains: s, mode: 'insensitive' } },
+      ];
+    }
+    if (Object.keys(leadFilter).length > 0) {
+      where.lead = leadFilter;
     }
 
     const [total, requests] = await Promise.all([
@@ -345,9 +353,17 @@ export class ApprovalsService {
         { ...r, pendingSheet },
         linkedOrder,
       );
+      const sanitizedLead =
+        isSalesperson && r.lead
+          ? (() => {
+              const { sourceType: _st, source: _src, rawPayload: _rp, ...leadRest } = r.lead as any;
+              return leadRest;
+            })()
+          : r.lead;
       return {
         ...r,
-        pendingSheet,
+        lead: sanitizedLead,
+        pendingSheet: isSalesperson ? null : pendingSheet,
         order: linkedOrder,
         isPendingApproval: rowState.isPendingApproval,
         rowCategory: rowState.rowCategory,
@@ -433,13 +449,15 @@ export class ApprovalsService {
     const pendingApprovalCount = enriched.filter((item) => item.isPendingApproval).length;
     const previousDataCount = enriched.length - pendingApprovalCount;
 
+    const effectiveTotal = Math.max(total, enriched.length);
+
     return {
       data: enriched,
       meta: {
         page,
         limit,
-        total: enriched.length,
-        totalPages: Math.ceil(enriched.length / limit),
+        total: effectiveTotal,
+        totalPages: Math.ceil(effectiveTotal / limit),
         pendingApprovalCount,
         previousDataCount,
         activeSheetHeaders,
@@ -524,7 +542,41 @@ export class ApprovalsService {
       );
     }
 
-    const rowState = evaluatePendingSheetRowState(request);
+    if (dto.decision === ApprovalDecision.CANCELLED_FOLLOWUP) {
+      throw new BadRequestException(
+        'Use POST /approvals/:id/client-cancel-followup to record client cancellation and schedule follow-up.',
+      );
+    }
+
+    // Load latest linked order so historical Delivered/Shipped/Cancelled orders cannot be re-approved
+    const rawLeadPhoneCheck = request.lead?.phoneNumber || '';
+    const leadDigitsCheck = rawLeadPhoneCheck.replace(/\D/g, '').slice(-10);
+    const linkedOrdersForCheck = this.prisma.order?.findMany
+      ? await this.prisma.order.findMany({
+          where: {
+            OR: [
+              { customer: { convertedFromId: request.leadId } },
+              ...(rawLeadPhoneCheck ? [{ customer: { phoneNumber: rawLeadPhoneCheck } }] : []),
+              ...(leadDigitsCheck.length === 10
+                ? [
+                    { customer: { phoneNumber: leadDigitsCheck } },
+                    { customer: { phoneNumber: `+91${leadDigitsCheck}` } },
+                  ]
+                : []),
+              { notes: { contains: request.leadId } },
+            ],
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 5,
+          include: { shipment: { select: { status: true } } },
+        })
+      : [];
+    const primaryLinkedOrder =
+      linkedOrdersForCheck.find((o: any) => o.status === OrderStatus.DRAFT) ||
+      linkedOrdersForCheck[0] ||
+      null;
+
+    const rowState = evaluatePendingSheetRowState(request, primaryLinkedOrder);
     if (!rowState.isPendingApproval && dto.decision === ApprovalDecision.APPROVE) {
       throw new BadRequestException(
         `Cannot approve previous/historical or incomplete record (${rowState.detectedStatusLabel}). Only Pending Approval rows can be approved.`,
@@ -592,7 +644,7 @@ export class ApprovalsService {
           OR: [
             { customer: { convertedFromId: request.leadId } },
             ...(rawLeadPhone ? [{ customer: { phoneNumber: rawLeadPhone } }] : []),
-            ...(leadDigits
+            ...(leadDigits.length === 10
               ? [
                   { customer: { phoneNumber: leadDigits } },
                   { customer: { phoneNumber: `+91${leadDigits}` } },
@@ -806,7 +858,7 @@ export class ApprovalsService {
   /**
    * Retrieves full verification dossier for the approval authority
    */
-  async getApprovalDossier(id: string) {
+  async getApprovalDossier(id: string, user?: AuthenticatedUser) {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
       throw new NotFoundException(`Invalid approval ID format: ${id}`);
     }
@@ -859,6 +911,12 @@ export class ApprovalsService {
       throw new NotFoundException(`Approval request with ID ${id} not found`);
     }
 
+    if (user?.role === RoleType.SALESPERSON && request.lead?.assignedToId !== user.id) {
+      throw new ForbiddenException(
+        'Access denied: You can only view approval dossiers for your own assigned leads',
+      );
+    }
+
     // Attach linked formulation order for clinical and commercial audit
     let linkedOrder = null;
     if (request.lead) {
@@ -868,8 +926,12 @@ export class ApprovalsService {
           OR: [
             { customer: { convertedFromId: request.lead.id } },
             { customer: { phoneNumber: request.lead.phoneNumber } },
-            { customer: { phoneNumber: phoneDigits } },
-            { customer: { phoneNumber: `+91${phoneDigits}` } },
+            ...(phoneDigits.length === 10
+              ? [
+                  { customer: { phoneNumber: phoneDigits } },
+                  { customer: { phoneNumber: `+91${phoneDigits}` } },
+                ]
+              : []),
           ],
         },
         orderBy: { createdAt: 'desc' },
@@ -887,8 +949,26 @@ export class ApprovalsService {
       });
     }
 
+    const sanitizedLead =
+      user?.role === RoleType.SALESPERSON && request.lead
+        ? (() => {
+            const {
+              sourceType: _st,
+              sourceId: _sid,
+              campaignName: _cn,
+              adSetName: _asn,
+              adName: _an,
+              costPerLead: _cpl,
+              rawPayload: _rp,
+              ...leadRest
+            } = request.lead as any;
+            return leadRest;
+          })()
+        : request.lead;
+
     return {
       ...request,
+      lead: sanitizedLead,
       order: linkedOrder,
     };
   }
@@ -896,7 +976,22 @@ export class ApprovalsService {
   /**
    * Retrieves approval history for a specific lead
    */
-  async getApprovalsForLead(leadId: string) {
+  async getApprovalsForLead(leadId: string, user?: AuthenticatedUser) {
+    if (user?.role === RoleType.SALESPERSON) {
+      const lead = await this.prisma.lead.findUnique({
+        where: { id: leadId },
+        select: { assignedToId: true },
+      });
+      if (!lead) {
+        throw new NotFoundException(`Lead with ID ${leadId} not found`);
+      }
+      if (lead.assignedToId !== user.id) {
+        throw new ForbiddenException(
+          'Access denied: You can only view approval history for your own assigned leads',
+        );
+      }
+    }
+
     return this.prisma.approvalRequest.findMany({
       where: { leadId },
       orderBy: { createdAt: 'desc' },
@@ -912,8 +1007,7 @@ export class ApprovalsService {
    * Approval Dashboard KPIs
    */
   async getMetrics() {
-    const now = new Date();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const { start: startOfToday } = getIstDayBounds();
 
     const [totalRequests, newRequests, inReview, approvedToday, rejectedToday] =
       await Promise.all([
@@ -974,7 +1068,36 @@ export class ApprovalsService {
       );
     }
 
-    const rowState = evaluatePendingSheetRowState(request);
+    const rawPhone = request.lead.phoneNumber || '';
+    const digits = rawPhone.replace(/\D/g, '').slice(-10);
+
+    const linkedOrders = await this.prisma.order.findMany({
+      where: {
+        OR: [
+          { customer: { convertedFromId: request.leadId } },
+          { notes: { contains: request.leadId } },
+          { notes: { contains: request.lead.leadCode } },
+          ...(rawPhone ? [{ customer: { phoneNumber: rawPhone } }] : []),
+          ...(digits.length === 10
+            ? [
+                { customer: { phoneNumber: digits } },
+                { customer: { phoneNumber: `+91${digits}` } },
+                { customer: { phoneNumber: { contains: digits } } },
+              ]
+            : []),
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        createdBy: true,
+        shipment: { select: { status: true } },
+      },
+    });
+    const linkedDraftOrders = linkedOrders.filter((o) => o.status === OrderStatus.DRAFT);
+    const linkedDraftOrder = linkedDraftOrders[0] || null;
+    const primaryOrderForState = linkedDraftOrder || linkedOrders[0] || null;
+
+    const rowState = evaluatePendingSheetRowState(request, primaryOrderForState);
     if (!rowState.isPendingApproval) {
       throw new BadRequestException(
         `Cannot cancel a previous/historical or incomplete record (${rowState.detectedStatusLabel}). Only Pending Approval rows can be cancelled.`,
@@ -988,25 +1111,6 @@ export class ApprovalsService {
 
     // Determine target salesperson: lead's assignedToId or linked order's createdById or user.id
     let targetSalespersonId = request.lead.assignedToId;
-
-    const rawPhone = request.lead.phoneNumber || '';
-    const digits = rawPhone.replace(/\D/g, '').slice(-10);
-
-    const linkedDraftOrder = await this.prisma.order.findFirst({
-      where: {
-        status: OrderStatus.DRAFT,
-        OR: [
-          { customer: { convertedFromId: request.leadId } },
-          { notes: { contains: request.leadId } },
-          { notes: { contains: request.lead.leadCode } },
-          ...(rawPhone ? [{ customer: { phoneNumber: rawPhone } }] : []),
-          ...(digits ? [{ customer: { phoneNumber: { contains: digits } } }] : []),
-        ],
-      },
-      include: {
-        createdBy: true,
-      },
-    });
 
     if (!targetSalespersonId && linkedDraftOrder?.createdById) {
       targetSalespersonId = linkedDraftOrder.createdById;
@@ -1076,13 +1180,13 @@ export class ApprovalsService {
         },
       });
 
-      // 4. Cancel draft orders with cancellation notes
-      if (linkedDraftOrder) {
+      // 4. Cancel ALL linked draft orders with cancellation notes
+      for (const draftOrd of linkedDraftOrders) {
         await tx.order.update({
-          where: { id: linkedDraftOrder.id },
+          where: { id: draftOrd.id },
           data: {
             status: OrderStatus.CANCELLED,
-            notes: `${linkedDraftOrder.notes || ''}\n[CANCELLED IN VERIFICATION: ${dto.cancellationReason}] ${dto.clientFeedback}`.trim(),
+            notes: `${draftOrd.notes || ''}\n[CANCELLED IN VERIFICATION: ${dto.cancellationReason}] ${dto.clientFeedback}`.trim(),
           },
         });
       }
@@ -1197,8 +1301,8 @@ export class ApprovalsService {
    * Retrieve all verification-cancelled deals routed to sales follow-up
    */
   async getCancellationsQueue(query: { page?: number; limit?: number; search?: string; reason?: string }) {
-    const page = Number(query.page) || 1;
-    const limit = Number(query.limit) || 50;
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.max(1, Math.min(200, Number(query.limit) || 50));
     const skip = (page - 1) * limit;
 
     const where: any = {
@@ -1282,6 +1386,15 @@ export class ApprovalsService {
           ordersByLeadId.set(lid, o);
         }
       }
+      for (const req of requests) {
+        if (req.leadId && !ordersByLeadId.has(req.leadId) && req.lead?.phoneNumber) {
+          const cleanLeadPhone = req.lead.phoneNumber.replace(/\D/g, '').slice(-10);
+          const cleanCustPhone = o.customer?.phoneNumber?.replace(/\D/g, '').slice(-10);
+          if (cleanLeadPhone && cleanCustPhone && cleanLeadPhone === cleanCustPhone) {
+            ordersByLeadId.set(req.leadId, o);
+          }
+        }
+      }
     }
 
     const enriched = requests.map((req) => ({
@@ -1342,7 +1455,11 @@ export class ApprovalsService {
       throw new NotFoundException(`Approval request with ID ${id} not found`);
     }
 
-    // Preserve Excel column template before dismissing a legacy row if no template exists yet
+    if (request.decision !== null) {
+      throw new ConflictException(
+        `Approval request ${id} is already decided (${request.decision}) and cannot be dismissed.`,
+      );
+    }
     const legacySheet = ((request.lead as any)?.rawPayload as any)?.pendingSheet;
     if (
       legacySheet &&
@@ -1553,10 +1670,10 @@ export class ApprovalsService {
 
     const parseSourceType = (raw: string): LeadSourceType => {
       const s = raw.toLowerCase();
-      if (s.includes('whatsapp') || s.includes('wa')) return LeadSourceType.WHATSAPP;
-      if (s.includes('facebook') || s.includes('fb')) return LeadSourceType.FACEBOOK_ADS;
-      if (s.includes('insta') || s.includes('ig')) return LeadSourceType.INSTAGRAM_ADS;
-      if (s.includes('google') || s.includes('gads')) return LeadSourceType.GOOGLE_ADS;
+      if (s.includes('whatsapp') || /\bwa\b/.test(s)) return LeadSourceType.WHATSAPP;
+      if (s.includes('facebook') || /\bfb\b/.test(s)) return LeadSourceType.FACEBOOK_ADS;
+      if (s.includes('insta') || /\big\b/.test(s)) return LeadSourceType.INSTAGRAM_ADS;
+      if (s.includes('google') || /\bgads\b/.test(s)) return LeadSourceType.GOOGLE_ADS;
       if (s.includes('web') || s.includes('site') || s.includes('shopify')) return LeadSourceType.WEBSITE;
       return LeadSourceType.MANUAL;
     };
@@ -1926,7 +2043,7 @@ export class ApprovalsService {
                     .replace(/[^A-Z0-9]+/g, '-')
                     .replace(/^-|-$/g, '')
                     .slice(0, 16);
-                  const newSku = `MEL-IMP-${skuSlug || 'PRD'}-${Date.now().toString().slice(-4)}`;
+                  const newSku = `MEL-IMP-${skuSlug || 'PRD'}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
                   const defaultPrice = parsedAmount > 0 ? Math.round(parsedAmount / effectivePairs.length) : 1000;
                   matchedProd = await tx.product.create({
                     data: {

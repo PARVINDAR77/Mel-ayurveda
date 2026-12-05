@@ -21,6 +21,8 @@ import {
   RoleType,
 } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
+import { getIstMonthStart } from '../../common/utils/ist-date.util';
+import { restockOrderInventoryIdempotent } from '../operations/utils/inventory-guard.util';
 
 @Injectable()
 export class CustomersService {
@@ -39,21 +41,31 @@ export class CustomersService {
     const existing = await this.prisma.customer.findMany({
       where: { customerCode: { startsWith: prefix } },
       select: { customerCode: true },
-      orderBy: { createdAt: 'desc' },
-      take: 100,
+      orderBy: { customerCode: 'desc' },
+      take: 200,
     });
 
     let maxNumber = 100; // Baseline starting number
     for (const c of existing) {
-      const numPart = c.customerCode.replace(prefix, '');
-      const parsed = parseInt(numPart, 10);
-      if (!isNaN(parsed) && parsed > maxNumber) {
-        maxNumber = parsed;
+      // Strictly parse pure sequential codes (MEL-CUST-000101), ignoring timestamp-suffixed bulk codes (MEL-CUST-0001-6376)
+      const exactMatch = c.customerCode.match(/^MEL-CUST-(\d+)$/);
+      if (exactMatch) {
+        const parsed = parseInt(exactMatch[1], 10);
+        if (!isNaN(parsed) && parsed > maxNumber) {
+          maxNumber = parsed;
+        }
       }
     }
 
-    const nextNumber = maxNumber + 1;
-    return `${prefix}${String(nextNumber).padStart(6, '0')}`;
+    let nextNumber = maxNumber + 1;
+    let candidate = `${prefix}${String(nextNumber).padStart(6, '0')}`;
+    if (this.prisma.customer?.findUnique) {
+      while (await this.prisma.customer.findUnique({ where: { customerCode: candidate }, select: { id: true } })) {
+        nextNumber += 1;
+        candidate = `${prefix}${String(nextNumber).padStart(6, '0')}`;
+      }
+    }
+    return candidate;
   }
 
   /**
@@ -385,8 +397,7 @@ export class CustomersService {
    * Customer CRM KPIs
    */
   async getMetrics() {
-    const now = new Date();
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    const startOfMonth = getIstMonthStart();
 
     const [totalCustomers, convertedFromLeads, createdThisMonth] =
       await Promise.all([
@@ -465,58 +476,55 @@ export class CustomersService {
       throw new NotFoundException(`Salesperson with ID ${dto.assignedSalespersonId} not found`);
     }
 
-    // Determine target order to cancel, if any
-    let targetOrder: any = null;
-    if (dto.orderId) {
-      targetOrder = customer.orders.find((o) => o.id === dto.orderId);
-      if (!targetOrder) {
-        targetOrder = await this.prisma.order.findUnique({
-          where: { id: dto.orderId },
-          include: { items: true },
-        });
-      }
-    } else {
-      // Auto-target most recent CONFIRMED or DRAFT order
-      targetOrder = customer.orders.find(
-        (o) => o.status === OrderStatus.CONFIRMED || o.status === OrderStatus.DRAFT,
+    if (!salesperson.isActive) {
+      throw new BadRequestException(
+        `Cannot route customer to deactivated staff member ${salesperson.employeeCode}.`,
       );
     }
 
-    const result = await this.prisma.$transaction(async (tx) => {
-      // 1. If target order is CONFIRMED, return reserved inventory batches back to available pool
-      if (targetOrder && targetOrder.status === OrderStatus.CONFIRMED) {
-        for (const item of targetOrder.items) {
-          const inv = await tx.inventory.findUnique({
-            where: { productId: item.productId },
+    // Determine target order to cancel (only when cancelActiveOrder is not explicitly false)
+    const shouldCancelOrder = dto.cancelActiveOrder !== false;
+    let targetOrder: any = null;
+    if (shouldCancelOrder) {
+      if (dto.orderId) {
+        targetOrder = customer.orders.find((o) => o.id === dto.orderId);
+        if (!targetOrder) {
+          targetOrder = await this.prisma.order.findUnique({
+            where: { id: dto.orderId },
+            include: { items: true, invoice: { select: { id: true } } },
           });
-
-          if (inv) {
-            const newAvailable = inv.availableQuantity + item.quantity;
-            const newReserved = Math.max(0, inv.reservedQuantity - item.quantity);
-
-            await tx.inventory.update({
-              where: { id: inv.id },
-              data: {
-                availableQuantity: newAvailable,
-                reservedQuantity: newReserved,
-              },
-            });
-
-            await tx.inventoryTransaction.create({
-              data: {
-                inventoryId: inv.id,
-                type: InventoryTxType.ORDER_CANCELLED,
-                quantity: item.quantity,
-                balanceAfter: newAvailable,
-                notes: `Stock returned: Order ${targetOrder.orderNumber} cancelled & routed to sales by ${user.employeeCode}`,
-              },
-            });
-          }
         }
+        if (targetOrder && targetOrder.customerId !== customerId) {
+          throw new BadRequestException(
+            `Order ${targetOrder.orderNumber} does not belong to customer ${customer.customerCode}.`,
+          );
+        }
+      } else {
+        // Auto-target most recent CONFIRMED or DRAFT order
+        targetOrder = customer.orders.find(
+          (o) => o.status === OrderStatus.CONFIRMED || o.status === OrderStatus.DRAFT,
+        );
+      }
+    }
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      // 1. If target order is CONFIRMED, idempotently return ONLY previously reserved inventory batches
+      if (shouldCancelOrder && targetOrder && targetOrder.status === OrderStatus.CONFIRMED) {
+        await restockOrderInventoryIdempotent(tx, {
+          orderNumber: targetOrder.orderNumber,
+          items: targetOrder.items || [],
+          notes: `Stock returned: Order ${targetOrder.orderNumber} cancelled & routed to sales by ${user.employeeCode}`,
+          txType: InventoryTxType.ORDER_CANCELLED,
+          requirePriorReservation: !targetOrder.invoice,
+        });
       }
 
       // 2. Mark order CANCELLED if active
-      if (targetOrder && (targetOrder.status === OrderStatus.CONFIRMED || targetOrder.status === OrderStatus.DRAFT)) {
+      if (
+        shouldCancelOrder &&
+        targetOrder &&
+        (targetOrder.status === OrderStatus.CONFIRMED || targetOrder.status === OrderStatus.DRAFT)
+      ) {
         await tx.order.update({
           where: { id: targetOrder.id },
           data: {
@@ -531,6 +539,7 @@ export class CustomersService {
       // 3. Re-open existing Lead or create new re-engagement recovery Lead
       const directiveHeader = `🚨 [MANAGEMENT DIRECTIVE - ${user.employeeCode} (${new Date().toLocaleDateString('en-IN')})]: ${dto.directiveMessage.trim()}`;
       let activeLead: any = customer.convertedFrom;
+      const previousLeadStatus = activeLead?.status || LeadStatus.CONVERTED;
 
       if (activeLead) {
         activeLead = await tx.lead.update({
@@ -552,7 +561,7 @@ export class CustomersService {
         await tx.leadStatusHistory.create({
           data: {
             leadId: activeLead.id,
-            fromStatus: LeadStatus.CONVERTED,
+            fromStatus: previousLeadStatus,
             toStatus: LeadStatus.FOLLOW_UP_REQUIRED,
             changedById: user.id,
             reason: `Order cancelled & routed to ${salesperson.firstName} ${salesperson.lastName}: ${dto.directiveMessage.slice(0, 450)}`,

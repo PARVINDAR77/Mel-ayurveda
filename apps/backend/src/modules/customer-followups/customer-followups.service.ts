@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ForbiddenException,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -25,6 +26,15 @@ export class CustomerFollowupsService {
     private readonly prisma: PrismaService,
     private readonly notificationsService: NotificationsService,
   ) {}
+
+  private stripMarketingTagsFromNotes(notes?: string | null): string | null {
+    if (!notes) return notes ?? null;
+    return notes
+      .replace(/\[SOURCE:[^\]]*\]/gi, '')
+      .replace(/\s*\|\s*Source:\s*[^|\n]*/gi, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+  }
 
   /**
    * Retrieves active salespersons/executives available to receive client follow-ups
@@ -181,8 +191,8 @@ export class CustomerFollowupsService {
       };
     }
 
-    const page = query.page || 1;
-    const limit = query.limit || 50;
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.max(1, Math.min(200, Number(query.limit) || 50));
     const skip = (page - 1) * limit;
 
     const [total, items] = await Promise.all([
@@ -270,8 +280,24 @@ export class CustomerFollowupsService {
       }),
     ]);
 
+    const sanitizedItems =
+      user.role === RoleType.SALESPERSON
+        ? items.map((fu: any) => ({
+            ...fu,
+            customer: fu.customer
+              ? {
+                  ...fu.customer,
+                  orders: (fu.customer.orders || []).map((o: any) => ({
+                    ...o,
+                    notes: this.stripMarketingTagsFromNotes(o.notes),
+                  })),
+                }
+              : fu.customer,
+          }))
+        : items;
+
     return {
-      data: items,
+      data: sanitizedItems,
       meta: {
         page,
         limit,
@@ -306,8 +332,8 @@ export class CustomerFollowupsService {
       };
     }
 
-    const page = query.page || 1;
-    const limit = query.limit || 50;
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.max(1, Math.min(200, Number(query.limit) || 50));
     const skip = (page - 1) * limit;
 
     const [total, items] = await Promise.all([
@@ -374,7 +400,7 @@ export class CustomerFollowupsService {
   /**
    * Retrieve a single follow-up detail
    */
-  async getFollowUpById(id: string) {
+  async getFollowUpById(id: string, user?: AuthenticatedUser) {
     const item = await this.prisma.customerFollowUp.findUnique({
       where: { id },
       include: {
@@ -414,6 +440,23 @@ export class CustomerFollowupsService {
       throw new NotFoundException(`Customer follow-up with ID ${id} not found`);
     }
 
+    if (
+      user &&
+      (user.role === RoleType.FOLLOWUP_EXECUTIVE || user.role === RoleType.SALESPERSON) &&
+      item.assignedToId !== user.id
+    ) {
+      throw new ForbiddenException(
+        'Access denied: You can only view customer follow-ups assigned to your desk.',
+      );
+    }
+
+    if (user?.role === RoleType.SALESPERSON && item.customer?.orders) {
+      item.customer.orders = item.customer.orders.map((o: any) => ({
+        ...o,
+        notes: this.stripMarketingTagsFromNotes(o.notes),
+      }));
+    }
+
     return item;
   }
 
@@ -428,6 +471,15 @@ export class CustomerFollowupsService {
 
     if (!followUp) {
       throw new NotFoundException(`Customer follow-up with ID ${id} not found`);
+    }
+
+    if (
+      (user.role === RoleType.FOLLOWUP_EXECUTIVE || user.role === RoleType.SALESPERSON) &&
+      followUp.assignedToId !== user.id
+    ) {
+      throw new ForbiddenException(
+        'Access denied: You can only log consultations for follow-ups assigned to your desk.',
+      );
     }
 
     const nextDate = dto.nextFollowUpDate ? new Date(dto.nextFollowUpDate) : null;
@@ -448,19 +500,27 @@ export class CustomerFollowupsService {
         },
       });
 
-      // 2. Determine next status cleanly by outcome & next follow-up date
+      // 2. Determine next status cleanly by outcome & next follow-up date (aligned with Frontend Care dispositions)
       const upperDisp = dto.disposition.trim().toUpperCase();
       let nextStatus: CustomerFollowUpStatus;
       if (nextDate) {
         nextStatus = CustomerFollowUpStatus.RESCHEDULED;
-      } else if (upperDisp === 'NOT_INTERESTED' || upperDisp === 'INVALID_NUMBER') {
+      } else if (
+        upperDisp === 'NOT_INTERESTED' ||
+        upperDisp === 'INVALID_NUMBER' ||
+        upperDisp === 'WRONG_NUMBER'
+      ) {
         nextStatus = CustomerFollowUpStatus.CANCELLED;
       } else if (
         upperDisp === 'NO_ANSWER' ||
+        upperDisp === 'UNREACHABLE_NO_ANSWER' ||
         upperDisp === 'BUSY_CALL_LATER' ||
+        upperDisp === 'BUSY_CALLBACK' ||
         upperDisp === 'FOLLOW_UP_REQUIRED' ||
         upperDisp === 'CONNECTED_REFILL_NEEDED' ||
-        upperDisp === 'CONNECTED_CONCERN'
+        upperDisp === 'CONNECTED_REFILL_WANTED' ||
+        upperDisp === 'CONNECTED_CONCERN' ||
+        upperDisp === 'CONNECTED_DOSAGE_CONCERN'
       ) {
         nextStatus = CustomerFollowUpStatus.IN_PROGRESS;
       } else {
@@ -482,11 +542,12 @@ export class CustomerFollowupsService {
         },
       });
 
-      // If completed, also close any older stale pending duplicate follow-ups for this customer
+      // If completed, close only older duplicate PENDING follow-ups assigned to this SAME executive
       if (nextStatus === CustomerFollowUpStatus.COMPLETED) {
         await tx.customerFollowUp.updateMany({
           where: {
             customerId: followUp.customerId,
+            assignedToId: followUp.assignedToId,
             id: { not: followUp.id },
             status: CustomerFollowUpStatus.PENDING,
           },
@@ -538,6 +599,15 @@ export class CustomerFollowupsService {
       throw new NotFoundException(`Customer follow-up with ID ${id} not found`);
     }
 
+    if (
+      (user.role === RoleType.FOLLOWUP_EXECUTIVE || user.role === RoleType.SALESPERSON) &&
+      followUp.assignedToId !== user.id
+    ) {
+      throw new ForbiddenException(
+        'Access denied: You can only update follow-up status for clients assigned to your desk.',
+      );
+    }
+
     // MANDATORY REQUIREMENT: If marking as COMPLETED, consultation notes are mandatory
     if (dto.status === CustomerFollowUpStatus.COMPLETED && (!dto.notes || !dto.notes.trim())) {
       throw new BadRequestException(
@@ -570,11 +640,12 @@ export class CustomerFollowupsService {
         });
       }
 
-      // If completed, also close any older stale pending duplicate follow-ups for this customer
+      // If completed, close only older stale pending duplicate follow-ups assigned to this SAME executive
       if (isCompleted) {
         await tx.customerFollowUp.updateMany({
           where: {
             customerId: followUp.customerId,
+            assignedToId: followUp.assignedToId,
             id: { not: id },
             status: CustomerFollowUpStatus.PENDING,
           },
@@ -642,6 +713,16 @@ export class CustomerFollowupsService {
     const page = Math.max(1, Number(query.page || 1));
     const limit = Math.min(100, Math.max(1, Number(query.limit || 40)));
     const skip = (page - 1) * limit;
+
+    // For REPEAT filter (>= 2 orders), fetch candidate customer IDs accurately before paginating
+    if (query.filter === 'REPEAT' && this.prisma.order?.groupBy) {
+      const grouped = await this.prisma.order.groupBy({
+        by: ['customerId'],
+        _count: { id: true },
+        having: { id: { _count: { gte: 2 } } },
+      });
+      where.id = { in: grouped.map((g) => g.customerId) };
+    }
 
     const [total, customers] = await Promise.all([
       this.prisma.customer.count({ where }),
@@ -842,7 +923,7 @@ export class CustomerFollowupsService {
   /**
    * Panel 06 History Section: Complete 360-degree past history dossier for any selected client
    */
-  async getClientFullHistory(customerId: string) {
+  async getClientFullHistory(customerId: string, user?: AuthenticatedUser) {
     const customer = await this.prisma.customer.findUnique({
       where: { id: customerId },
       select: {
@@ -1019,6 +1100,7 @@ export class CustomerFollowupsService {
           }
         : null;
 
+    const isSalesperson = user?.role === RoleType.SALESPERSON;
     const orders = (customer.orders || []).map((o) => ({
       id: o.id,
       orderNumber: o.orderNumber,
@@ -1029,7 +1111,7 @@ export class CustomerFollowupsService {
       totalAmount: Number(o.totalAmount || 0),
       paymentMode: o.paymentMode,
       paymentStatus: o.paymentStatus,
-      notes: o.notes,
+      notes: isSalesperson ? this.stripMarketingTagsFromNotes(o.notes) : o.notes,
       createdAt: o.createdAt,
       createdBy: formatUser(o.createdBy),
       invoice: o.invoice

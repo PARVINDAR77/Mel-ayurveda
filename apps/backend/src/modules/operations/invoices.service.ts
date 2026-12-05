@@ -26,6 +26,11 @@ import {
   GstModeType,
 } from './utils/gst-calculator.util';
 import { syncLeadOnOrderRejection } from '../../common/utils/lead-order-sync.util';
+import { getIstDayBounds } from '../../common/utils/ist-date.util';
+import {
+  reserveOrderInventoryIdempotent,
+  restockOrderInventoryIdempotent,
+} from './utils/inventory-guard.util';
 
 @Injectable()
 export class InvoicesService {
@@ -77,12 +82,27 @@ export class InvoicesService {
     };
   }
 
+  private hasGstControlAccess(user: AuthenticatedUser): boolean {
+    if (user.role === RoleType.SUPER_ADMIN || user.role === RoleType.MANAGEMENT) return true;
+    const extras = (user as any)?.extraPermissions;
+    return Array.isArray(extras) && extras.includes('GST_SETTINGS');
+  }
+
+  private isIntraStateCustomer(rawState: string | null | undefined, homeState: string): boolean {
+    const cleanHome = (homeState || 'gujarat').trim().toLowerCase();
+    const cleanState = (rawState || '').trim().toLowerCase();
+    if (!cleanState) return true; // Default domestic home state consistently across generate & recalculate
+    if (cleanState === cleanHome || cleanState.includes(cleanHome)) return true;
+    if (cleanHome.includes('gujarat') && (cleanState === 'gj' || cleanState === '24')) return true;
+    return false;
+  }
+
   /**
    * Super Admin: Updates global GST Plus / Minus policy and optionally recalculates unbilled Billing Queue orders
    */
   async updateGstConfig(dto: UpdateGstConfigDto, user: AuthenticatedUser) {
-    if (user.role !== RoleType.SUPER_ADMIN && user.role !== RoleType.MANAGEMENT) {
-      throw new ForbiddenException('Only Super Admin or Operations Management can modify enterprise GST settings.');
+    if (!this.hasGstControlAccess(user)) {
+      throw new ForbiddenException('Only Super Admin, Management, or staff with GST_SETTINGS permission can modify enterprise GST settings.');
     }
 
     const effectiveRate = dto.gstMode === GstCalculationMode.EXEMPT ? 0 : Number(dto.defaultGstRate);
@@ -266,9 +286,9 @@ export class InvoicesService {
         overrideDto.gstRate !== undefined ||
         (overrideDto.manualAdjustment !== undefined && Number(overrideDto.manualAdjustment) !== 0));
 
-    if (hasManualOverride && user.role !== RoleType.SUPER_ADMIN && user.role !== RoleType.MANAGEMENT) {
+    if (hasManualOverride && !this.hasGstControlAccess(user)) {
       throw new ForbiddenException(
-        'Only Super Admin or Operations Management can manually override GST Plus/Minus mode or rate on bills.',
+        'Only Super Admin, Management, or staff with GST_SETTINGS permission can manually override GST Plus/Minus mode or rate on bills.',
       );
     }
 
@@ -295,8 +315,8 @@ export class InvoicesService {
       );
     }
 
-    if (order.status === OrderStatus.CANCELLED) {
-      throw new BadRequestException('Cannot generate invoice for a CANCELLED order');
+    if (order.status === OrderStatus.CANCELLED || order.status === OrderStatus.RETURNED) {
+      throw new BadRequestException(`Cannot generate invoice for a ${order.status} order`);
     }
 
     if (order.invoice) {
@@ -307,8 +327,7 @@ export class InvoicesService {
 
     const gstConfig = await this.getGstConfig();
     const homeState = (gstConfig.companyState || this.companyHomeState).trim().toLowerCase();
-    const customerState = order.customer?.state?.trim().toLowerCase() || '';
-    const isIntraState = customerState === homeState || customerState.includes(homeState);
+    const isIntraState = this.isIntraStateCustomer(order.customer?.state, homeState);
 
     const chosenMode: GstCalculationMode =
       overrideDto?.gstMode ??
@@ -371,128 +390,86 @@ export class InvoicesService {
             roundOffEnabled: chosenRoundOff,
           });
 
-    const invoiceNumber = await this.generateInvoiceNumber();
-
-    const createdInvoice = await this.prisma.$transaction(async (tx) => {
-      // 0. Sync per-line GST metadata on OrderItems if items exist
-      if ('items' in calc && Array.isArray(calc.items) && order.items?.length && tx.orderItem?.update) {
-        for (let i = 0; i < order.items.length; i++) {
-          const lineCalc = calc.items[i];
-          if (lineCalc) {
-            await tx.orderItem.update({
-              where: { id: order.items[i].id },
-              data: {
-                gstRate: lineCalc.gstRate,
-                taxableAmount: lineCalc.taxableAmount,
-                gstAmount: lineCalc.lineTaxAmount,
-              },
-            });
+    // Retry invoice creation up to 3 times if concurrent billing hits a P2002 invoiceNumber collision
+    let createdInvoice: any = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const invoiceNumber = await this.generateInvoiceNumber();
+      try {
+        createdInvoice = await this.prisma.$transaction(async (tx) => {
+          // 0. Sync per-line GST metadata on OrderItems if items exist
+          if ('items' in calc && Array.isArray(calc.items) && order.items?.length && tx.orderItem?.update) {
+            for (let i = 0; i < order.items.length; i++) {
+              const lineCalc = calc.items[i];
+              if (lineCalc) {
+                await tx.orderItem.update({
+                  where: { id: order.items[i].id },
+                  data: {
+                    gstRate: lineCalc.gstRate,
+                    taxableAmount: lineCalc.taxableAmount,
+                    gstAmount: lineCalc.lineTaxAmount,
+                  },
+                });
+              }
+            }
           }
-        }
-      }
 
-      // 1. Create Invoice record with full GST Plus/Minus breakdown
-      const invoice = await tx.invoice.create({
-        data: {
-          invoiceNumber,
-          orderId: order.id,
-          gstMode: chosenMode,
-          gstRate: calc.effectiveGstRate,
-          taxableAmount: calc.taxableAmount,
-          cgstAmount: calc.cgstAmount,
-          sgstAmount: calc.sgstAmount,
-          igstAmount: calc.igstAmount,
-          manualAdjustment: calc.manualAdjustment,
-          roundOffAmount: calc.roundOffAmount,
-          totalTax: calc.totalTax,
-          grandTotal: calc.grandTotal,
-        },
-        include: {
-          order: {
+          // 1. Create Invoice record with full GST Plus/Minus breakdown
+          const invoice = await tx.invoice.create({
+            data: {
+              invoiceNumber,
+              orderId: order.id,
+              gstMode: chosenMode,
+              gstRate: calc.effectiveGstRate,
+              taxableAmount: calc.taxableAmount,
+              cgstAmount: calc.cgstAmount,
+              sgstAmount: calc.sgstAmount,
+              igstAmount: calc.igstAmount,
+              manualAdjustment: calc.manualAdjustment,
+              roundOffAmount: calc.roundOffAmount,
+              totalTax: calc.totalTax,
+              grandTotal: calc.grandTotal,
+            },
             include: {
-              customer: true,
-              items: {
-                include: { product: true },
+              order: {
+                include: {
+                  customer: true,
+                  items: {
+                    include: { product: true },
+                  },
+                },
               },
             },
-          },
-        },
-      });
-
-      // 2. Sync order totals & advance CONFIRMED -> PROCESSING
-      await tx.order.update({
-        where: { id: order.id },
-        data: {
-          ...(order.status === OrderStatus.CONFIRMED ? { status: OrderStatus.PROCESSING } : {}),
-          gstMode: chosenMode,
-          appliedGstRate: calc.effectiveGstRate,
-          taxAmount: calc.totalTax,
-          totalAmount: calc.grandTotal,
-        },
-      });
-
-      // 3. Atomically deduct available warehouse inventory and reserve for dispatch
-      for (const item of order.items) {
-        let inventory = await tx.inventory.findUnique({
-          where: { productId: item.productId },
-        });
-
-        if (!inventory) {
-          inventory = await tx.inventory.create({
-            data: {
-              productId: item.productId,
-              availableQuantity: 100,
-              reservedQuantity: 0,
-              lowStockThreshold: 20,
-            },
           });
-        }
 
-        const priorReservation = await tx.inventoryTransaction.findFirst({
-          where: {
-            inventoryId: inventory.id,
-            type: InventoryTxType.ORDER_RESERVATION,
-            notes: { contains: order.orderNumber },
-          },
-        });
-
-        if (!priorReservation) {
-          const newAvailable = Math.max(0, inventory.availableQuantity - item.quantity);
-          const newReserved = inventory.reservedQuantity + item.quantity;
-
-          await tx.inventory.update({
-            where: { id: inventory.id },
+          // 2. Sync order totals & advance CONFIRMED -> PROCESSING
+          await tx.order.update({
+            where: { id: order.id },
             data: {
-              availableQuantity: newAvailable,
-              reservedQuantity: newReserved,
+              ...(order.status === OrderStatus.CONFIRMED ? { status: OrderStatus.PROCESSING } : {}),
+              gstMode: chosenMode,
+              appliedGstRate: calc.effectiveGstRate,
+              taxAmount: calc.totalTax,
+              totalAmount: calc.grandTotal,
             },
           });
 
-          await tx.inventoryTransaction.create({
-            data: {
-              inventoryId: inventory.id,
-              type: InventoryTxType.ORDER_RESERVATION,
-              quantity: item.quantity,
-              balanceAfter: newAvailable,
-              notes: `Billed & deducted for GST Invoice ${invoiceNumber} (Order ${order.orderNumber})`,
-            },
+          // 3. Atomically deduct available warehouse inventory (aggregates duplicate SKUs & prevents double deduction)
+          await reserveOrderInventoryIdempotent(tx, {
+            orderNumber: order.orderNumber,
+            items: order.items || [],
+            notes: `Billed & deducted for GST Invoice ${invoiceNumber} (Order ${order.orderNumber})`,
+            defaultInitialAvailable: 0,
           });
 
-          this.logger.log(
-            `Inventory deducted for ${item.product?.name || item.productId}: -${item.quantity} units (Available: ${inventory.availableQuantity} -> ${newAvailable}, Reserved: ${newReserved}) for Invoice ${invoiceNumber}`,
-          );
-        }
-      }
-
-      // 4. Record Audit Log
-      await tx.auditLog.create({
-        data: {
-          userId: user.id,
-          action: 'INVOICE_GENERATED',
-          entityType: 'Invoice',
-          entityId: invoice.id,
-          newState: {
-            invoiceNumber: invoice.invoiceNumber,
+          // 4. Record Audit Log
+          await tx.auditLog.create({
+            data: {
+              userId: user.id,
+              action: 'INVOICE_GENERATED',
+              entityType: 'Invoice',
+              entityId: invoice.id,
+              newState: {
+                invoiceNumber: invoice.invoiceNumber,
             orderNumber: order.orderNumber,
             gstMode: chosenMode,
             gstRate: calc.effectiveGstRate,
@@ -509,8 +486,18 @@ export class InvoicesService {
         `Invoice ${invoice.invoiceNumber} generated for order ${order.orderNumber} [${chosenMode} @ ${calc.effectiveGstRate}%]. Taxable: ₹${calc.taxableAmount}, Tax: ₹${calc.totalTax}, Grand Total: ₹${calc.grandTotal}`,
       );
 
-      return invoice;
-    });
+          return invoice;
+        });
+        break;
+      } catch (err: any) {
+        const isNumberCollision =
+          err?.code === 'P2002' &&
+          JSON.stringify(err?.meta?.target || '').includes('invoiceNumber');
+        if (!isNumberCollision || attempt === 2) {
+          throw err;
+        }
+      }
+    }
 
     // 5. Real-time alert to Super Admin and Operations Management
     try {
@@ -600,8 +587,8 @@ export class InvoicesService {
     dto: GenerateInvoiceWithGstDto,
     user: AuthenticatedUser,
   ) {
-    if (user.role !== RoleType.SUPER_ADMIN && user.role !== RoleType.MANAGEMENT) {
-      throw new ForbiddenException('Only Super Admin or Operations Management can manually adjust GST on an issued bill.');
+    if (!this.hasGstControlAccess(user)) {
+      throw new ForbiddenException('Only Super Admin, Management, or staff with GST_SETTINGS permission can manually adjust GST on an issued bill.');
     }
 
     const invoice = await this.prisma.invoice.findUnique({
@@ -620,10 +607,21 @@ export class InvoicesService {
       throw new NotFoundException(`Invoice with ID ${invoiceId} not found`);
     }
 
+    const lockedOrderStatuses: OrderStatus[] = [
+      OrderStatus.CANCELLED,
+      OrderStatus.SHIPPED,
+      OrderStatus.DELIVERED,
+      OrderStatus.RETURNED,
+    ];
+    if (invoice.order && lockedOrderStatuses.includes(invoice.order.status)) {
+      throw new BadRequestException(
+        `Cannot recalculate GST on an invoice whose order is already ${invoice.order.status}.`,
+      );
+    }
+
     const gstConfig = await this.getGstConfig();
     const homeState = (gstConfig.companyState || this.companyHomeState).trim().toLowerCase();
-    const customerState = invoice.order?.customer?.state?.trim().toLowerCase() || 'gujarat';
-    const isIntraState = customerState === homeState || customerState.includes(homeState);
+    const isIntraState = this.isIntraStateCustomer(invoice.order?.customer?.state, homeState);
 
     const targetMode: GstCalculationMode =
       dto.gstMode ?? invoice.gstMode ?? GstCalculationMode.INCLUSIVE;
@@ -635,6 +633,13 @@ export class InvoicesService {
         : Number(invoice.manualAdjustment ?? 0);
     const targetRoundOff =
       dto.roundOffEnabled !== undefined ? dto.roundOffEnabled : Boolean(gstConfig.roundOffEnabled);
+
+    const overrideRateForRecalc =
+      dto.gstRate !== undefined
+        ? targetRate
+        : gstConfig.overrideProductGst
+        ? Number(gstConfig.defaultGstRate)
+        : undefined;
 
     const calc =
       invoice.order.items && invoice.order.items.length > 0
@@ -652,7 +657,7 @@ export class InvoicesService {
             {
               discountAmount: Number(invoice.order.discountAmount || 0),
               gstMode: targetMode as GstModeType,
-              overrideGstRate: dto.gstRate !== undefined ? targetRate : undefined,
+              overrideGstRate: overrideRateForRecalc,
               isIntraState,
               manualAdjustment: targetManualAdj,
               roundOffEnabled: targetRoundOff,
@@ -753,9 +758,22 @@ export class InvoicesService {
   /**
    * Retrieves all invoices
    */
-  async findAll(page = 1, limit = 50, search?: string, date?: string) {
-    const skip = (page - 1) * limit;
+  async findAll(
+    page = 1,
+    limit = 50,
+    search?: string,
+    date?: string,
+    user?: AuthenticatedUser,
+  ) {
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
+    const skip = (safePage - 1) * safeLimit;
     const where: any = {};
+
+    // Anti-IDOR: Salespersons may only view invoices for orders they created
+    if (user?.role === RoleType.SALESPERSON) {
+      where.order = { createdById: user.id };
+    }
 
     if (search && search.trim()) {
       const q = search.trim();
@@ -768,14 +786,8 @@ export class InvoicesService {
     }
 
     if (date && date.trim()) {
-      const targetDate = new Date(date.trim());
-      if (!isNaN(targetDate.getTime())) {
-        const startOfDay = new Date(targetDate);
-        startOfDay.setHours(0, 0, 0, 0);
-        const endOfDay = new Date(targetDate);
-        endOfDay.setHours(23, 59, 59, 999);
-        where.issuedAt = { gte: startOfDay, lte: endOfDay };
-      }
+      const bounds = getIstDayBounds(date.trim());
+      where.issuedAt = { gte: bounds.start, lte: bounds.end };
     }
 
     const [total, invoices] = await Promise.all([
@@ -783,7 +795,7 @@ export class InvoicesService {
       this.prisma.invoice.findMany({
         where,
         skip,
-        take: limit,
+        take: safeLimit,
         orderBy: { issuedAt: 'desc' },
         include: {
           order: {
@@ -859,7 +871,7 @@ export class InvoicesService {
   /**
    * Retrieves invoice by order ID
    */
-  async findByOrderId(orderId: string) {
+  async findByOrderId(orderId: string, user?: AuthenticatedUser) {
     const invoice = await this.prisma.invoice.findUnique({
       where: { orderId },
       include: {
@@ -879,13 +891,17 @@ export class InvoicesService {
       throw new NotFoundException(`Invoice for order ID ${orderId} not found`);
     }
 
+    if (user?.role === RoleType.SALESPERSON && invoice.order?.createdById !== user.id) {
+      throw new ForbiddenException('Access denied: You can only view invoices for your own orders');
+    }
+
     return invoice;
   }
 
   /**
    * Retrieves single invoice by ID
    */
-  async findById(id: string) {
+  async findById(id: string, user?: AuthenticatedUser) {
     const invoice = await this.prisma.invoice.findUnique({
       where: { id },
       include: {
@@ -905,31 +921,38 @@ export class InvoicesService {
       throw new NotFoundException(`Invoice with ID ${id} not found`);
     }
 
+    if (user?.role === RoleType.SALESPERSON && invoice.order?.createdById !== user.id) {
+      throw new ForbiddenException('Access denied: You can only view invoices for your own orders');
+    }
+
     return invoice;
   }
 
   /**
    * Retrieves confirmed orders awaiting billing (Approved, but no invoice yet)
    */
-  async getBillingQueue(page = 1, limit = 50, search?: string, date?: string) {
-    const skip = (page - 1) * limit;
+  async getBillingQueue(
+    page = 1,
+    limit = 50,
+    search?: string,
+    date?: string,
+    user?: AuthenticatedUser,
+  ) {
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
+    const skip = (safePage - 1) * safeLimit;
     const where: any = {
       status: { in: [OrderStatus.CONFIRMED, OrderStatus.PROCESSING] },
       invoice: null,
+      ...(user?.role === RoleType.SALESPERSON ? { createdById: user.id } : {}),
     };
 
     if (date && date.trim()) {
-      const d = new Date(date.trim());
-      if (!isNaN(d.getTime())) {
-        const startOfDay = new Date(d);
-        startOfDay.setHours(0, 0, 0, 0);
-        const endOfDay = new Date(d);
-        endOfDay.setHours(23, 59, 59, 999);
-        where.createdAt = {
-          gte: startOfDay,
-          lte: endOfDay,
-        };
-      }
+      const bounds = getIstDayBounds(date.trim());
+      where.createdAt = {
+        gte: bounds.start,
+        lte: bounds.end,
+      };
     }
 
     if (search && search.trim()) {
@@ -1138,53 +1161,19 @@ export class InvoicesService {
         reason: `Order ${order.orderNumber} cancelled at Billing Desk (${user.employeeCode}): ${cleanReason}`,
       });
 
-      // 3. Idempotent Warehouse Stock Restoration (never double-restocks on repeat/prior cancellations)
-      const restocked: Array<{ productId: string; productName: string; quantity: number }> = [];
-      if (order.status !== OrderStatus.DRAFT && Array.isArray(order.items)) {
-        for (const item of order.items) {
-          const inv = await tx.inventory.findUnique({
-            where: { productId: item.productId },
-          });
-          if (!inv) continue;
-
-          const alreadyRestocked = await tx.inventoryTransaction.findFirst({
-            where: {
-              inventoryId: inv.id,
-              type: InventoryTxType.ORDER_CANCELLED,
-              notes: { contains: order.orderNumber },
-            },
-          });
-
-          if (!alreadyRestocked) {
-            const newAvailable = inv.availableQuantity + item.quantity;
-            const newReserved = Math.max(0, inv.reservedQuantity - item.quantity);
-
-            await tx.inventory.update({
-              where: { id: inv.id },
-              data: {
-                availableQuantity: newAvailable,
-                reservedQuantity: newReserved,
-              },
-            });
-
-            await tx.inventoryTransaction.create({
-              data: {
-                inventoryId: inv.id,
-                type: InventoryTxType.ORDER_CANCELLED,
-                quantity: item.quantity,
-                balanceAfter: newAvailable,
-                notes: `Billing cancelled Order ${order.orderNumber} (${user.employeeCode}): ${cleanReason}`,
-              },
-            });
-
-            restocked.push({
-              productId: item.productId,
-              productName: item.product?.name || item.productId,
-              quantity: item.quantity,
-            });
-          }
-        }
-      }
+      // 3. Idempotent Warehouse Stock Restoration:
+      // - Unbilled CONFIRMED orders only restock if an ORDER_RESERVATION actually occurred (prevents phantom stock inflation!)
+      // - Billed/Shipped orders restock idempotently (never double-restocks, truncates notes to 255 chars)
+      const restocked =
+        order.status !== OrderStatus.DRAFT && Array.isArray(order.items)
+          ? await restockOrderInventoryIdempotent(tx, {
+              orderNumber: order.orderNumber,
+              items: order.items,
+              notes: `Billing cancelled Order ${order.orderNumber} (${user.employeeCode}): ${cleanReason}`,
+              txType: InventoryTxType.ORDER_CANCELLED,
+              requirePriorReservation: !order.invoice && order.status === OrderStatus.CONFIRMED,
+            })
+          : [];
 
       // 4. Immutable Audit Log
       await tx.auditLog.create({
@@ -1277,17 +1266,15 @@ export class InvoicesService {
    * KPI metrics for the Billing Workspace
    */
   async getBillingStats() {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const { start: today } = getIstDayBounds();
 
     const [
       awaitingBillingCount,
       billedTodayCount,
       totalInvoicedRevenue,
-      lowStockAlerts,
+      inventoryLevels,
       totalInvoicesCount,
       cancelledInvoicesCount,
-      totalInventoryCount,
       gstConfig,
     ] = await Promise.all([
       this.prisma.order.count({
@@ -1299,19 +1286,17 @@ export class InvoicesService {
       this.prisma.invoice.count({
         where: {
           issuedAt: { gte: today },
-          order: { status: { not: OrderStatus.CANCELLED } },
+          order: { status: { notIn: [OrderStatus.CANCELLED, OrderStatus.RETURNED] } },
         },
       }),
       this.prisma.invoice.aggregate({
         where: {
-          order: { status: { not: OrderStatus.CANCELLED } },
+          order: { status: { notIn: [OrderStatus.CANCELLED, OrderStatus.RETURNED] } },
         },
         _sum: { grandTotal: true, totalTax: true },
       }),
-      this.prisma.inventory.count({
-        where: {
-          availableQuantity: { lte: 20 },
-        },
+      this.prisma.inventory.findMany({
+        select: { availableQuantity: true, lowStockThreshold: true },
       }),
       this.prisma.invoice.count(),
       this.prisma.invoice.count({
@@ -1319,9 +1304,13 @@ export class InvoicesService {
           order: { status: OrderStatus.CANCELLED },
         },
       }),
-      this.prisma.inventory.count(),
       this.getGstConfig(),
     ]);
+
+    const lowStockAlerts = (inventoryLevels || []).filter(
+      (i) => i.availableQuantity <= i.lowStockThreshold,
+    ).length;
+    const totalInventoryCount = (inventoryLevels || []).length;
 
     return {
       awaitingBillingCount,

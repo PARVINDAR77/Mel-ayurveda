@@ -622,4 +622,43 @@ describe('DelhiveryService — Live Scan Push Webhook & Diagnostics', () => {
     expect(batchRes.received).toBe(true);
     expect((batchRes as any).processedCount).toBe(2);
   });
+
+  it('rejects spoofed CF-Connecting-IP + CF-Ray headers when TRUST_CLOUDFLARE_HEADERS is not enabled (C3 fix)', async () => {
+    delete process.env.TRUST_CLOUDFLARE_HEADERS;
+    await expect(
+      service.handleIncomingWebhook(
+        {
+          'cf-ray': 'fake-ray-123',
+          'cf-connecting-ip': '13.229.195.68',
+          'x-real-ip': '203.0.113.77',
+        },
+        { Shipment: { AWB: '36636310281573' } },
+        '172.18.0.2',
+      ),
+    ).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('rejects webhook when secret is hidden inside a non-designated header or when webhookSecret is empty from untrusted IP', async () => {
+    await expect(
+      service.handleIncomingWebhook(
+        { 'user-agent': 'evil dlv_wh_test_secret_123', 'x-real-ip': '203.0.113.88' },
+        { Shipment: { AWB: '36636310281573' } },
+        '172.18.0.2',
+      ),
+    ).rejects.toThrow(UnauthorizedException);
+
+    mockPrisma.delhiveryConfig.findFirst.mockResolvedValueOnce({
+      id: 'cfg-1',
+      environment: 'production',
+      clientName: '5e7e60-AMRITKALASHAYURVEDA-do',
+      webhookSecret: '',
+    });
+    await expect(
+      service.handleIncomingWebhook(
+        { 'x-real-ip': '203.0.113.88' },
+        { Shipment: { AWB: '36636310281573' } },
+        '172.18.0.2',
+      ),
+    ).rejects.toThrow(UnauthorizedException);
+  });
 });

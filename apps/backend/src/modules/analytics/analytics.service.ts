@@ -1,6 +1,8 @@
 import { Injectable, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { RoleType, LeadStatus, OrderStatus, ShipmentStatus, FollowUpStatus } from '@prisma/client';
+import { RoleType, LeadStatus, OrderStatus, FollowUpStatus } from '@prisma/client';
+import { getIstDateKey, getIstDayBounds, getIstMonthStart } from '../../common/utils/ist-date.util';
+import { evaluatePendingSheetRowState } from '../approvals/pending-sheet-row-state.util';
 
 @Injectable()
 export class AnalyticsService {
@@ -14,16 +16,60 @@ export class AnalyticsService {
       case RoleType.SUPER_ADMIN:
         return this.getAdminDashboard();
       case RoleType.SALESPERSON:
+      case RoleType.FOLLOWUP_EXECUTIVE:
         return this.getSalesDashboard(user.id);
       case RoleType.PENDING_REVIEWER:
-        return this.getPendingReviewDashboard(user.id);
+        return this.getApprovalDashboard(user.id);
       case RoleType.APPROVAL_OFFICER:
         return this.getApprovalDashboard(user.id);
       case RoleType.MANAGEMENT:
+      case RoleType.BILLING_EXECUTIVE:
         return this.getManagementDashboard();
       default:
         throw new ForbiddenException('User role is not authorized for any dashboard view');
     }
+  }
+
+  /**
+   * Counts genuinely pending approval rows (excluding historical PREVIOUS_DATA Excel rows).
+   */
+  private async countGenuinePendingApprovals(): Promise<number> {
+    if (typeof this.prisma.approvalRequest?.findMany === 'function') {
+      const openReqs = await this.prisma.approvalRequest.findMany({
+        where: { decision: null },
+        select: {
+          id: true,
+          leadId: true,
+          decision: true,
+          lead: {
+            select: {
+              id: true,
+              customerName: true,
+              phoneNumber: true,
+              status: true,
+              rawPayload: true,
+            },
+          },
+        },
+      });
+      const seenLeadIds = new Set<string>();
+      let count = 0;
+      for (const r of openReqs) {
+        if (r.leadId) {
+          if (seenLeadIds.has(r.leadId)) continue;
+          seenLeadIds.add(r.leadId);
+        }
+        const rawPayload = (r.lead as any)?.rawPayload;
+        const pendingSheet =
+          rawPayload && typeof rawPayload === 'object' && rawPayload.pendingSheet
+            ? rawPayload.pendingSheet
+            : null;
+        const state = evaluatePendingSheetRowState({ ...r, pendingSheet });
+        if (state.isPendingApproval) count += 1;
+      }
+      return count;
+    }
+    return this.prisma.approvalRequest.count({ where: { decision: null } });
   }
 
   /**
@@ -105,29 +151,21 @@ export class AnalyticsService {
         _sum: { totalAmount: true },
         where: {
           status: { in: [OrderStatus.CONFIRMED, OrderStatus.PROCESSING, OrderStatus.SHIPPED, OrderStatus.DELIVERED] },
-          OR: [
-            { createdAt: { gte: todayStart, lte: todayEnd } },
-            { updatedAt: { gte: todayStart, lte: todayEnd } },
-          ],
+          createdAt: { gte: todayStart, lte: todayEnd },
         },
       }),
       this.prisma.order.aggregate({
         _sum: { totalAmount: true },
         where: {
           status: { in: [OrderStatus.CONFIRMED, OrderStatus.PROCESSING, OrderStatus.SHIPPED, OrderStatus.DELIVERED] },
-          OR: [
-            { createdAt: { gte: startOfMonth } },
-            { updatedAt: { gte: startOfMonth } },
-          ],
+          createdAt: { gte: startOfMonth },
         },
       }),
       this.prisma.callLog.count(),
       this.prisma.callLog.count({
         where: { calledAt: { gte: todayStart, lte: todayEnd } },
       }),
-      this.prisma.approvalRequest.count({
-        where: { decision: null },
-      }),
+      this.countGenuinePendingApprovals(),
       this.prisma.order.findMany({
         take: 6,
         orderBy: { createdAt: 'desc' },
@@ -177,43 +215,60 @@ export class AnalyticsService {
       percentage: totalLeads > 0 ? Number(((source._count.leads / totalLeads) * 100).toFixed(1)) : 0,
     }));
 
-    // Sales team performance overview (with Today's IST Calls, Orders & Amount Generated)
-    const salesTeamPerformance = await Promise.all(
-      salespeople.map(async (rep) => {
-        const [conversions, repCallsToday, repOrdersToday, repAmountTodayAgg] = await Promise.all([
-          this.prisma.lead.count({
-            where: {
-              assignedToId: rep.id,
-              status: LeadStatus.CONVERTED,
-            },
-          }),
-          this.prisma.callLog.count({
-            where: {
-              callerId: rep.id,
-              calledAt: { gte: todayStart, lte: todayEnd },
-            },
-          }),
-          this.prisma.order.count({
-            where: {
-              createdById: rep.id,
-              createdAt: { gte: todayStart, lte: todayEnd },
-              status: { notIn: [OrderStatus.CANCELLED] },
-            },
-          }),
-          this.prisma.order.aggregate({
-            where: {
-              createdById: rep.id,
-              createdAt: { gte: todayStart, lte: todayEnd },
-              status: { notIn: [OrderStatus.CANCELLED] },
-            },
-            _sum: { totalAmount: true },
-          }),
-        ]);
+    // Sales team performance overview (batched with groupBy to avoid N+1 queries; falls back cleanly in partial mocks)
+    const repIds = salespeople.map((r) => r.id);
+    const realizedStatuses = [
+      OrderStatus.CONFIRMED,
+      OrderStatus.PROCESSING,
+      OrderStatus.SHIPPED,
+      OrderStatus.DELIVERED,
+    ];
+    let salesTeamPerformance: Array<any>;
+    if (
+      repIds.length > 0 &&
+      typeof (this.prisma.lead as any)?.groupBy === 'function' &&
+      typeof (this.prisma.callLog as any)?.groupBy === 'function' &&
+      typeof (this.prisma.order as any)?.groupBy === 'function'
+    ) {
+      const [convGroups, callGroups, orderGroups] = await Promise.all([
+        this.prisma.lead.groupBy({
+          by: ['assignedToId'],
+          where: { assignedToId: { in: repIds }, status: LeadStatus.CONVERTED },
+          _count: { id: true },
+        }),
+        this.prisma.callLog.groupBy({
+          by: ['callerId'],
+          where: { callerId: { in: repIds }, calledAt: { gte: todayStart, lte: todayEnd } },
+          _count: { id: true },
+        }),
+        this.prisma.order.groupBy({
+          by: ['createdById'],
+          where: {
+            createdById: { in: repIds },
+            createdAt: { gte: todayStart, lte: todayEnd },
+            status: { in: realizedStatuses },
+          },
+          _count: { id: true },
+          _sum: { totalAmount: true },
+        }),
+      ]);
+      const convMap = new Map(convGroups.map((g) => [g.assignedToId, g._count.id]));
+      const callsMap = new Map(callGroups.map((g) => [g.callerId, g._count.id]));
+      const ordersMap = new Map(
+        orderGroups.map((g) => [
+          g.createdById,
+          { count: g._count.id, sum: Number(g._sum.totalAmount || 0) },
+        ]),
+      );
+
+      salesTeamPerformance = salespeople.map((rep) => {
+        const conversions = convMap.get(rep.id) || 0;
+        const repCallsToday = callsMap.get(rep.id) || 0;
+        const ordStat = ordersMap.get(rep.id) || { count: 0, sum: 0 };
         const conversionRate =
           rep._count.assignedLeads > 0
             ? Number(((conversions / rep._count.assignedLeads) * 100).toFixed(1))
             : 0;
-
         return {
           id: rep.id,
           employeeCode: rep.employeeCode,
@@ -221,14 +276,66 @@ export class AnalyticsService {
           isActive: rep.isActive,
           assignedLeads: rep._count.assignedLeads,
           callsLogged: rep._count.callLogs,
-          callsToday: repCallsToday || 0,
-          ordersToday: repOrdersToday || 0,
-          salesAmountToday: Number(repAmountTodayAgg?._sum?.totalAmount || 0),
+          callsToday: repCallsToday,
+          ordersToday: ordStat.count,
+          salesAmountToday: ordStat.sum,
           conversions,
           conversionRate,
         };
-      }),
-    );
+      });
+    } else {
+      salesTeamPerformance = await Promise.all(
+        salespeople.map(async (rep) => {
+          const [conversions, repCallsToday, repOrdersToday, repAmountTodayAgg] = await Promise.all([
+            this.prisma.lead.count({
+              where: {
+                assignedToId: rep.id,
+                status: LeadStatus.CONVERTED,
+              },
+            }),
+            this.prisma.callLog.count({
+              where: {
+                callerId: rep.id,
+                calledAt: { gte: todayStart, lte: todayEnd },
+              },
+            }),
+            this.prisma.order.count({
+              where: {
+                createdById: rep.id,
+                createdAt: { gte: todayStart, lte: todayEnd },
+                status: { in: realizedStatuses },
+              },
+            }),
+            this.prisma.order.aggregate({
+              where: {
+                createdById: rep.id,
+                createdAt: { gte: todayStart, lte: todayEnd },
+                status: { in: realizedStatuses },
+              },
+              _sum: { totalAmount: true },
+            }),
+          ]);
+          const conversionRate =
+            rep._count.assignedLeads > 0
+              ? Number(((conversions / rep._count.assignedLeads) * 100).toFixed(1))
+              : 0;
+
+          return {
+            id: rep.id,
+            employeeCode: rep.employeeCode,
+            name: `${rep.firstName} ${rep.lastName}`,
+            isActive: rep.isActive,
+            assignedLeads: rep._count.assignedLeads,
+            callsLogged: rep._count.callLogs,
+            callsToday: repCallsToday || 0,
+            ordersToday: repOrdersToday || 0,
+            salesAmountToday: Number(repAmountTodayAgg?._sum?.totalAmount || 0),
+            conversions,
+            conversionRate,
+          };
+        }),
+      );
+    }
 
     salesTeamPerformance.sort(
       (a, b) =>
@@ -306,11 +413,7 @@ export class AnalyticsService {
       throw new NotFoundException('Salesperson not found');
     }
 
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-
-    const todayEnd = new Date();
-    todayEnd.setHours(23, 59, 59, 999);
+    const { start: todayStart, end: todayEnd } = getIstDayBounds();
 
     const [
       totalAssigned,
@@ -349,7 +452,7 @@ export class AnalyticsService {
       this.prisma.lead.count({
         where: {
           assignedToId: salespersonId,
-          status: { in: [LeadStatus.APPROVAL_REQUESTED, LeadStatus.APPROVED] },
+          status: LeadStatus.APPROVED,
         },
       }),
       this.prisma.lead.count({
@@ -426,10 +529,8 @@ export class AnalyticsService {
    * Panel 03: Pending Review Dashboard
    */
   async getPendingReviewDashboard(userId?: string) {
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-
     const now = new Date();
+    const { start: todayStart } = getIstDayBounds(now);
     const twentyFourHoursAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
 
     const [
@@ -505,7 +606,10 @@ export class AnalyticsService {
         underReviewCount: inReviewQueue,
         totalOpenWorkload: totalPendingQueue + inReviewQueue,
         overdueReviewsCount, // > 24 hours SLA
-        slaBreachRiskCount: urgentPendingCount + overdueReviewsCount,
+        slaBreachRiskCount: Math.min(
+          totalPendingQueue + inReviewQueue,
+          urgentPendingCount + overdueReviewsCount,
+        ),
       },
       todayActivity: {
         totalDecidedToday: decidedToday,
@@ -528,8 +632,7 @@ export class AnalyticsService {
    * Panel 04: Approval Authority Dashboard
    */
   async getApprovalDashboard(userId?: string) {
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
+    const { start: todayStart } = getIstDayBounds();
 
     const [
       totalPendingApproval,
@@ -540,9 +643,7 @@ export class AnalyticsService {
       topDiseaseCategories,
       orderValueApproved,
     ] = await Promise.all([
-      this.prisma.approvalRequest.count({
-        where: { decision: null },
-      }),
+      this.countGenuinePendingApprovals(),
       this.prisma.approvalRequest.count({
         where: { decidedAt: { gte: todayStart } },
       }),
@@ -576,6 +677,11 @@ export class AnalyticsService {
       }),
     ]);
 
+    const cancelledFollowupToday = Math.max(
+      0,
+      decidedToday - approvedToday - rejectedToday - sendBackToday,
+    );
+
     return {
       queue: {
         totalPendingApproval,
@@ -585,6 +691,7 @@ export class AnalyticsService {
         approvedToday,
         rejectedToday,
         sendBackToday,
+        cancelledFollowupToday,
         approvalRate:
           decidedToday > 0 ? Number(((approvedToday / decidedToday) * 100).toFixed(1)) : 0,
       },
@@ -603,8 +710,13 @@ export class AnalyticsService {
    * Panel 05: Management Dashboard
    */
   async getManagementDashboard() {
-    const now = new Date();
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    const startOfMonth = getIstMonthStart();
+    const realizedStatuses = [
+      OrderStatus.CONFIRMED,
+      OrderStatus.PROCESSING,
+      OrderStatus.SHIPPED,
+      OrderStatus.DELIVERED,
+    ];
 
     const [
       totalCustomers,
@@ -635,13 +747,16 @@ export class AnalyticsService {
       this.prisma.order.count({ where: { status: OrderStatus.RETURNED } }),
       this.prisma.order.aggregate({
         _sum: { totalAmount: true },
-        where: { status: { not: OrderStatus.CANCELLED } },
+        where: { status: { in: realizedStatuses } },
       }),
       this.prisma.order.aggregate({
         _sum: { totalAmount: true },
         where: { status: OrderStatus.DELIVERED },
       }),
       this.prisma.invoice.aggregate({
+        where: {
+          order: { status: { notIn: [OrderStatus.CANCELLED, OrderStatus.RETURNED] } },
+        },
         _sum: {
           cgstAmount: true,
           sgstAmount: true,
@@ -655,6 +770,9 @@ export class AnalyticsService {
       }),
       this.prisma.orderItem.groupBy({
         by: ['productId'],
+        where: {
+          order: { status: { in: realizedStatuses } },
+        },
         _sum: { quantity: true, totalPrice: true },
         orderBy: { _sum: { quantity: 'desc' } },
         take: 5,
@@ -677,15 +795,19 @@ export class AnalyticsService {
     const deliverySuccessRate =
       attemptedOrdersCount > 0
         ? Number(((fulfilledOrdersCount / attemptedOrdersCount) * 100).toFixed(1))
-        : 100;
+        : 0;
 
-    // Attach product names to top sold items
-    const topSellingProducts = await Promise.all(
-      topProducts.map(async (item) => {
-        const prod = await this.prisma.product.findUnique({
-          where: { id: item.productId },
-          select: { name: true, sku: true },
-        });
+    // Attach product names to top sold items (batched via findMany when available)
+    const topProductIds = topProducts.map((item) => item.productId);
+    let topSellingProducts: Array<any>;
+    if (topProductIds.length > 0 && typeof (this.prisma.product as any)?.findMany === 'function') {
+      const prodRows = await this.prisma.product.findMany({
+        where: { id: { in: topProductIds } },
+        select: { id: true, name: true, sku: true },
+      });
+      const prodMap = new Map(prodRows.map((p) => [p.id, p]));
+      topSellingProducts = topProducts.map((item) => {
+        const prod = prodMap.get(item.productId);
         return {
           productId: item.productId,
           productName: prod?.name || 'Unknown',
@@ -693,8 +815,24 @@ export class AnalyticsService {
           unitsSold: item._sum.quantity || 0,
           revenue: Number(item._sum.totalPrice || 0),
         };
-      }),
-    );
+      });
+    } else {
+      topSellingProducts = await Promise.all(
+        topProducts.map(async (item) => {
+          const prod = await this.prisma.product.findUnique({
+            where: { id: item.productId },
+            select: { name: true, sku: true },
+          });
+          return {
+            productId: item.productId,
+            productName: prod?.name || 'Unknown',
+            sku: prod?.sku || 'N/A',
+            unitsSold: item._sum.quantity || 0,
+            revenue: Number(item._sum.totalPrice || 0),
+          };
+        }),
+      );
+    }
 
     return {
       customers: {
@@ -734,12 +872,15 @@ export class AnalyticsService {
    * Returns current YYYY-MM-DD in IST (Asia/Kolkata, UTC+05:30), immune to UTC VPS timezone
    */
   private getIstTodayYmd(): string {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Kolkata',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date());
+    return getIstDateKey(new Date());
+  }
+
+  private isValidCalendarYmd(ymd?: string): ymd is string {
+    if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return false;
+    const [y, m, d] = ymd.split('-').map(Number);
+    if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
   }
 
   /**
@@ -755,9 +896,8 @@ export class AnalyticsService {
     const istTodayYmd = this.getIstTodayYmd();
     const [todayYear, todayMonth] = istTodayYmd.split('-').map(Number);
 
-    if (mode === 'range' && startDateStr && /^\d{4}-\d{2}-\d{2}$/.test(startDateStr)) {
-      const safeEndStr =
-        endDateStr && /^\d{4}-\d{2}-\d{2}$/.test(endDateStr) ? endDateStr : startDateStr;
+    if (mode === 'range' && this.isValidCalendarYmd(startDateStr)) {
+      const safeEndStr = this.isValidCalendarYmd(endDateStr) ? endDateStr : startDateStr;
       const [fromYmd, toYmd] =
         startDateStr <= safeEndStr ? [startDateStr, safeEndStr] : [safeEndStr, startDateStr];
 
@@ -798,8 +938,10 @@ export class AnalyticsService {
       let month = todayMonth; // 1-indexed
       if (monthStr && /^\d{4}-\d{2}$/.test(monthStr)) {
         const parts = monthStr.split('-').map(Number);
-        year = parts[0];
-        month = parts[1];
+        if (parts[0] >= 2000 && parts[0] <= 2100 && parts[1] >= 1 && parts[1] <= 12) {
+          year = parts[0];
+          month = parts[1];
+        }
       }
       const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
       const ym = `${year}-${String(month).padStart(2, '0')}`;
@@ -821,8 +963,7 @@ export class AnalyticsService {
         monthEnd: endDate,
       };
     } else {
-      const targetYmd =
-        dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : istTodayYmd;
+      const targetYmd = this.isValidCalendarYmd(dateStr) ? dateStr : istTodayYmd;
       const startDate = new Date(`${targetYmd}T00:00:00.000+05:30`);
       const endDate = new Date(`${targetYmd}T23:59:59.999+05:30`);
       const isToday = targetYmd === istTodayYmd;
@@ -874,10 +1015,15 @@ export class AnalyticsService {
     );
     const { startDate, endDate, monthStart, monthEnd, mode, label, dateStr, endDateStr } = range;
 
+    const validRole =
+      query.role && (Object.values(RoleType) as string[]).includes(query.role)
+        ? query.role
+        : undefined;
+
     const users = await this.prisma.user.findMany({
       where: {
         isActive: true,
-        ...(query.role ? { role: query.role } : {}),
+        ...(validRole ? { role: validRole } : {}),
       },
       select: {
         id: true,
@@ -911,197 +1057,425 @@ export class AnalyticsService {
       orders: 0,
     };
 
-    const staff = await Promise.all(
-      users.map(async (u) => {
-        // 1. Leads assigned in period
-        const leadsAssigned = await this.prisma.lead.count({
+    const userIds = users.map((u) => u.id);
+    const confirmedStatuses: OrderStatus[] = [
+      OrderStatus.CONFIRMED,
+      OrderStatus.PROCESSING,
+      OrderStatus.SHIPPED,
+      OrderStatus.DELIVERED,
+    ];
+    const mStart = mode === 'monthly' ? startDate : monthStart;
+    const mEnd = mode === 'monthly' ? endDate : monthEnd;
+
+    // Batched groupBy fast path (collapses 16*N queries into ~10 constant DB queries!)
+    const canBatchGroupBy =
+      userIds.length > 0 &&
+      typeof (this.prisma.lead as any)?.groupBy === 'function' &&
+      typeof (this.prisma.order as any)?.groupBy === 'function' &&
+      typeof (this.prisma.callLog as any)?.groupBy === 'function' &&
+      typeof (this.prisma.customerFollowUpLog as any)?.groupBy === 'function' &&
+      typeof (this.prisma.approvalRequest as any)?.groupBy === 'function' &&
+      typeof (this.prisma.pendingReview as any)?.groupBy === 'function' &&
+      typeof (this.prisma.auditLog as any)?.groupBy === 'function';
+
+    let batchMaps: any = null;
+    if (canBatchGroupBy) {
+      const [
+        leadsGrp,
+        callGrp,
+        callOutcomeGrp,
+        fuCallGrp,
+        orderStatusGrp,
+        mtdOrderGrp,
+        mtdCallsGrp,
+        approvalsGrp,
+        reviewsGrp,
+        invoicesGrp,
+      ] = await Promise.all([
+        this.prisma.lead.groupBy({
+          by: ['assignedToId'],
           where: {
-            assignedToId: u.id,
+            assignedToId: { in: userIds },
             OR: [
               { assignedAt: { gte: startDate, lte: endDate } },
               { createdAt: { gte: startDate, lte: endDate } },
             ],
           },
-        });
+          _count: { id: true },
+        }),
+        this.prisma.callLog.groupBy({
+          by: ['callerId'],
+          where: { callerId: { in: userIds }, calledAt: { gte: startDate, lte: endDate } },
+          _count: { id: true },
+          _sum: { durationSeconds: true },
+        }),
+        this.prisma.callLog.groupBy({
+          by: ['callerId', 'callOutcome'],
+          where: { callerId: { in: userIds }, calledAt: { gte: startDate, lte: endDate } },
+          _count: { id: true },
+        }),
+        this.prisma.customerFollowUpLog.groupBy({
+          by: ['callerId'],
+          where: { callerId: { in: userIds }, createdAt: { gte: startDate, lte: endDate } },
+          _count: { id: true },
+          _sum: { callDurationSeconds: true },
+        }),
+        this.prisma.order.groupBy({
+          by: ['createdById', 'status'],
+          where: {
+            createdById: { in: userIds },
+            createdAt: { gte: startDate, lte: endDate },
+            status: { notIn: [OrderStatus.CANCELLED, OrderStatus.RETURNED] },
+          },
+          _count: { id: true },
+          _sum: { totalAmount: true },
+        }),
+        this.prisma.order.groupBy({
+          by: ['createdById'],
+          where: {
+            createdById: { in: userIds },
+            createdAt: { gte: mStart, lte: mEnd },
+            status: { in: confirmedStatuses },
+          },
+          _count: { id: true },
+          _sum: { totalAmount: true },
+        }),
+        this.prisma.callLog.groupBy({
+          by: ['callerId'],
+          where: { callerId: { in: userIds }, calledAt: { gte: mStart, lte: mEnd } },
+          _count: { id: true },
+        }),
+        this.prisma.approvalRequest.groupBy({
+          by: ['officerId'],
+          where: {
+            officerId: { in: userIds },
+            decision: { not: null },
+            decidedAt: { gte: startDate, lte: endDate },
+          },
+          _count: { id: true },
+        }),
+        this.prisma.pendingReview.groupBy({
+          by: ['claimedById'],
+          where: {
+            claimedById: { in: userIds },
+            decision: { not: null },
+            decidedAt: { gte: startDate, lte: endDate },
+          },
+          _count: { id: true },
+        }),
+        this.prisma.auditLog.groupBy({
+          by: ['userId'],
+          where: {
+            userId: { in: userIds },
+            action: 'INVOICE_GENERATED',
+            createdAt: { gte: startDate, lte: endDate },
+          },
+          _count: { id: true },
+        }),
+      ]);
 
-        // 2. Calls logged in period (Lead CallLogs + Patient Care Follow-Up Calls)
-        const [
-          leadCallsCount,
-          callsDurationAgg,
-          callOutcomesRaw,
-          followUpCallsCount,
-          followUpDurationAgg,
-        ] = await Promise.all([
-          this.prisma.callLog.count({
-            where: { callerId: u.id, calledAt: { gte: startDate, lte: endDate } },
-          }),
-          this.prisma.callLog.aggregate({
-            where: { callerId: u.id, calledAt: { gte: startDate, lte: endDate } },
-            _sum: { durationSeconds: true },
-          }),
-          this.prisma.callLog.groupBy({
-            by: ['callOutcome'],
-            where: { callerId: u.id, calledAt: { gte: startDate, lte: endDate } },
-            _count: true,
-          }),
-          this.prisma.customerFollowUpLog?.count
-            ? this.prisma.customerFollowUpLog.count({
-                where: { callerId: u.id, createdAt: { gte: startDate, lte: endDate } },
-              })
-            : Promise.resolve(0),
-          this.prisma.customerFollowUpLog?.aggregate
-            ? this.prisma.customerFollowUpLog.aggregate({
-                where: { callerId: u.id, createdAt: { gte: startDate, lte: endDate } },
-                _sum: { callDurationSeconds: true },
-              })
-            : Promise.resolve({ _sum: { callDurationSeconds: 0 } }),
-        ]);
+      const callOutcomesByUser = new Map<string, Record<string, number>>();
+      for (const row of callOutcomeGrp) {
+        const cur = callOutcomesByUser.get(row.callerId) || {};
+        cur[row.callOutcome] = row._count.id;
+        callOutcomesByUser.set(row.callerId, cur);
+      }
 
-        const callsCount = leadCallsCount + followUpCallsCount;
-        const callDurationSeconds =
-          (callsDurationAgg?._sum?.durationSeconds || 0) +
-          (followUpDurationAgg?._sum?.callDurationSeconds || 0);
-        const callOutcomes = (callOutcomesRaw || []).reduce((acc, curr) => {
-          acc[curr.callOutcome] = curr._count;
-          return acc;
-        }, {} as Record<string, number>);
+      const ordersByUser = new Map<
+        string,
+        { totalCount: number; totalRev: number; confCount: number; confRev: number; pendCount: number; pendRev: number }
+      >();
+      for (const row of orderStatusGrp) {
+        const cur = ordersByUser.get(row.createdById) || {
+          totalCount: 0,
+          totalRev: 0,
+          confCount: 0,
+          confRev: 0,
+          pendCount: 0,
+          pendRev: 0,
+        };
+        const cnt = row._count.id;
+        const rev = Number(row._sum.totalAmount || 0);
+        cur.totalCount += cnt;
+        cur.totalRev += rev;
+        if (confirmedStatuses.includes(row.status)) {
+          cur.confCount += cnt;
+          cur.confRev += rev;
+        } else if (row.status === OrderStatus.DRAFT) {
+          cur.pendCount += cnt;
+          cur.pendRev += rev;
+        }
+        ordersByUser.set(row.createdById, cur);
+      }
 
-        // 3. Orders booked in period (Total + Confirmed vs Pending Draft split)
-        const confirmedStatuses = [
-          OrderStatus.CONFIRMED,
-          OrderStatus.PROCESSING,
-          OrderStatus.SHIPPED,
-          OrderStatus.DELIVERED,
-        ];
+      batchMaps = {
+        leads: new Map(leadsGrp.map((g) => [g.assignedToId, g._count.id])),
+        calls: new Map(
+          callGrp.map((g) => [
+            g.callerId,
+            { count: g._count.id, dur: Number(g._sum.durationSeconds || 0) },
+          ]),
+        ),
+        callOutcomes: callOutcomesByUser,
+        fuCalls: new Map(
+          fuCallGrp.map((g) => [
+            g.callerId,
+            { count: g._count.id, dur: Number(g._sum.callDurationSeconds || 0) },
+          ]),
+        ),
+        orders: ordersByUser,
+        mtdOrders: new Map(
+          mtdOrderGrp.map((g) => [
+            g.createdById,
+            { count: g._count.id, rev: Number(g._sum.totalAmount || 0) },
+          ]),
+        ),
+        mtdCalls: new Map(mtdCallsGrp.map((g) => [g.callerId, g._count.id])),
+        approvals: new Map(approvalsGrp.map((g) => [g.officerId, g._count.id])),
+        reviews: new Map(reviewsGrp.map((g) => [g.claimedById, g._count.id])),
+        invoices: new Map(invoicesGrp.map((g) => [g.userId, g._count.id])),
+      };
+    }
 
-        const [
-          ordersCount,
-          ordersRevenueAgg,
-          confirmedOrdersCount,
-          confirmedRevenueAgg,
-          pendingOrdersCount,
-          pendingRevenueAgg,
-        ] = await Promise.all([
-          this.prisma.order.count({
-            where: {
-              createdById: u.id,
-              createdAt: { gte: startDate, lte: endDate },
-              status: { notIn: [OrderStatus.CANCELLED] },
-            },
-          }),
-          this.prisma.order.aggregate({
-            where: {
-              createdById: u.id,
-              createdAt: { gte: startDate, lte: endDate },
-              status: { notIn: [OrderStatus.CANCELLED] },
-            },
-            _sum: { totalAmount: true },
-          }),
-          this.prisma.order.count({
-            where: {
-              createdById: u.id,
-              createdAt: { gte: startDate, lte: endDate },
-              status: { in: confirmedStatuses },
-            },
-          }),
-          this.prisma.order.aggregate({
-            where: {
-              createdById: u.id,
-              createdAt: { gte: startDate, lte: endDate },
-              status: { in: confirmedStatuses },
-            },
-            _sum: { totalAmount: true },
-          }),
-          this.prisma.order.count({
-            where: {
-              createdById: u.id,
-              createdAt: { gte: startDate, lte: endDate },
-              status: OrderStatus.DRAFT,
-            },
-          }),
-          this.prisma.order.aggregate({
-            where: {
-              createdById: u.id,
-              createdAt: { gte: startDate, lte: endDate },
-              status: OrderStatus.DRAFT,
-            },
-            _sum: { totalAmount: true },
-          }),
-        ]);
-
-        const revenueRealized = Number(ordersRevenueAgg?._sum?.totalAmount || 0);
-        const confirmedRevenue = Number(confirmedRevenueAgg?._sum?.totalAmount || 0);
-        const pendingRevenue = Number(pendingRevenueAgg?._sum?.totalAmount || 0);
-        const avgOrderValue = ordersCount > 0 ? Math.round(revenueRealized / ordersCount) : 0;
-
-        // 4. MTD numbers for Quota calculation
-        const mStart = mode === 'monthly' ? startDate : monthStart;
-        const mEnd = mode === 'monthly' ? endDate : monthEnd;
-
-        const [mtdOrdersCount, mtdRevenueAgg, mtdCallsCount] = await Promise.all([
-          this.prisma.order.count({
-            where: {
-              createdById: u.id,
-              createdAt: { gte: mStart, lte: mEnd },
-              status: { notIn: [OrderStatus.CANCELLED] },
-            },
-          }),
-          this.prisma.order.aggregate({
-            where: {
-              createdById: u.id,
-              createdAt: { gte: mStart, lte: mEnd },
-              status: { notIn: [OrderStatus.CANCELLED] },
-            },
-            _sum: { totalAmount: true },
-          }),
-          this.prisma.callLog.count({
-            where: { callerId: u.id, calledAt: { gte: mStart, lte: mEnd } },
-          }),
-        ]);
-
-        const monthlyAchieved = Number(mtdRevenueAgg?._sum?.totalAmount || 0);
-        const monthlyTarget = 100000; // Baseline ₹1,00,000 monthly quota
-        const monthlyQuotaPercentage =
-          monthlyTarget > 0 ? Number(((monthlyAchieved / monthlyTarget) * 100).toFixed(1)) : 0;
-
-        // 5. Role-specific output
+    const staff = await Promise.all(
+      users.map(async (u) => {
+        let leadsAssigned = 0;
+        let leadCallsCount = 0;
+        let followUpCallsCount = 0;
+        let callDurationSeconds = 0;
+        let callOutcomes: Record<string, number> = {};
+        let ordersCount = 0;
+        let revenueRealized = 0;
+        let confirmedOrdersCount = 0;
+        let confirmedRevenue = 0;
+        let pendingOrdersCount = 0;
+        let pendingRevenue = 0;
+        let mtdOrdersCount = 0;
+        let monthlyAchieved = 0;
+        let mtdCallsCount = 0;
         let approvalsCount = 0;
         let reviewsCount = 0;
         let invoicesCount = 0;
-        let followupsCount = followUpCallsCount;
 
-        if (u.role === RoleType.APPROVAL_OFFICER) {
-          approvalsCount = await this.prisma.approvalRequest.count({
-            where: { officerId: u.id, updatedAt: { gte: startDate, lte: endDate } },
-          });
-        } else if (u.role === RoleType.PENDING_REVIEWER) {
-          reviewsCount = await this.prisma.pendingReview.count({
-            where: { claimedById: u.id, updatedAt: { gte: startDate, lte: endDate } },
-          });
-        } else if (u.role === RoleType.BILLING_EXECUTIVE) {
-          invoicesCount = await this.prisma.auditLog.count({
+        if (batchMaps) {
+          leadsAssigned = batchMaps.leads.get(u.id) || 0;
+          const cStat = batchMaps.calls.get(u.id) || { count: 0, dur: 0 };
+          const fuStat = batchMaps.fuCalls.get(u.id) || { count: 0, dur: 0 };
+          leadCallsCount = cStat.count;
+          followUpCallsCount = fuStat.count;
+          callDurationSeconds = cStat.dur + fuStat.dur;
+          callOutcomes = batchMaps.callOutcomes.get(u.id) || {};
+          const oStat = batchMaps.orders.get(u.id) || {
+            totalCount: 0,
+            totalRev: 0,
+            confCount: 0,
+            confRev: 0,
+            pendCount: 0,
+            pendRev: 0,
+          };
+          ordersCount = oStat.totalCount;
+          revenueRealized = oStat.totalRev;
+          confirmedOrdersCount = oStat.confCount;
+          confirmedRevenue = oStat.confRev;
+          pendingOrdersCount = oStat.pendCount;
+          pendingRevenue = oStat.pendRev;
+          const mStat = batchMaps.mtdOrders.get(u.id) || { count: 0, rev: 0 };
+          mtdOrdersCount = mStat.count;
+          monthlyAchieved = mStat.rev;
+          mtdCallsCount = batchMaps.mtdCalls.get(u.id) || 0;
+          approvalsCount = u.role === RoleType.APPROVAL_OFFICER ? batchMaps.approvals.get(u.id) || 0 : 0;
+          reviewsCount = u.role === RoleType.PENDING_REVIEWER ? batchMaps.reviews.get(u.id) || 0 : 0;
+          invoicesCount = u.role === RoleType.BILLING_EXECUTIVE ? batchMaps.invoices.get(u.id) || 0 : 0;
+        } else {
+          // Fallback per-user queries for unit-test mocks without groupBy
+          leadsAssigned = await this.prisma.lead.count({
             where: {
-              userId: u.id,
-              action: 'INVOICE_GENERATED',
-              createdAt: { gte: startDate, lte: endDate },
+              assignedToId: u.id,
+              OR: [
+                { assignedAt: { gte: startDate, lte: endDate } },
+                { createdAt: { gte: startDate, lte: endDate } },
+              ],
             },
           });
+
+          const [
+            lc,
+            callsDurationAgg,
+            callOutcomesRaw,
+            fc,
+            followUpDurationAgg,
+          ] = await Promise.all([
+            this.prisma.callLog.count({
+              where: { callerId: u.id, calledAt: { gte: startDate, lte: endDate } },
+            }),
+            this.prisma.callLog.aggregate({
+              where: { callerId: u.id, calledAt: { gte: startDate, lte: endDate } },
+              _sum: { durationSeconds: true },
+            }),
+            this.prisma.callLog.groupBy({
+              by: ['callOutcome'],
+              where: { callerId: u.id, calledAt: { gte: startDate, lte: endDate } },
+              _count: true,
+            }),
+            this.prisma.customerFollowUpLog?.count
+              ? this.prisma.customerFollowUpLog.count({
+                  where: { callerId: u.id, createdAt: { gte: startDate, lte: endDate } },
+                })
+              : Promise.resolve(0),
+            this.prisma.customerFollowUpLog?.aggregate
+              ? this.prisma.customerFollowUpLog.aggregate({
+                  where: { callerId: u.id, createdAt: { gte: startDate, lte: endDate } },
+                  _sum: { callDurationSeconds: true },
+                })
+              : Promise.resolve({ _sum: { callDurationSeconds: 0 } }),
+          ]);
+
+          leadCallsCount = lc;
+          followUpCallsCount = fc;
+          callDurationSeconds =
+            (callsDurationAgg?._sum?.durationSeconds || 0) +
+            (followUpDurationAgg?._sum?.callDurationSeconds || 0);
+          callOutcomes = (callOutcomesRaw || []).reduce((acc, curr) => {
+            acc[curr.callOutcome] = curr._count;
+            return acc;
+          }, {} as Record<string, number>);
+
+          const [
+            oc,
+            ordersRevenueAgg,
+            coc,
+            confirmedRevenueAgg,
+            poc,
+            pendingRevenueAgg,
+          ] = await Promise.all([
+            this.prisma.order.count({
+              where: {
+                createdById: u.id,
+                createdAt: { gte: startDate, lte: endDate },
+                status: { notIn: [OrderStatus.CANCELLED, OrderStatus.RETURNED] },
+              },
+            }),
+            this.prisma.order.aggregate({
+              where: {
+                createdById: u.id,
+                createdAt: { gte: startDate, lte: endDate },
+                status: { notIn: [OrderStatus.CANCELLED, OrderStatus.RETURNED] },
+              },
+              _sum: { totalAmount: true },
+            }),
+            this.prisma.order.count({
+              where: {
+                createdById: u.id,
+                createdAt: { gte: startDate, lte: endDate },
+                status: { in: confirmedStatuses },
+              },
+            }),
+            this.prisma.order.aggregate({
+              where: {
+                createdById: u.id,
+                createdAt: { gte: startDate, lte: endDate },
+                status: { in: confirmedStatuses },
+              },
+              _sum: { totalAmount: true },
+            }),
+            this.prisma.order.count({
+              where: {
+                createdById: u.id,
+                createdAt: { gte: startDate, lte: endDate },
+                status: OrderStatus.DRAFT,
+              },
+            }),
+            this.prisma.order.aggregate({
+              where: {
+                createdById: u.id,
+                createdAt: { gte: startDate, lte: endDate },
+                status: OrderStatus.DRAFT,
+              },
+              _sum: { totalAmount: true },
+            }),
+          ]);
+
+          ordersCount = oc;
+          revenueRealized = Number(ordersRevenueAgg?._sum?.totalAmount || 0);
+          confirmedOrdersCount = coc;
+          confirmedRevenue = Number(confirmedRevenueAgg?._sum?.totalAmount || 0);
+          pendingOrdersCount = poc;
+          pendingRevenue = Number(pendingRevenueAgg?._sum?.totalAmount || 0);
+
+          const [moc, mtdRevenueAgg, mcc] = await Promise.all([
+            this.prisma.order.count({
+              where: {
+                createdById: u.id,
+                createdAt: { gte: mStart, lte: mEnd },
+                status: { in: confirmedStatuses },
+              },
+            }),
+            this.prisma.order.aggregate({
+              where: {
+                createdById: u.id,
+                createdAt: { gte: mStart, lte: mEnd },
+                status: { in: confirmedStatuses },
+              },
+              _sum: { totalAmount: true },
+            }),
+            this.prisma.callLog.count({
+              where: { callerId: u.id, calledAt: { gte: mStart, lte: mEnd } },
+            }),
+          ]);
+          mtdOrdersCount = moc;
+          monthlyAchieved = Number(mtdRevenueAgg?._sum?.totalAmount || 0);
+          mtdCallsCount = mcc;
+
+          if (u.role === RoleType.APPROVAL_OFFICER) {
+            approvalsCount = await this.prisma.approvalRequest.count({
+              where: {
+                officerId: u.id,
+                decision: { not: null },
+                decidedAt: { gte: startDate, lte: endDate },
+              },
+            });
+          } else if (u.role === RoleType.PENDING_REVIEWER) {
+            reviewsCount = await this.prisma.pendingReview.count({
+              where: {
+                claimedById: u.id,
+                decision: { not: null },
+                decidedAt: { gte: startDate, lte: endDate },
+              },
+            });
+          } else if (u.role === RoleType.BILLING_EXECUTIVE) {
+            invoicesCount = await this.prisma.auditLog.count({
+              where: {
+                userId: u.id,
+                action: 'INVOICE_GENERATED',
+                createdAt: { gte: startDate, lte: endDate },
+              },
+            });
+          }
         }
 
-        // 6. Incentive Calculation Engine
+        const callsCount = leadCallsCount + followUpCallsCount;
+        const avgOrderValue = ordersCount > 0 ? Math.round(revenueRealized / ordersCount) : 0;
+        const monthlyTarget = 100000; // Baseline ₹1,00,000 monthly quota
+        const monthlyQuotaPercentage =
+          monthlyTarget > 0 ? Number(((monthlyAchieved / monthlyTarget) * 100).toFixed(1)) : 0;
+        const followupsCount = followUpCallsCount;
+
+        // 6. Incentive Calculation Engine (strictly on CONFIRMED/realized revenue; monthly milestones only in monthly mode)
         let baseIncentive = 0;
         let milestoneBonus = 0;
         let activityBonus = 0;
 
         if (u.role === RoleType.SALESPERSON || u.role === RoleType.SUPER_ADMIN) {
-          baseIncentive = Math.round(revenueRealized * 0.03);
+          baseIncentive = Math.round(confirmedRevenue * 0.03);
 
-          if (monthlyAchieved >= 200000) {
-            milestoneBonus = 10000;
-          } else if (monthlyAchieved >= 100000) {
-            milestoneBonus = 4000;
-          } else if (monthlyAchieved >= 50000) {
-            milestoneBonus = 1500;
+          if (mode === 'monthly') {
+            if (monthlyAchieved >= 200000) {
+              milestoneBonus = 10000;
+            } else if (monthlyAchieved >= 100000) {
+              milestoneBonus = 4000;
+            } else if (monthlyAchieved >= 50000) {
+              milestoneBonus = 1500;
+            }
           }
 
           if (mode === 'daily' && callsCount >= 35) {

@@ -6,7 +6,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { RoleType, User, NotificationType, LeadStatus } from '@prisma/client';
+import { RoleType, User, NotificationType, LeadStatus, OrderStatus } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import { RecycleBinService } from '../recycle-bin/recycle-bin.service';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
@@ -82,55 +82,66 @@ export class UsersService {
       throw new ConflictException(`An employee with email ${email} already exists`);
     }
 
-    // Auto-generate next unique employee code
-    const employeeCode = await this.generateEmployeeCode(dto.role);
-
     // Initial password
     const rawPassword = dto.initialPassword || dto.password || 'Melayurveda@2026';
     const passwordHash = await hashPassword(rawPassword);
 
-    const newUser = await this.prisma.$transaction(async (tx) => {
-      const user = await tx.user.create({
-        data: {
-          employeeCode,
-          email,
-          passwordHash,
-          firstName: dto.firstName.trim(),
-          lastName: dto.lastName.trim(),
-          phoneNumber: dto.phoneNumber.trim(),
-          role: dto.role,
-          extraPermissions: sanitizeExtraPermissions(dto.extraPermissions),
-          isActive: true,
-          isAcceptingLeads: dto.isAcceptingLeads ?? true,
-        },
-        select: {
-          id: true,
-          employeeCode: true,
-          email: true,
-          firstName: true,
-          lastName: true,
-          phoneNumber: true,
-          role: true,
-          extraPermissions: true,
-          isActive: true,
-          isAcceptingLeads: true,
-          createdAt: true,
-        },
-      });
+    let newUser: any;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const employeeCode = await this.generateEmployeeCode(dto.role);
+      try {
+        newUser = await this.prisma.$transaction(async (tx) => {
+          const user = await tx.user.create({
+            data: {
+              employeeCode,
+              email,
+              passwordHash,
+              firstName: dto.firstName.trim(),
+              lastName: dto.lastName.trim(),
+              phoneNumber: dto.phoneNumber.trim(),
+              role: dto.role,
+              extraPermissions: sanitizeExtraPermissions(dto.extraPermissions),
+              isActive: true,
+              isAcceptingLeads: dto.isAcceptingLeads ?? true,
+            },
+            select: {
+              id: true,
+              employeeCode: true,
+              email: true,
+              firstName: true,
+              lastName: true,
+              phoneNumber: true,
+              role: true,
+              extraPermissions: true,
+              isActive: true,
+              isAcceptingLeads: true,
+              createdAt: true,
+            },
+          });
 
-      // Audit Log
-      await tx.auditLog.create({
-        data: {
-          userId: actorId,
-          action: 'EMPLOYEE_CREATED',
-          entityType: 'User',
-          entityId: user.id,
-          newState: user as any,
-        },
-      });
+          // Audit Log
+          await tx.auditLog.create({
+            data: {
+              userId: actorId,
+              action: 'EMPLOYEE_CREATED',
+              entityType: 'User',
+              entityId: user.id,
+              newState: user as any,
+            },
+          });
 
-      return user;
-    });
+          return user;
+        });
+        break;
+      } catch (err: any) {
+        const isCodeCollision =
+          err?.code === 'P2002' &&
+          JSON.stringify(err?.meta?.target || '').includes('employeeCode');
+        if (!isCodeCollision || attempt === 2) {
+          throw err;
+        }
+      }
+    }
 
     this.logger.log(`Created new employee ${newUser.employeeCode} (${newUser.role}) by admin ${actorId}`);
 
@@ -237,6 +248,7 @@ export class UsersService {
         lastName: true,
         phoneNumber: true,
         role: true,
+        extraPermissions: true,
         isActive: true,
         isAcceptingLeads: true,
         lastLoginAt: true,
@@ -272,6 +284,12 @@ export class UsersService {
     const existing = await this.prisma.user.findUnique({ where: { id } });
     if (!existing) {
       throw new NotFoundException(`Employee with ID ${id} not found`);
+    }
+
+    if (id === actorId && dto.role && dto.role !== existing.role && existing.role === RoleType.SUPER_ADMIN) {
+      throw new BadRequestException(
+        'Security violation: You cannot demote your own Super Admin role.',
+      );
     }
 
     if (dto.email && dto.email.trim().toLowerCase() !== existing.email) {
@@ -501,10 +519,21 @@ export class UsersService {
     }
 
     await this.prisma.$transaction(async (tx) => {
-      // 1. Unassign leads currently assigned to this user
+      // 1. Unassign leads currently assigned to this user:
+      //    Only reset early working leads (ASSIGNED/CONTACTED/FOLLOW_UP_REQUIRED) back to NEW;
+      //    preserve CONVERTED/APPROVED/REJECTED/APPROVAL_REQUESTED/PENDING_REVIEW statuses!
+      await tx.lead.updateMany({
+        where: {
+          assignedToId: id,
+          status: {
+            in: [LeadStatus.ASSIGNED, LeadStatus.CONTACTED, LeadStatus.FOLLOW_UP_REQUIRED],
+          },
+        },
+        data: { assignedToId: null, status: LeadStatus.NEW },
+      });
       await tx.lead.updateMany({
         where: { assignedToId: id },
-        data: { assignedToId: null, status: LeadStatus.NEW },
+        data: { assignedToId: null },
       });
 
       // 2. Clear createdById on leads created by this user
@@ -544,11 +573,35 @@ export class UsersService {
         data: { officerId: null },
       });
 
-      // 8. Reassign orders booked by this user to the administering Super Admin
+      // 8. Reassign orders, shipment remarks, returns & pickup requests to administering Super Admin (prevents FK constraint violations!)
       await tx.order.updateMany({
         where: { createdById: id },
         data: { createdById: actorId },
       });
+      if ((tx as any).shipmentRemark?.updateMany) {
+        await (tx as any).shipmentRemark.updateMany({
+          where: { createdById: id },
+          data: { createdById: actorId },
+        });
+      }
+      if ((tx as any).shipment?.updateMany) {
+        await (tx as any).shipment.updateMany({
+          where: { ofdConfirmedById: id },
+          data: { ofdConfirmedById: null },
+        });
+      }
+      if ((tx as any).orderReturn?.updateMany) {
+        await (tx as any).orderReturn.updateMany({
+          where: { handledById: id },
+          data: { handledById: null },
+        });
+      }
+      if ((tx as any).delhiveryPickupRequest?.updateMany) {
+        await (tx as any).delhiveryPickupRequest.updateMany({
+          where: { createdById: id },
+          data: { createdById: null },
+        });
+      }
 
       // 9. Remove customer follow up logs & follow-ups
       await tx.customerFollowUpLog.deleteMany({
@@ -569,35 +622,38 @@ export class UsersService {
       await tx.refreshToken.deleteMany({ where: { userId: id } });
       await tx.notification.deleteMany({ where: { userId: id } });
 
-      // 12. Archive complete snapshot to 30-Day Recovery Vault
+      // 12. Archive complete snapshot atomically to 30-Day Recovery Vault (never archive passwordHash!)
       const adminUser = await tx.user.findUnique({
         where: { id: actorId },
         select: { employeeCode: true },
       });
 
-      await this.recycleBinService.archiveRecord({
-        entityType: 'EMPLOYEE',
-        entityId: id,
-        itemIdentifier: user.employeeCode,
-        displayName: `${user.firstName} ${user.lastName} (${user.role})`,
-        category: 'Staff Credentials',
-        dataSnapshot: {
-          id: user.id,
-          employeeCode: user.employeeCode,
-          email: user.email,
-          passwordHash: user.passwordHash,
-          firstName: user.firstName,
-          lastName: user.lastName,
-          phoneNumber: user.phoneNumber,
-          role: user.role,
-          isActive: user.isActive,
-          isAcceptingLeads: user.isAcceptingLeads,
-          createdAt: user.createdAt,
+      await this.recycleBinService.archiveRecord(
+        {
+          entityType: 'EMPLOYEE',
+          entityId: id,
+          itemIdentifier: user.employeeCode,
+          displayName: `${user.firstName} ${user.lastName} (${user.role})`,
+          category: 'Staff Credentials',
+          dataSnapshot: {
+            id: user.id,
+            employeeCode: user.employeeCode,
+            email: user.email,
+            firstName: user.firstName,
+            lastName: user.lastName,
+            phoneNumber: user.phoneNumber,
+            role: user.role,
+            extraPermissions: (user as any).extraPermissions || [],
+            isActive: user.isActive,
+            isAcceptingLeads: user.isAcceptingLeads,
+            createdAt: user.createdAt,
+          },
+          deleteReason: 'Super Admin manual deletion',
+          actorId,
+          actorCode: adminUser?.employeeCode || 'MEL-ADM-001',
         },
-        deleteReason: 'Super Admin manual deletion',
-        actorId,
-        actorCode: adminUser?.employeeCode || 'MEL-ADM-001',
-      });
+        tx,
+      );
 
       // 13. Record deletion in AuditLog
       await tx.auditLog.create({
@@ -642,6 +698,7 @@ export class UsersService {
         lastName: true,
         phoneNumber: true,
         role: true,
+        extraPermissions: true,
         isActive: true,
         isAcceptingLeads: true,
         lastLoginAt: true,
@@ -763,7 +820,12 @@ export class UsersService {
         }),
         this.prisma.order.count({ where: { createdById: id } }),
         this.prisma.order.aggregate({
-          where: { createdById: id },
+          where: {
+            createdById: id,
+            status: {
+              notIn: [OrderStatus.DRAFT, OrderStatus.CANCELLED, OrderStatus.RETURNED],
+            },
+          },
           _sum: { totalAmount: true },
         }),
         this.prisma.order.groupBy({
@@ -861,32 +923,12 @@ export class UsersService {
             },
           }),
           this.prisma.invoice.aggregate({
-            where: { id: { in: invoiceIds } },
-            _sum: {
-              grandTotal: true,
-              totalTax: true,
-              cgstAmount: true,
-              sgstAmount: true,
-              igstAmount: true,
-            },
-            _count: true,
-          }),
-        ]);
-      } else {
-        // Fallback to recent system invoices if not logged by specific user ID
-        [invoices, invoicesAgg] = await Promise.all([
-          this.prisma.invoice.findMany({
-            orderBy: { issuedAt: 'desc' },
-            take: 10,
-            include: {
+            where: {
+              id: { in: invoiceIds },
               order: {
-                include: {
-                  customer: { select: { fullName: true, phoneNumber: true, state: true } },
-                },
+                status: { notIn: [OrderStatus.CANCELLED, OrderStatus.RETURNED] },
               },
             },
-          }),
-          this.prisma.invoice.aggregate({
             _sum: {
               grandTotal: true,
               totalTax: true,
@@ -899,15 +941,23 @@ export class UsersService {
         ]);
       }
 
-      // Inventory actions by this staff member
-      const inventoryAudits = await this.prisma.auditLog.findMany({
-        where: {
-          userId: id,
-          action: { in: ['INVENTORY_RESTOCKED', 'INVENTORY_ADJUSTED', 'STOCK_RESTOCKED_FROM_RETURN'] },
-        },
-        orderBy: { createdAt: 'desc' },
-        take: 10,
-      });
+      // Inventory actions by this staff member (accurate total count + 10 most recent)
+      const [inventoryActionsCount, inventoryAudits] = await Promise.all([
+        this.prisma.auditLog.count({
+          where: {
+            userId: id,
+            action: { in: ['INVENTORY_RESTOCKED', 'INVENTORY_ADJUSTED', 'STOCK_RESTOCKED_FROM_RETURN'] },
+          },
+        }),
+        this.prisma.auditLog.findMany({
+          where: {
+            userId: id,
+            action: { in: ['INVENTORY_RESTOCKED', 'INVENTORY_ADJUSTED', 'STOCK_RESTOCKED_FROM_RETURN'] },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+        }),
+      ]);
 
       summary.totalInvoices = invoicesAgg._count || 0;
       summary.totalInvoicedAmount = Number(invoicesAgg._sum.grandTotal || 0);
@@ -915,7 +965,7 @@ export class UsersService {
       summary.cgstTotal = Number(invoicesAgg._sum.cgstAmount || 0);
       summary.sgstTotal = Number(invoicesAgg._sum.sgstAmount || 0);
       summary.igstTotal = Number(invoicesAgg._sum.igstAmount || 0);
-      summary.inventoryActionsLogged = inventoryAudits.length;
+      summary.inventoryActionsLogged = inventoryActionsCount;
 
       recentWorkItems.invoices = invoices;
       recentWorkItems.inventoryActions = inventoryAudits;
@@ -1008,8 +1058,9 @@ export class UsersService {
 
     // FOLLOWUP_EXECUTIVE
     if (user.role === RoleType.FOLLOWUP_EXECUTIVE || user.role === RoleType.SUPER_ADMIN) {
-      const [followupsCount, recentFollowups, customerLogs] = await Promise.all([
+      const [followupsCount, followupLogsCount, recentFollowups, customerLogs] = await Promise.all([
         this.prisma.customerFollowUp.count({ where: { assignedToId: id } }),
+        this.prisma.customerFollowUpLog.count({ where: { callerId: id } }),
         this.prisma.customerFollowUp.findMany({
           where: { assignedToId: id },
           orderBy: { scheduledTime: 'desc' },
@@ -1031,20 +1082,21 @@ export class UsersService {
       ]);
 
       summary.totalFollowupsAssigned = followupsCount;
-      summary.totalFollowupCallsLogged = customerLogs.length;
+      summary.totalFollowupCallsLogged = followupLogsCount;
       recentWorkItems.followups = recentFollowups;
       recentWorkItems.followupLogs = customerLogs;
     }
 
     // MANAGEMENT
     if (user.role === RoleType.MANAGEMENT || user.role === RoleType.SUPER_ADMIN) {
-      const [dispatchesCount, returnsHandled] = await Promise.all([
+      const [dispatchesCount, returnsHandledCount, returnsHandled] = await Promise.all([
         this.prisma.auditLog.count({
           where: {
             userId: id,
             action: { in: ['ORDER_DISPATCHED', 'COURIER_ASSIGNED'] },
           },
         }),
+        this.prisma.orderReturn.count({ where: { handledById: id } }),
         this.prisma.orderReturn.findMany({
           where: { handledById: id },
           orderBy: { updatedAt: 'desc' },
@@ -1058,7 +1110,7 @@ export class UsersService {
       ]);
 
       summary.dispatchesHandled = dispatchesCount;
-      summary.returnsHandled = returnsHandled.length;
+      summary.returnsHandled = returnsHandledCount;
       recentWorkItems.returns = returnsHandled;
     }
 

@@ -548,19 +548,26 @@ function GSTInvoicingContent() {
       header: '✓',
       className: 'w-[36px] text-center',
       render: (item) => {
-        const checked = selectedInvoiceIds.includes(item.id);
+        const isCancelled =
+          item.order?.status === 'CANCELLED' ||
+          item.order?.status === 'RETURNED' ||
+          item.order?.shipment?.status === 'CANCELLED';
+        const checked = !isCancelled && selectedInvoiceIds.includes(item.id);
         return (
           <input
             type="checkbox"
             checked={checked}
+            disabled={isCancelled}
+            title={isCancelled ? 'Voided / cancelled invoices cannot be batch-printed' : 'Select for batch label print'}
             onChange={(e) => {
+              if (isCancelled) return;
               if (e.target.checked) {
                 setSelectedInvoiceIds((prev) => Array.from(new Set([...prev, item.id])));
               } else {
                 setSelectedInvoiceIds((prev) => prev.filter((id) => id !== item.id));
               }
             }}
-            className="h-4 w-4 rounded border-slate-300 text-emerald-800 focus:ring-emerald-700 cursor-pointer"
+            className="h-4 w-4 rounded border-slate-300 text-emerald-800 focus:ring-emerald-700 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           />
         );
       },
@@ -1264,22 +1271,36 @@ function GSTInvoicingContent() {
                   Print 4-Up A4 Labels ({selectedInvoiceIds.length})
                 </Button>
               )}
-              {filteredInvoices.length > 0 && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    setSelectedInvoiceIds(
-                      selectedInvoiceIds.length === filteredInvoices.length
-                        ? []
-                        : filteredInvoices.map((inv: any) => inv.id),
-                    )
-                  }
-                  className="text-xs font-semibold"
-                >
-                  {selectedInvoiceIds.length === filteredInvoices.length ? 'Clear All' : 'Select All'}
-                </Button>
-              )}
+              {filteredInvoices.some(
+                (inv: any) =>
+                  inv.order?.status !== 'CANCELLED' &&
+                  inv.order?.status !== 'RETURNED' &&
+                  inv.order?.shipment?.status !== 'CANCELLED',
+              ) && (() => {
+                const printableIds = filteredInvoices
+                  .filter(
+                    (inv: any) =>
+                      inv.order?.status !== 'CANCELLED' &&
+                      inv.order?.status !== 'RETURNED' &&
+                      inv.order?.shipment?.status !== 'CANCELLED',
+                  )
+                  .map((inv: any) => inv.id);
+                const allPrintableSelected =
+                  printableIds.length > 0 &&
+                  printableIds.every((id: string) => selectedInvoiceIds.includes(id));
+                return (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      setSelectedInvoiceIds(allPrintableSelected ? [] : printableIds)
+                    }
+                    className="text-xs font-semibold"
+                  >
+                    {allPrintableSelected ? 'Clear All' : 'Select All Active'}
+                  </Button>
+                );
+              })()}
               <ExportButton
                 data={filteredInvoices}
                 columns={invoicesExportColumns}
@@ -2196,16 +2217,29 @@ function GSTInvoicingContent() {
             </div>
 
             {drawerDocTab === 'LABEL' ? (
-              <DelhiveryShippingLabelDocument
-                labels={[invoiceToDelhiveryLabelRecord(invoiceDetail)]}
-                sellerConfig={sellerConfig}
-                officialPdfUrl={invoiceDetail.order?.shipment?.labelPdfUrl || null}
-                onClose={() => {
-                  setSelectedInvoiceId(null);
-                  setInvoiceDetail(null);
-                }}
-                showToolbar={true}
-              />
+              invoiceDetail.order?.status === 'CANCELLED' ||
+              invoiceDetail.order?.status === 'RETURNED' ||
+              invoiceDetail.order?.shipment?.status === 'CANCELLED' ? (
+                <div className="rounded-2xl border-2 border-red-200 bg-red-50 p-6 text-center space-y-2">
+                  <div className="text-sm font-black text-red-800 uppercase tracking-wide">
+                    Shipping Label Voided — Order {invoiceDetail.order?.status || 'CANCELLED'}
+                  </div>
+                  <p className="text-xs text-red-700 max-w-md mx-auto">
+                    This order or its Delhivery consignment has been cancelled/returned. Printing a shipping label is disabled to prevent dispatching voided parcels.
+                  </p>
+                </div>
+              ) : (
+                <DelhiveryShippingLabelDocument
+                  labels={[invoiceToDelhiveryLabelRecord(invoiceDetail)]}
+                  sellerConfig={sellerConfig}
+                  officialPdfUrl={invoiceDetail.order?.shipment?.labelPdfUrl || null}
+                  onClose={() => {
+                    setSelectedInvoiceId(null);
+                    setInvoiceDetail(null);
+                  }}
+                  showToolbar={true}
+                />
+              )
             ) : (
               <>
                 {/* Super Admin Live GST Plus / Minus Bill Adjuster (Hidden on Print) */}

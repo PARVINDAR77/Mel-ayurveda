@@ -1,10 +1,12 @@
 import { Controller, Post, Body, Headers, Req, HttpCode, HttpStatus } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { SkipThrottle } from '@nestjs/throttler';
 import type { Request } from 'express';
 import { Public } from '../../common/decorators/public.decorator';
 import { DelhiveryService } from './delhivery.service';
 
 @ApiTags('Delhivery Webhooks (Scan Push)')
+@SkipThrottle()
 @Controller('webhooks/delhivery')
 export class DelhiveryWebhookController {
   constructor(private readonly delhiveryService: DelhiveryService) {}
@@ -20,6 +22,10 @@ export class DelhiveryWebhookController {
     @Body() payload: any,
     @Req() req: Request,
   ) {
-    return this.delhiveryService.handleIncomingWebhook(headers, payload, req?.ip);
+    return this.delhiveryService.handleIncomingWebhook(
+      headers,
+      payload,
+      req?.socket?.remoteAddress || req?.ip,
+    );
   }
 }

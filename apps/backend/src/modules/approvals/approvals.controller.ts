@@ -6,7 +6,6 @@ import {
   Body,
   Param,
   Query,
-  UseGuards,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { ApprovalsService } from './approvals.service';
@@ -15,15 +14,12 @@ import { ApprovalQueueQueryDto, ApprovalQueueFilter } from './dto/approval-queue
 import { SubmitApprovalDto } from './dto/submit-approval.dto';
 import { ClientCancelFollowupDto } from './dto/client-cancel-followup.dto';
 import { ImportPendingSheetDto } from './dto/import-pending-sheet.dto';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
-import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { RoleType } from '@prisma/client';
 
 @ApiTags('Final Approval Engine (Bundle 10)')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('approvals')
 export class ApprovalsController {
   constructor(private readonly approvalsService: ApprovalsService) {}
@@ -40,7 +36,7 @@ export class ApprovalsController {
   }
 
   @Post('import-sheet')
-  @Roles(RoleType.APPROVAL_OFFICER, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @Roles(RoleType.APPROVAL_OFFICER, RoleType.PENDING_REVIEWER, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
   @ApiOperation({
     summary:
       'Import an Excel/CSV sheet into Pending Sheet preserving exact Excel column headers & cell values',
@@ -57,19 +53,28 @@ export class ApprovalsController {
   @Roles(RoleType.APPROVAL_OFFICER, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.PENDING_REVIEWER, RoleType.SALESPERSON)
   @ApiOperation({ summary: 'Retrieve centralized commercial & medical approval queue' })
   @ApiResponse({ status: 200, description: 'Approval requests returned' })
-  async getQueue(@Query() query: ApprovalQueueQueryDto) {
-    return this.approvalsService.getQueue(query);
+  async getQueue(
+    @Query() query: ApprovalQueueQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.approvalsService.getQueue(query, user);
   }
 
   @Get('history')
   @Roles(RoleType.APPROVAL_OFFICER, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.PENDING_REVIEWER, RoleType.SALESPERSON)
   @ApiOperation({ summary: 'Retrieve resolved approval clearance history' })
   @ApiResponse({ status: 200, description: 'Approval decision history returned' })
-  async getHistory(@Query() query: ApprovalQueueQueryDto) {
-    return this.approvalsService.getQueue({
-      ...query,
-      filter: ApprovalQueueFilter.DECIDED,
-    });
+  async getHistory(
+    @Query() query: ApprovalQueueQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.approvalsService.getQueue(
+      {
+        ...query,
+        filter: ApprovalQueueFilter.DECIDED,
+      },
+      user,
+    );
   }
 
   @Get('metrics')
@@ -81,7 +86,7 @@ export class ApprovalsController {
   }
 
   @Get('cancellations-queue')
-  @Roles(RoleType.APPROVAL_OFFICER, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @Roles(RoleType.APPROVAL_OFFICER, RoleType.PENDING_REVIEWER, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
   @ApiOperation({ summary: 'Retrieve verification-cancelled deals routed to sales follow-up' })
   @ApiResponse({ status: 200, description: 'Cancelled approval requests returned' })
   async getCancellationsQueue(
@@ -94,7 +99,7 @@ export class ApprovalsController {
   }
 
   @Get('cancellations-metrics')
-  @Roles(RoleType.APPROVAL_OFFICER, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @Roles(RoleType.APPROVAL_OFFICER, RoleType.PENDING_REVIEWER, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
   @ApiOperation({ summary: 'Retrieve verification-cancellation recovery metrics' })
   @ApiResponse({ status: 200, description: 'Cancellation metrics returned' })
   async getCancellationsMetrics() {
@@ -105,20 +110,26 @@ export class ApprovalsController {
   @Roles(RoleType.APPROVAL_OFFICER, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.PENDING_REVIEWER, RoleType.SALESPERSON)
   @ApiOperation({ summary: 'Retrieve approval request history for a specific lead' })
   @ApiResponse({ status: 200, description: 'Lead approval history returned' })
-  async getApprovalsForLead(@Param('leadId') leadId: string) {
-    return this.approvalsService.getApprovalsForLead(leadId);
+  async getApprovalsForLead(
+    @Param('leadId') leadId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.approvalsService.getApprovalsForLead(leadId, user);
   }
 
   @Get(':id')
   @Roles(RoleType.APPROVAL_OFFICER, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.PENDING_REVIEWER, RoleType.SALESPERSON)
   @ApiOperation({ summary: 'Retrieve full verification dossier for medical/commercial inspection' })
   @ApiResponse({ status: 200, description: 'Approval dossier returned' })
-  async getApprovalDossier(@Param('id') id: string) {
-    return this.approvalsService.getApprovalDossier(id);
+  async getApprovalDossier(
+    @Param('id') id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.approvalsService.getApprovalDossier(id, user);
   }
 
   @Patch(':id/claim')
-  @Roles(RoleType.APPROVAL_OFFICER, RoleType.SUPER_ADMIN)
+  @Roles(RoleType.APPROVAL_OFFICER, RoleType.PENDING_REVIEWER, RoleType.SUPER_ADMIN)
   @ApiOperation({ summary: 'Claim an approval request to lock it against concurrency collisions' })
   @ApiResponse({ status: 200, description: 'Approval request claimed' })
   async claimApproval(
@@ -129,7 +140,7 @@ export class ApprovalsController {
   }
 
   @Post(':id/decide')
-  @Roles(RoleType.APPROVAL_OFFICER, RoleType.SUPER_ADMIN)
+  @Roles(RoleType.APPROVAL_OFFICER, RoleType.PENDING_REVIEWER, RoleType.SUPER_ADMIN)
   @ApiOperation({
     summary:
       'Execute final sign-off decision: APPROVE (unlocks customer conversion), REJECT, or SEND_BACK',
@@ -144,7 +155,7 @@ export class ApprovalsController {
   }
 
   @Post(':id/client-cancel-followup')
-  @Roles(RoleType.APPROVAL_OFFICER, RoleType.SUPER_ADMIN)
+  @Roles(RoleType.APPROVAL_OFFICER, RoleType.PENDING_REVIEWER, RoleType.SUPER_ADMIN)
   @ApiOperation({
     summary: 'Record customer cancellation during verification and route follow-up to sales',
   })
@@ -158,7 +169,7 @@ export class ApprovalsController {
   }
 
   @Post(':id/dismiss')
-  @Roles(RoleType.APPROVAL_OFFICER, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @Roles(RoleType.APPROVAL_OFFICER, RoleType.PENDING_REVIEWER, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
   @ApiOperation({
     summary: 'Dismiss/remove a ghost, duplicate, or historical row from the active Pending Sheet queue',
   })

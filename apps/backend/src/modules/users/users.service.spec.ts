@@ -291,6 +291,13 @@ describe('UsersService (Bundle 02 Verification)', () => {
         sessions: [],
       } as any);
 
+      jest.spyOn(prisma.auditLog, 'findMany').mockImplementation((args: any) => {
+        if (args?.where?.action === 'INVOICE_GENERATED') {
+          return Promise.resolve([{ entityId: 'inv-1' }, { entityId: 'inv-2' }]) as any;
+        }
+        return Promise.resolve([]) as any;
+      });
+      jest.spyOn(prisma.auditLog, 'count').mockResolvedValue(0 as any);
       jest.spyOn(prisma.invoice, 'aggregate').mockResolvedValue({
         _count: 18,
         _sum: {
@@ -309,6 +316,26 @@ describe('UsersService (Bundle 02 Verification)', () => {
       expect(dossier.summary.totalInvoicedAmount).toBe(34500);
       expect(dossier.summary.totalGstCollected).toBe(4140);
       expect(dossier.summary.cgstTotal).toBe(2070);
+    });
+
+    it('should return 0 invoices (not company-wide fallback) when BILLING_EXECUTIVE has no INVOICE_GENERATED audit logs', async () => {
+      jest.spyOn(prisma.user, 'findUnique').mockResolvedValue({
+        id: 'bil-new',
+        employeeCode: 'MEL-BIL-002',
+        firstName: 'New',
+        lastName: 'Clerk',
+        email: 'billing2@melayurveda.com',
+        phoneNumber: '9104082234',
+        role: RoleType.BILLING_EXECUTIVE,
+        isActive: true,
+        sessions: [],
+      } as any);
+      jest.spyOn(prisma.auditLog, 'findMany').mockResolvedValue([] as any);
+      jest.spyOn(prisma.auditLog, 'count').mockResolvedValue(0 as any);
+
+      const dossier = await service.getEmployeeActivity('bil-new');
+      expect(dossier.summary.totalInvoices).toBe(0);
+      expect(dossier.summary.totalInvoicedAmount).toBe(0);
     });
   });
 });

@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
+  ConflictException,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -30,6 +31,13 @@ import {
   GstModeType,
 } from '../operations/utils/gst-calculator.util';
 import { syncLeadOnOrderRejection } from '../../common/utils/lead-order-sync.util';
+import { getIstDayBounds } from '../../common/utils/ist-date.util';
+import {
+  aggregateOrderItemsByProduct,
+  fulfillOrderInventoryIdempotent,
+  reserveOrderInventoryIdempotent,
+  restockOrderInventoryIdempotent,
+} from '../operations/utils/inventory-guard.util';
 
 @Injectable()
 export class OrdersService {
@@ -121,9 +129,14 @@ export class OrdersService {
    * Create a draft order for a verified customer or lead
    */
   async createDraftOrder(dto: CreateDraftOrderDto, user: AuthenticatedUser) {
-    // STRICT APPROVAL-FIRST PIPELINE: Salesperson orders MUST originate from an assigned Lead
-    // so every sales deal enters Panel 03 (Confirmation Team / Approval Queue) BEFORE Billing.
-    if (user.role === RoleType.SALESPERSON && !dto.leadId?.trim()) {
+    // STRICT APPROVAL-FIRST PIPELINE: Salesperson orders MUST originate from an assigned Lead,
+    // EXCEPT authorized Customer Care course-continuation refills (`isRefill: true` + customerId/followUpId).
+    const isAuthorizedSalesRefill =
+      Boolean(dto.isRefill && (dto.customerId || dto.followUpId)) &&
+      ((Array.isArray(user.extraPermissions) && user.extraPermissions.includes('FOLLOWUP_CARE')) ||
+        Boolean(dto.followUpId));
+
+    if (user.role === RoleType.SALESPERSON && !dto.leadId?.trim() && !isAuthorizedSalesRefill) {
       throw new BadRequestException(
         'Sales orders must be created from an assigned Lead via the Approval button so they enter Confirmation Team review first.',
       );
@@ -327,7 +340,8 @@ export class OrdersService {
       });
     }
 
-    const discountAmount = dto.discountAmount ? Number(dto.discountAmount) : 0;
+    const rawDiscount = dto.discountAmount ? Math.max(0, Number(dto.discountAmount)) : 0;
+    const discountAmount = Math.min(subtotal, rawDiscount);
     const isIntraState = (customer.state || 'Gujarat')
       .trim()
       .toLowerCase()
@@ -353,211 +367,244 @@ export class OrdersService {
 
     const taxAmount = gstCalc.totalTax;
     const totalAmount = gstCalc.grandTotal;
-    const orderNumber = await this.generateOrderNumber();
+    const isSalesperson = user.role === RoleType.SALESPERSON;
 
-    const createdOrder = await this.prisma.$transaction(async (tx) => {
-      const order = await tx.order.create({
-        data: {
-          orderNumber,
-          customerId: customer.id,
-          createdById: user.id,
-          status: OrderStatus.DRAFT,
-          subtotal: Number(subtotal.toFixed(2)),
-          discountAmount: Number(discountAmount.toFixed(2)),
-          taxAmount: Number(taxAmount.toFixed(2)),
-          totalAmount: Number(totalAmount.toFixed(2)),
-          gstMode: gstConfig.gstMode,
-          appliedGstRate: gstCalc.effectiveGstRate,
-          paymentMode: dto.paymentMode || PaymentMode.CASH_ON_DELIVERY,
-          paymentStatus: PaymentStatus.PENDING,
-          notes: [
-            dto.notes?.trim(),
-            dto.leadId ? `[LEAD:${dto.leadId}] [LEAD_CUSTOMER:${targetCustomerName}]` : null,
-            (dto.isRefill || user.role === RoleType.FOLLOWUP_EXECUTIVE) ? `[REFILL_ORDER] [EXECUTIVE:${user.employeeCode}]` : null,
-            dto.followUpId ? `[FOLLOWUP:${dto.followUpId}]` : null,
-            dto.customerCareNotes ? `[CARE_NOTES:${dto.customerCareNotes.trim()}]` : null,
-          ].filter(Boolean).join(' | '),
-          items: {
-            create: orderItemsData,
-          },
-        },
-        include: {
-          items: {
-            include: {
-              product: {
-                select: { id: true, sku: true, name: true, sellingPrice: true, mrpPrice: true, targetDisease: true },
+    let createdOrder: any;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const orderNumber = await this.generateOrderNumber();
+      try {
+        createdOrder = await this.prisma.$transaction(async (tx) => {
+          // Guard against double-click duplicate DRAFT orders on the same leadId
+          if (dto.leadId && !dto.isRefill && tx.order?.findFirst) {
+            const existingDraftForLead = await tx.order.findFirst({
+              where: {
+                status: OrderStatus.DRAFT,
+                OR: [
+                  { notes: { contains: `[LEAD:${dto.leadId}]` } },
+                  { customer: { convertedFromId: dto.leadId } },
+                ],
+              },
+              select: { id: true, orderNumber: true },
+            });
+            if (existingDraftForLead) {
+              throw new ConflictException(
+                `A pending DRAFT order (${existingDraftForLead.orderNumber}) already exists for this lead.`,
+              );
+            }
+          }
+
+          const order = await tx.order.create({
+            data: {
+              orderNumber,
+              customerId: customer.id,
+              createdById: user.id,
+              status: OrderStatus.DRAFT,
+              subtotal: Number(subtotal.toFixed(2)),
+              discountAmount: Number(discountAmount.toFixed(2)),
+              taxAmount: Number(taxAmount.toFixed(2)),
+              totalAmount: Number(totalAmount.toFixed(2)),
+              gstMode: gstConfig.gstMode,
+              appliedGstRate: gstCalc.effectiveGstRate,
+              paymentMode: dto.paymentMode || PaymentMode.CASH_ON_DELIVERY,
+              paymentStatus: PaymentStatus.PENDING,
+              notes: [
+                dto.notes?.trim(),
+                dto.leadId ? `[LEAD:${dto.leadId}] [LEAD_CUSTOMER:${targetCustomerName}]` : null,
+                (dto.isRefill || user.role === RoleType.FOLLOWUP_EXECUTIVE) ? `[REFILL_ORDER] [EXECUTIVE:${user.employeeCode}]` : null,
+                dto.followUpId ? `[FOLLOWUP:${dto.followUpId}]` : null,
+                dto.customerCareNotes ? `[CARE_NOTES:${dto.customerCareNotes.trim()}]` : null,
+              ].filter(Boolean).join(' | '),
+              items: {
+                create: orderItemsData,
               },
             },
-          },
-          customer: {
-            select: {
-              id: true,
-              customerCode: true,
-              convertedFromId: true,
-              fullName: true,
-              phoneNumber: true,
-              alternatePhone: true,
-              address: true,
-              city: true,
-              state: true,
-              pincode: true,
-              convertedFrom: {
+            include: {
+              items: {
+                include: {
+                  product: {
+                    select: { id: true, sku: true, name: true, sellingPrice: true, mrpPrice: true, targetDisease: true },
+                  },
+                },
+              },
+              customer: {
                 select: {
-                  sourceType: true,
-                  productInterest: true,
+                  id: true,
+                  customerCode: true,
+                  convertedFromId: true,
+                  fullName: true,
+                  phoneNumber: true,
                   alternatePhone: true,
                   address: true,
+                  city: true,
+                  state: true,
+                  pincode: true,
+                  convertedFrom: {
+                    select: {
+                      ...(isSalesperson ? {} : { sourceType: true }),
+                      productInterest: true,
+                      alternatePhone: true,
+                      address: true,
+                    },
+                  },
                 },
               },
             },
-          },
-        },
-      });
-
-      // 1. If associated with a Lead, advance status to APPROVAL_REQUESTED and route directly to Approval Officer queue
-      let targetLeadId = dto.leadId;
-
-      // 2. If created as a Course Refill Order from Customer Care Desk, ensure a Refill Lead & Approval Request exist
-      const isRefillOrder = Boolean(dto.isRefill || dto.followUpId || user.role === RoleType.FOLLOWUP_EXECUTIVE);
-
-      if (!targetLeadId && isRefillOrder) {
-        if (customer.convertedFromId) {
-          targetLeadId = customer.convertedFromId;
-        } else {
-          // Create dedicated Refill retention lead record
-          const timestamp = Date.now().toString().slice(-5);
-          const leadCode = `MEL-RFL-${timestamp}`;
-          const formulationNames = orderItemsData
-            .map((it) => productMap.get(it.productId)?.name || 'Ayurvedic Medication')
-            .join(', ');
-
-          const newLead = await tx.lead.create({
-            data: {
-              leadCode,
-              customerName: customer.fullName || targetCustomerName,
-              phoneNumber: customer.phoneNumber,
-              alternatePhone: customer.alternatePhone,
-              address: customer.address ? `${customer.address}${customer.pincode ? ` - ${customer.pincode}` : ''}` : undefined,
-              city: customer.city || 'Gujarat',
-              state: customer.state || 'Gujarat',
-              productInterest: `[REFILL] ${formulationNames}`.slice(0, 255),
-              customerRequirements:
-                dto.customerCareNotes ||
-                'Monthly medication refill / course continuation requested by client during post-sales follow-up.',
-              status: LeadStatus.APPROVAL_REQUESTED,
-              assignedToId: user.id,
-              createdById: user.id,
-            },
-          });
-          targetLeadId = newLead.id;
-
-          // Connect customer to this lead if not linked
-          await tx.customer.update({
-            where: { id: customer.id },
-            data: { convertedFromId: newLead.id },
-          });
-        }
-      }
-
-      if (targetLeadId) {
-        const lead = await tx.lead.findUnique({ where: { id: targetLeadId } });
-        if (lead) {
-          await tx.lead.update({
-            where: { id: targetLeadId },
-            data: {
-              status: LeadStatus.APPROVAL_REQUESTED,
-              // If refill order, ensure assignedToId points to this follow-up executive
-              ...(isRefillOrder ? { assignedToId: user.id } : {}),
-            },
           });
 
-          await tx.leadStatusHistory.create({
-            data: {
-              leadId: targetLeadId,
-              fromStatus: lead.status,
-              toStatus: LeadStatus.APPROVAL_REQUESTED,
-              changedById: user.id,
-              reason: isRefillOrder
-                ? `Course Refill Order ${orderNumber} (₹${order.totalAmount}) created by ${user.employeeCode} - Forwarded for Doctor Clinical Approval`
-                : `Prescription Order ${orderNumber} (₹${order.totalAmount}) created by ${user.employeeCode} - Submitted for doctor clinical approval`,
-            },
-          });
+          // 1. If associated with a Lead, advance status to APPROVAL_REQUESTED and route directly to Approval Officer queue
+          let targetLeadId = dto.leadId;
 
-          // Create or link ApprovalRequest for this lead
-          const existingApproval = await tx.approvalRequest.findFirst({
-            where: { leadId: targetLeadId, decision: null },
-          });
-          const formulationSummary = orderItemsData
-            .map((it) => {
-              const p = productMap.get(it.productId);
-              return `${p?.name || 'Formulation'} (×${it.quantity})`;
-            })
-            .join(', ');
-          const noteText = isRefillOrder
-            ? `[REFILL ORDER - COURSE CONTINUATION] Formulations: ${formulationSummary} | Order ${orderNumber} (₹${order.totalAmount})${dto.customerCareNotes ? ` | Care Notes: ${dto.customerCareNotes}` : ''}`
-            : `Formulations: ${formulationSummary} | Order ${orderNumber} (₹${order.totalAmount})`;
+          // 2. If created as a Course Refill Order from Customer Care Desk, ensure a Refill Lead & Approval Request exist
+          const isRefillOrder = Boolean(dto.isRefill || dto.followUpId || user.role === RoleType.FOLLOWUP_EXECUTIVE);
 
-          if (!existingApproval) {
-            await tx.approvalRequest.create({
-              data: {
-                leadId: targetLeadId,
-                officerNotes: noteText,
-              },
-            });
-          } else {
-            await tx.approvalRequest.update({
-              where: { id: existingApproval.id },
-              data: {
-                officerNotes: noteText,
-              },
-            });
+          if (!targetLeadId && isRefillOrder) {
+            if (customer.convertedFromId) {
+              targetLeadId = customer.convertedFromId;
+            } else {
+              // Create dedicated Refill retention lead record
+              const timestamp = Date.now().toString().slice(-5);
+              const leadCode = `MEL-RFL-${timestamp}`;
+              const formulationNames = orderItemsData
+                .map((it) => productMap.get(it.productId)?.name || 'Ayurvedic Medication')
+                .join(', ');
+
+              const newLead = await tx.lead.create({
+                data: {
+                  leadCode,
+                  customerName: customer.fullName || targetCustomerName,
+                  phoneNumber: customer.phoneNumber,
+                  alternatePhone: customer.alternatePhone,
+                  address: customer.address ? `${customer.address}${customer.pincode ? ` - ${customer.pincode}` : ''}` : undefined,
+                  city: customer.city || 'Gujarat',
+                  state: customer.state || 'Gujarat',
+                  productInterest: `[REFILL] ${formulationNames}`.slice(0, 255),
+                  customerRequirements:
+                    dto.customerCareNotes ||
+                    'Monthly medication refill / course continuation requested by client during post-sales follow-up.',
+                  status: LeadStatus.APPROVAL_REQUESTED,
+                  assignedToId: user.id,
+                  createdById: user.id,
+                },
+              });
+              targetLeadId = newLead.id;
+
+              // Connect customer to this lead if not linked
+              await tx.customer.update({
+                where: { id: customer.id },
+                data: { convertedFromId: newLead.id },
+              });
+            }
           }
-        }
-      }
 
-      // If created from an active Customer Care follow-up, record consultation log
-      if (dto.followUpId) {
-        try {
-          const followUp = await tx.customerFollowUp.findUnique({ where: { id: dto.followUpId } });
-          if (followUp) {
-            await tx.customerFollowUpLog.create({
-              data: {
-                followUpId: dto.followUpId,
-                callerId: user.id,
-                disposition: 'CONNECTED_REFILL_WANTED',
-                consultationNotes: `[REFILL CREATED] Customer confirmed course continuation. Prescription Order ${orderNumber} (₹${order.totalAmount}) created and forwarded for Doctor Clinical Approval.${dto.customerCareNotes ? ` Notes: ${dto.customerCareNotes}` : ''}`,
-                refillRequested: true,
-              },
-            });
+          if (targetLeadId) {
+            const lead = await tx.lead.findUnique({ where: { id: targetLeadId } });
+            if (lead) {
+              await tx.lead.update({
+                where: { id: targetLeadId },
+                data: {
+                  status: LeadStatus.APPROVAL_REQUESTED,
+                  // If refill order, ensure assignedToId points to this follow-up executive
+                  ...(isRefillOrder ? { assignedToId: user.id } : {}),
+                },
+              });
+
+              await tx.leadStatusHistory.create({
+                data: {
+                  leadId: targetLeadId,
+                  fromStatus: lead.status,
+                  toStatus: LeadStatus.APPROVAL_REQUESTED,
+                  changedById: user.id,
+                  reason: isRefillOrder
+                    ? `Course Refill Order ${orderNumber} (₹${order.totalAmount}) created by ${user.employeeCode} - Forwarded for Doctor Clinical Approval`
+                    : `Prescription Order ${orderNumber} (₹${order.totalAmount}) created by ${user.employeeCode} - Submitted for doctor clinical approval`,
+                },
+              });
+
+              // Create or link ApprovalRequest for this lead
+              const existingApproval = await tx.approvalRequest.findFirst({
+                where: { leadId: targetLeadId, decision: null },
+              });
+              const formulationSummary = orderItemsData
+                .map((it) => {
+                  const p = productMap.get(it.productId);
+                  return `${p?.name || 'Formulation'} (×${it.quantity})`;
+                })
+                .join(', ');
+              const noteText = isRefillOrder
+                ? `[REFILL ORDER - COURSE CONTINUATION] Formulations: ${formulationSummary} | Order ${orderNumber} (₹${order.totalAmount})${dto.customerCareNotes ? ` | Care Notes: ${dto.customerCareNotes}` : ''}`
+                : `Formulations: ${formulationSummary} | Order ${orderNumber} (₹${order.totalAmount})`;
+
+              if (!existingApproval) {
+                await tx.approvalRequest.create({
+                  data: {
+                    leadId: targetLeadId,
+                    officerNotes: noteText,
+                  },
+                });
+              } else {
+                await tx.approvalRequest.update({
+                  where: { id: existingApproval.id },
+                  data: {
+                    officerNotes: noteText,
+                  },
+                });
+              }
+            }
           }
-        } catch (logErr) {
-          this.logger.warn(`Could not log customer follow-up record for refill order: ${logErr}`);
+
+          // If created from an active Customer Care follow-up, record consultation log
+          if (dto.followUpId) {
+            try {
+              const followUp = await tx.customerFollowUp.findUnique({ where: { id: dto.followUpId } });
+              if (followUp) {
+                await tx.customerFollowUpLog.create({
+                  data: {
+                    followUpId: dto.followUpId,
+                    callerId: user.id,
+                    disposition: 'CONNECTED_REFILL_WANTED',
+                    consultationNotes: `[REFILL CREATED] Customer confirmed course continuation. Prescription Order ${orderNumber} (₹${order.totalAmount}) created and forwarded for Doctor Clinical Approval.${dto.customerCareNotes ? ` Notes: ${dto.customerCareNotes}` : ''}`,
+                    refillRequested: true,
+                  },
+                });
+              }
+            } catch (logErr) {
+              this.logger.warn(`Could not log customer follow-up record for refill order: ${logErr}`);
+            }
+          }
+
+          await tx.auditLog.create({
+            data: {
+              userId: user.id,
+              action: 'ORDER_DRAFT_CREATED',
+              entityType: 'Order',
+              entityId: order.id,
+              newState: {
+                orderNumber: order.orderNumber,
+                totalAmount: order.totalAmount,
+                customerCode: customer.customerCode,
+                createdBy: user.employeeCode,
+                negotiatedDiscount: discountAmount,
+                itemCount: dto.items.length,
+              },
+            },
+          });
+
+          this.logger.log(
+            `Draft order created: ${order.orderNumber} for customer ${customer.customerCode}. Total: ₹${order.totalAmount}`,
+          );
+
+          return order;
+        });
+        break;
+      } catch (err: any) {
+        const isNumberCollision =
+          err?.code === 'P2002' &&
+          JSON.stringify(err?.meta?.target || '').includes('orderNumber');
+        if (!isNumberCollision || attempt === 2) {
+          throw err;
         }
       }
-
-      await tx.auditLog.create({
-        data: {
-          userId: user.id,
-          action: 'ORDER_DRAFT_CREATED',
-          entityType: 'Order',
-          entityId: order.id,
-          newState: {
-            orderNumber: order.orderNumber,
-            totalAmount: order.totalAmount,
-            customerCode: customer.customerCode,
-            createdBy: user.employeeCode,
-            negotiatedDiscount: discountAmount,
-            itemCount: dto.items.length,
-          },
-        },
-      });
-
-      this.logger.log(
-        `Draft order created: ${order.orderNumber} for customer ${customer.customerCode}. Total: ₹${order.totalAmount}`,
-      );
-
-      return order;
-    });
+    }
 
     // Dispatch real-time live notification
     try {
@@ -626,20 +673,22 @@ export class OrdersService {
     }
 
     const confirmedOrder = await this.prisma.$transaction(async (tx) => {
-      // 1. Verify and atomically reserve inventory for each item
-      for (const item of order.items) {
+      // 1. Verify and atomically reserve inventory aggregated by SKU so duplicate lines cannot bypass checks
+      const aggregatedItems = aggregateOrderItemsByProduct(order.items);
+      for (const line of aggregatedItems) {
         const inventory = await tx.inventory.findUnique({
-          where: { productId: item.productId },
+          where: { productId: line.productId },
         });
+        const matchedItem = order.items.find((i) => i.productId === line.productId);
 
-        if (!inventory || inventory.availableQuantity < item.quantity) {
+        if (!inventory || inventory.availableQuantity < line.quantity) {
           throw new BadRequestException(
-            `Insufficient inventory for ${item.product.name} (SKU: ${item.product.sku}). Available: ${inventory?.availableQuantity || 0}, Required: ${item.quantity}`,
+            `Insufficient inventory for ${matchedItem?.product?.name || line.productName} (SKU: ${matchedItem?.product?.sku || line.productId}). Available: ${inventory?.availableQuantity || 0}, Required: ${line.quantity}`,
           );
         }
 
-        const newAvailable = inventory.availableQuantity - item.quantity;
-        const newReserved = inventory.reservedQuantity + item.quantity;
+        const newAvailable = inventory.availableQuantity - line.quantity;
+        const newReserved = inventory.reservedQuantity + line.quantity;
 
         // Decrement available, increment reserved
         await tx.inventory.update({
@@ -655,9 +704,9 @@ export class OrdersService {
           data: {
             inventoryId: inventory.id,
             type: InventoryTxType.ORDER_RESERVATION,
-            quantity: item.quantity,
+            quantity: line.quantity,
             balanceAfter: newAvailable,
-            notes: `Atomic reservation for Order ${order.orderNumber}`,
+            notes: `Atomic reservation for Order ${order.orderNumber}`.slice(0, 255),
           },
         });
       }
@@ -796,29 +845,44 @@ export class OrdersService {
 
     const where: any = {};
 
-    // Role-based scoping: Salesperson only views their own booked orders
-    if (user?.role === RoleType.SALESPERSON) {
-      where.createdById = user.id;
+    // Role-based scoping: Salesperson & Follow-Up Executive only view their own scoped orders
+    const isSalesperson = user?.role === RoleType.SALESPERSON;
+    const andConditions: any[] = [];
+    if (isSalesperson) {
+      andConditions.push({ createdById: user.id });
+    } else if (user?.role === RoleType.FOLLOWUP_EXECUTIVE) {
+      andConditions.push({
+        OR: [
+          { createdById: user.id },
+          { customer: { followUps: { some: { assignedToId: user.id } } } },
+        ],
+      });
     } else if (query.createdById) {
-      where.createdById = query.createdById;
+      andConditions.push({ createdById: query.createdById });
     }
 
     if (query.status) {
-      where.status = query.status;
+      andConditions.push({ status: query.status });
     }
 
     if (query.customerId) {
-      where.customerId = query.customerId;
+      andConditions.push({ customerId: query.customerId });
     }
 
     if (query.search) {
       const s = query.search.trim();
-      where.OR = [
-        { orderNumber: { contains: s, mode: 'insensitive' } },
-        { customer: { fullName: { contains: s, mode: 'insensitive' } } },
-        { customer: { customerCode: { contains: s, mode: 'insensitive' } } },
-        { customer: { phoneNumber: { contains: s } } },
-      ];
+      andConditions.push({
+        OR: [
+          { orderNumber: { contains: s, mode: 'insensitive' } },
+          { customer: { fullName: { contains: s, mode: 'insensitive' } } },
+          { customer: { customerCode: { contains: s, mode: 'insensitive' } } },
+          { customer: { phoneNumber: { contains: s } } },
+        ],
+      });
+    }
+
+    if (andConditions.length > 0) {
+      where.AND = andConditions;
     }
 
     const [total, orders] = await Promise.all([
@@ -843,7 +907,7 @@ export class OrdersService {
               pincode: true,
               convertedFrom: {
                 select: {
-                  sourceType: true,
+                  ...(isSalesperson ? {} : { sourceType: true }),
                   productInterest: true,
                   alternatePhone: true,
                   address: true,
@@ -893,11 +957,18 @@ export class OrdersService {
   /**
    * Retrieves single order by ID with items, invoice, and shipment
    */
-  async findById(id: string) {
+  async findById(id: string, user?: AuthenticatedUser) {
     const order = await this.prisma.order.findUnique({
       where: { id },
       include: {
-        customer: true,
+        customer: {
+          include: {
+            followUps:
+              user?.role === RoleType.FOLLOWUP_EXECUTIVE
+                ? { where: { assignedToId: user.id }, select: { id: true }, take: 1 }
+                : false,
+          },
+        },
         items: {
           include: {
             product: {
@@ -920,6 +991,18 @@ export class OrdersService {
       throw new NotFoundException(`Order with ID ${id} not found`);
     }
 
+    if (user?.role === RoleType.SALESPERSON && order.createdById !== user.id) {
+      throw new ForbiddenException('Access denied: You can only view your own booked orders');
+    }
+
+    if (
+      user?.role === RoleType.FOLLOWUP_EXECUTIVE &&
+      order.createdById !== user.id &&
+      !((order.customer as any)?.followUps?.length > 0)
+    ) {
+      throw new ForbiddenException('Access denied: You can only view orders for clients assigned to your desk');
+    }
+
     return order;
   }
 
@@ -933,7 +1016,7 @@ export class OrdersService {
   ) {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
-      include: { items: true, customer: true },
+      include: { items: true, customer: true, invoice: { select: { id: true } } },
     });
 
     if (!order) {
@@ -943,7 +1026,8 @@ export class OrdersService {
     if (
       order.status === OrderStatus.CANCELLED ||
       order.status === OrderStatus.SHIPPED ||
-      order.status === OrderStatus.DELIVERED
+      order.status === OrderStatus.DELIVERED ||
+      order.status === OrderStatus.RETURNED
     ) {
       throw new BadRequestException(
         `Cannot cancel order with status ${order.status}`,
@@ -951,36 +1035,15 @@ export class OrdersService {
     }
 
     const cancelledResult = await this.prisma.$transaction(async (tx) => {
-      // If confirmed or processing (billed), release reserved stock back to available
+      // Idempotently release stock ONLY if it was actually reserved/billed (prevents phantom stock inflation)
       if (order.status === OrderStatus.CONFIRMED || order.status === OrderStatus.PROCESSING) {
-        for (const item of order.items) {
-          const inv = await tx.inventory.findUnique({
-            where: { productId: item.productId },
-          });
-
-          if (inv) {
-            const newAvailable = inv.availableQuantity + item.quantity;
-            const newReserved = Math.max(0, inv.reservedQuantity - item.quantity);
-
-            await tx.inventory.update({
-              where: { id: inv.id },
-              data: {
-                availableQuantity: newAvailable,
-                reservedQuantity: newReserved,
-              },
-            });
-
-            await tx.inventoryTransaction.create({
-              data: {
-                inventoryId: inv.id,
-                type: InventoryTxType.ORDER_CANCELLED,
-                quantity: item.quantity,
-                balanceAfter: newAvailable,
-                notes: `Stock released upon cancellation of Order ${order.orderNumber}`,
-              },
-            });
-          }
-        }
+        await restockOrderInventoryIdempotent(tx, {
+          orderNumber: order.orderNumber,
+          items: order.items || [],
+          notes: `Stock released upon cancellation of Order ${order.orderNumber}`,
+          txType: InventoryTxType.ORDER_CANCELLED,
+          requirePriorReservation: !order.invoice && order.status === OrderStatus.CONFIRMED,
+        });
       }
 
       const nextNotes = reason
@@ -1044,8 +1107,7 @@ export class OrdersService {
    * Order Metrics for Management & Super Admin Dashboards
    */
   async getMetrics() {
-    const now = new Date();
-    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const { start: startOfToday } = getIstDayBounds();
 
     const [
       totalOrders,
@@ -1104,11 +1166,15 @@ export class OrdersService {
   /**
    * Retrieve active formulation order linked to a lead or customer
    */
-  async findByLeadId(leadId: string) {
+  async findByLeadId(leadId: string, user?: AuthenticatedUser) {
     const lead = await this.prisma.lead.findUnique({
       where: { id: leadId },
     });
     if (!lead) return null;
+
+    if (user?.role === RoleType.SALESPERSON && lead.assignedToId !== user.id) {
+      throw new ForbiddenException('Access denied: You can only view orders linked to your own assigned leads');
+    }
 
     const phoneDigits = lead.phoneNumber.replace(/\D/g, '').slice(-10);
 
@@ -1155,9 +1221,16 @@ export class OrdersService {
       throw new NotFoundException(`Order with ID ${orderId} not found`);
     }
 
-    // Role check: Salesperson can only edit their own DRAFT orders
-    if (user.role === RoleType.SALESPERSON && order.createdById !== user.id) {
-      throw new ForbiddenException('You can only edit orders created by your desk');
+    // Role check: Salesperson can ONLY edit their own DRAFT orders (cannot tamper with confirmed/billed/delivered orders)
+    if (user.role === RoleType.SALESPERSON) {
+      if (order.createdById !== user.id) {
+        throw new ForbiddenException('You can only edit orders created by your desk');
+      }
+      if (order.status !== OrderStatus.DRAFT) {
+        throw new ForbiddenException(
+          `Cannot modify order ${order.orderNumber}: sales edits are locked once status is ${order.status}.`,
+        );
+      }
     }
 
     // Cannot edit cancelled or dispatched orders unless Super Admin
@@ -1205,7 +1278,10 @@ export class OrdersService {
       // 2. If items updated, recalculate financial totals
       let subtotal = Number(order.subtotal);
       let taxAmount = Number(order.taxAmount);
-      let discountAmount = dto.discountAmount !== undefined ? dto.discountAmount : Number(order.discountAmount);
+      let discountAmount = Math.max(
+        0,
+        dto.discountAmount !== undefined ? Number(dto.discountAmount) : Number(order.discountAmount),
+      );
       let totalAmount = Number(order.totalAmount);
 
       if (dto.items && dto.items.length > 0) {
@@ -1270,6 +1346,7 @@ export class OrdersService {
         }
 
         subtotal = Number(newSubtotal.toFixed(2));
+        discountAmount = Math.min(subtotal, discountAmount);
         const gstCfg = await this.getActiveGstConfig();
         const activeMode = ((order as any).gstMode as GstModeType | undefined) || (gstCfg.gstMode as GstModeType);
         const calc = calculateMultiItemGstBreakdown(rawUpdateLines, {
@@ -1296,6 +1373,7 @@ export class OrdersService {
         taxAmount = calc.totalTax;
         totalAmount = calc.grandTotal;
       } else if (dto.discountAmount !== undefined) {
+        discountAmount = Math.min(subtotal, discountAmount);
         const gstCfg = await this.getActiveGstConfig();
         const activeMode = ((order as any).gstMode as GstModeType | undefined) || (gstCfg.gstMode as GstModeType);
         const activeRate =
@@ -1325,59 +1403,54 @@ export class OrdersService {
       }
 
       // 4. Update order & lifecycle status transitions if specified
-      let targetPaymentStatus = dto.paymentStatus || undefined;
+      let targetPaymentStatus =
+        user.role === RoleType.SALESPERSON ? undefined : dto.paymentStatus || undefined;
+      const targetPaymentRef =
+        user.role === RoleType.SALESPERSON ? undefined : dto.paymentRef || undefined;
       const targetStatus = (user.role !== RoleType.SALESPERSON && dto.status) ? dto.status : undefined;
 
       if (targetStatus === OrderStatus.DELIVERED && order.paymentMode === PaymentMode.CASH_ON_DELIVERY) {
         targetPaymentStatus = PaymentStatus.PAID;
       }
 
-      // Handle inventory fulfillment if marked DELIVERED
+      // Handle inventory fulfillment if marked DELIVERED (idempotent)
       if (targetStatus === OrderStatus.DELIVERED && order.status !== OrderStatus.DELIVERED) {
-        for (const it of order.items) {
-          const inv = await tx.inventory.findUnique({ where: { productId: it.productId } });
-          if (inv && inv.reservedQuantity > 0) {
-            const newReserved = Math.max(0, inv.reservedQuantity - it.quantity);
-            await tx.inventory.update({
-              where: { id: inv.id },
-              data: { reservedQuantity: newReserved },
-            });
-            await tx.inventoryTransaction.create({
-              data: {
-                inventoryId: inv.id,
-                type: InventoryTxType.ORDER_FULFILLED,
-                quantity: it.quantity,
-                balanceAfter: inv.availableQuantity,
-                notes: `Fulfilled on delivery update for Order ${order.orderNumber}`,
-              },
-            });
-          }
-        }
+        await fulfillOrderInventoryIdempotent(tx, {
+          orderNumber: order.orderNumber,
+          items: order.items || [],
+          notes: `Fulfilled on delivery update for Order ${order.orderNumber}`,
+        });
       }
 
-      // Handle inventory reservation if moving from DRAFT to CONFIRMED
+      // Handle inventory reservation if moving from DRAFT to CONFIRMED (idempotent)
       if (targetStatus === OrderStatus.CONFIRMED && order.status === OrderStatus.DRAFT) {
-        const itemsToReserve = dto.items && dto.items.length > 0 ? dto.items : order.items;
-        for (const it of itemsToReserve) {
-          const inv = await tx.inventory.findUnique({ where: { productId: it.productId } });
-          if (inv) {
-            const newAvailable = Math.max(0, inv.availableQuantity - it.quantity);
-            const newReserved = inv.reservedQuantity + it.quantity;
-            await tx.inventory.update({
-              where: { id: inv.id },
-              data: { availableQuantity: newAvailable, reservedQuantity: newReserved },
-            });
-            await tx.inventoryTransaction.create({
-              data: {
-                inventoryId: inv.id,
-                type: InventoryTxType.ORDER_RESERVATION,
-                quantity: it.quantity,
-                balanceAfter: newAvailable,
-                notes: `Atomic reservation on confirm for Order ${order.orderNumber}`,
-              },
-            });
-          }
-        }
+        const itemsToReserve =
+          dto.items && dto.items.length > 0
+            ? await tx.orderItem.findMany({ where: { orderId: order.id } })
+            : order.items;
+        await reserveOrderInventoryIdempotent(tx, {
+          orderNumber: order.orderNumber,
+          items: itemsToReserve || [],
+          notes: `Atomic reservation on confirm for Order ${order.orderNumber}`,
+        });
+      }
+
+      // Handle inventory restoration if moving to CANCELLED or RETURNED from a confirmed/billed/shipped state
+      if (
+        (targetStatus === OrderStatus.CANCELLED || targetStatus === OrderStatus.RETURNED) &&
+        order.status !== targetStatus &&
+        order.status !== OrderStatus.DRAFT
+      ) {
+        await restockOrderInventoryIdempotent(tx, {
+          orderNumber: order.orderNumber,
+          items: order.items || [],
+          notes: `Stock restored on status ${targetStatus} for Order ${order.orderNumber} (${user.employeeCode})`,
+          txType:
+            targetStatus === OrderStatus.RETURNED
+              ? InventoryTxType.RESTOCK
+              : InventoryTxType.ORDER_CANCELLED,
+          requirePriorReservation: order.status === OrderStatus.CONFIRMED,
+        });
       }
 
       const resOrder = await tx.order.update({
@@ -1390,7 +1463,7 @@ export class OrdersService {
           totalAmount,
           paymentMode: dto.paymentMode || undefined,
           paymentStatus: targetPaymentStatus,
-          paymentRef: dto.paymentRef || undefined,
+          paymentRef: targetPaymentRef,
           notes: formattedNotes || undefined,
         },
         include: {
@@ -1478,6 +1551,12 @@ export class OrdersService {
 
     if (!order) {
       throw new NotFoundException(`Order with ID ${orderId} not found`);
+    }
+
+    if (order.status !== OrderStatus.DRAFT) {
+      throw new BadRequestException(
+        `Cannot execute order decision on an order in ${order.status} status. Only DRAFT orders can be decided.`,
+      );
     }
 
     const timestamp = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
@@ -1703,9 +1782,9 @@ export class OrdersService {
           });
         }
 
-        // 2. Resolve Agent (creator)
+        // 2. Resolve Agent (creator) — Salespersons cannot spoof attribution to another staff member
         let creatorId = user.id;
-        if (row.agent) {
+        if (row.agent && user.role !== RoleType.SALESPERSON) {
           const agentQuery = String(row.agent).toLowerCase();
           const matchedUser = allUsers.find(
             (u) =>

@@ -267,5 +267,15 @@ describe('PendingReviewsService Unit Tests', () => {
         data: { status: LeadStatus.REJECTED },
       });
     });
+
+    it('getQueue must remain strictly read-only and never auto-create zombie PendingReview rows (C13 fix)', async () => {
+      prisma.pendingReview.count.mockResolvedValue(0);
+      prisma.pendingReview.findMany.mockResolvedValue([]);
+      prisma.user.findMany.mockResolvedValue([]);
+
+      const res = await service.getQueue({ page: 1, limit: 20 });
+      expect(res.data).toEqual([]);
+      expect(prisma.pendingReview.create).not.toHaveBeenCalled();
+    });
   });
 });

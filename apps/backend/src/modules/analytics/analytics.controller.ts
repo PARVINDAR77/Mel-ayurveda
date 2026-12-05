@@ -3,20 +3,15 @@ import {
   Get,
   Query,
   Param,
-  UseGuards,
-  ForbiddenException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { AnalyticsService } from './analytics.service';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
-import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RoleType } from '@prisma/client';
 
 @ApiTags('Executive Dashboards & Analytics (Bundle 14)')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('analytics')
 export class AnalyticsController {
   constructor(private readonly analyticsService: AnalyticsService) {}
@@ -67,7 +62,7 @@ export class AnalyticsController {
   }
 
   @Get('dashboard/approval')
-  @Roles(RoleType.SUPER_ADMIN, RoleType.APPROVAL_OFFICER)
+  @Roles(RoleType.SUPER_ADMIN, RoleType.APPROVAL_OFFICER, RoleType.PENDING_REVIEWER)
   @ApiOperation({ summary: 'Approval Authority medical/commercial sign-off metrics' })
   @ApiResponse({ status: 200, description: 'Approval Authority metrics retrieved' })
   async getApprovalDashboard(@CurrentUser() user: any) {

@@ -1,18 +1,20 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  IsInt,
   IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   Min,
 } from 'class-validator';
 
 export class CreateProductDto {
-  @ApiProperty({ description: 'Unique Product SKU code', example: 'MEL-AYUR-001' })
+  @ApiPropertyOptional({ description: 'Unique Product SKU code (auto-generated if omitted)', example: 'MEL-AYUR-001' })
+  @IsOptional()
   @IsString()
-  @IsNotEmpty()
-  sku: string;
+  sku?: string;
 
   @ApiProperty({
     description: 'Name of the Ayurvedic formulation',
@@ -95,6 +97,7 @@ export class CreateProductDto {
   @IsOptional()
   @IsNumber()
   @Min(0)
+  @Max(50)
   gstRate?: number;
 
   @ApiPropertyOptional({ description: 'HSN / SAC code for statutory GST invoices', default: '30049011', example: '30049011' })
@@ -104,7 +107,7 @@ export class CreateProductDto {
 
   @ApiPropertyOptional({ description: 'Initial warehouse stock to replenish', default: 100, example: 150 })
   @IsOptional()
-  @IsNumber()
+  @IsInt()
   @Min(0)
   initialStock?: number;
 }

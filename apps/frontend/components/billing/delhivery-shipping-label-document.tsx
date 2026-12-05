@@ -98,14 +98,16 @@ export function invoiceToDelhiveryLabelRecord(invoice: any): DelhiveryLabelRecor
   const customer = order.customer || {};
   const shipment = invoice?.shipment || order.shipment || null;
   const items = Array.isArray(order.items) ? order.items : [];
+  const paymentMode = order.paymentMode || 'CASH_ON_DELIVERY';
+  const isCod = paymentMode === 'CASH_ON_DELIVERY';
 
   return {
     orderId: order.id || invoice?.orderId || '',
     orderNumber: order.orderNumber || invoice?.invoiceNumber || 'MEL-ORD',
     invoiceNumber: invoice?.invoiceNumber || null,
     issuedAt: invoice?.issuedAt || order.createdAt || new Date().toISOString(),
-    paymentMode: order.paymentMode || 'CASH_ON_DELIVERY',
-    collectibleAmount: Number(invoice?.grandTotal ?? order.totalAmount ?? 0),
+    paymentMode,
+    collectibleAmount: isCod ? Number(invoice?.grandTotal ?? order.totalAmount ?? 0) : 0,
     customer: {
       fullName: customer.fullName || 'Patient',
       phoneNumber: customer.phoneNumber || '',
@@ -145,10 +147,11 @@ function SingleDelhiveryLabelCard({
 }) {
   const awb = label.shipment?.trackingAwb || `PENDING-${getShortOrderCode(label.orderNumber)}`;
   const isLiveAwb = Boolean(label.shipment?.trackingAwb);
-  const pincode = (label.customer.pincode || '').replace(/\D/g, '').slice(0, 6) || '382345';
+  const pincode = (label.customer.pincode || '').replace(/\D/g, '').slice(0, 6);
   const sortCode = label.shipment?.sortCode || (label.customer.state || 'GUJ').slice(0, 3).toUpperCase();
   const shippingMode = label.shipment?.shippingMode || 'Surface';
   const isCod = (label.paymentMode || 'CASH_ON_DELIVERY') === 'CASH_ON_DELIVERY';
+  const displayCollectible = isCod ? Math.round(Number(label.collectibleAmount || 0)) : 0;
   const paymentHeader = `${isCod ? 'COD' : 'Pre-paid'} - ${shippingMode}`;
   const destCenter =
     label.shipment?.destinationCenter ||
@@ -198,7 +201,7 @@ function SingleDelhiveryLabelCard({
                 <Code128Barcode value={awb} height={46} className="w-full h-[46px]" />
               </div>
               <div className="flex items-center justify-between text-[9px] mt-0.5">
-                <span className="font-mono font-semibold">{pincode}</span>
+                <span className="font-mono font-semibold">{pincode || 'PIN N/A'}</span>
                 <span className="font-mono font-black">AWB# {awb}</span>
                 <span className="font-mono font-bold">{sortCode}</span>
               </div>
@@ -225,14 +228,14 @@ function SingleDelhiveryLabelCard({
             <div className="text-[11px] font-black text-black pt-0.5 leading-tight">
               {destCenter}
             </div>
-            <div className="text-[10px] font-black text-black">PIN - {pincode}</div>
+            <div className="text-[10px] font-black text-black">PIN - {pincode || 'MISSING'}</div>
           </div>
 
           <div className="col-span-4 flex flex-col justify-between divide-y divide-slate-300">
             <div className="p-2">
               <div className="text-[9.5px] font-bold text-black">{paymentHeader}</div>
               <div className="text-[12px] font-black text-black mt-0.5">
-                INR {Math.round(label.collectibleAmount)}
+                {isCod ? `INR ${displayCollectible}` : 'INR 0 (PREPAID)'}
               </div>
             </div>
             <div className="p-2">

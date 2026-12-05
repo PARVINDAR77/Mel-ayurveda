@@ -1,5 +1,14 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsArray, IsOptional, IsString, IsNumber } from 'class-validator';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Min,
+  ValidateNested,
+} from 'class-validator';
+import { Type } from 'class-transformer';
 
 export class ImportProductItemDto {
   @ApiPropertyOptional({ description: 'Product formulation name' })
@@ -9,6 +18,9 @@ export class ImportProductItemDto {
 
   @ApiPropertyOptional({ description: 'Item quantity', default: 1 })
   @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
   quantity?: number;
 }
 
@@ -85,16 +97,24 @@ export class ImportOrderRowDto {
 
   @ApiPropertyOptional({ description: 'Total order amount in ₹' })
   @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
   amount?: number;
 
   @ApiPropertyOptional({ description: 'List of product formulations and quantities', type: [ImportProductItemDto] })
   @IsOptional()
   @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ImportProductItemDto)
   products?: ImportProductItemDto[];
 }
 
 export class BulkImportOrdersDto {
   @ApiProperty({ description: 'Array of orders to bulk import', type: [ImportOrderRowDto] })
   @IsArray()
+  @ArrayMaxSize(1000)
+  @ValidateNested({ each: true })
+  @Type(() => ImportOrderRowDto)
   orders: ImportOrderRowDto[];
 }

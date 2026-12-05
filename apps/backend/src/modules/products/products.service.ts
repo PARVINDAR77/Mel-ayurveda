@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   ConflictException,
+  BadRequestException,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -10,7 +11,7 @@ import { UpdateProductDto } from './dto/update-product.dto';
 import { ProductQueryDto } from './dto/product-query.dto';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { RecycleBinService } from '../recycle-bin/recycle-bin.service';
-import { InventoryTxType } from '@prisma/client';
+import { InventoryTxType, OrderStatus } from '@prisma/client';
 
 @Injectable()
 export class ProductsService {
@@ -134,9 +135,15 @@ export class ProductsService {
           };
         }
 
-        // Force delete: reassign products to default 'General Health Care' category
+        // Force delete: reassign products to a distinct default category (never self-reference!)
+        if (existing.name === 'General Health Care') {
+          throw new BadRequestException(
+            'Cannot force-delete the default "General Health Care" category while products are still assigned to it. Reassign products first or archive it instead.',
+          );
+        }
+
         let defaultCategory = await tx.productCategory.findFirst({
-          where: { name: 'General Health Care' },
+          where: { name: 'General Health Care', id: { not: id } },
         });
 
         if (!defaultCategory) {
@@ -468,7 +475,21 @@ export class ProductsService {
           };
         }
 
-        // Force delete: clean up linked order items
+        // Financial/GST Integrity Guard: NEVER delete order items belonging to confirmed/billed/dispatched/delivered orders
+        const nonDraftOrderItemsCount = await tx.orderItem.count({
+          where: {
+            productId: id,
+            order: { status: { not: OrderStatus.DRAFT } },
+          },
+        });
+
+        if (nonDraftOrderItemsCount > 0) {
+          throw new BadRequestException(
+            `Cannot permanently delete product "${product.name}" (${product.sku}) because it appears on ${nonDraftOrderItemsCount} confirmed/invoiced order line(s). Archive (deactivate) the product instead to preserve GST invoice integrity.`,
+          );
+        }
+
+        // Only DRAFT order items may be cleaned up on force delete
         await tx.orderItem.deleteMany({
           where: { productId: id },
         });
@@ -484,30 +505,34 @@ export class ProductsService {
         });
       }
 
-      // 3. Archive product snapshot to 30-Day Recovery Vault
-      await this.recycleBinService.archiveRecord({
-        entityType: 'PRODUCT',
-        entityId: id,
-        itemIdentifier: product.sku,
-        displayName: product.name,
-        category: product.category?.name || 'Ayurvedic Formulations',
-        dataSnapshot: {
-          id: product.id,
-          sku: product.sku,
-          name: product.name,
-          dosageForm: product.dosageForm,
-          dosageInstructions: product.dosageInstructions,
-          targetDisease: product.targetDisease,
-          ingredients: product.ingredients,
-          mrpPrice: Number(product.mrpPrice),
-          sellingPrice: Number(product.sellingPrice),
-          gstRate: Number(product.gstRate),
-          categoryId: product.categoryId,
+      // 3. Archive product snapshot atomically inside transaction to 30-Day Recovery Vault
+      await this.recycleBinService.archiveRecord(
+        {
+          entityType: 'PRODUCT',
+          entityId: id,
+          itemIdentifier: product.sku,
+          displayName: product.name,
+          category: product.category?.name || 'Ayurvedic Formulations',
+          dataSnapshot: {
+            id: product.id,
+            sku: product.sku,
+            name: product.name,
+            dosageForm: product.dosageForm,
+            dosageInstructions: product.dosageInstructions,
+            targetDisease: product.targetDisease,
+            ingredients: product.ingredients,
+            mrpPrice: Number(product.mrpPrice),
+            sellingPrice: Number(product.sellingPrice),
+            gstRate: Number(product.gstRate),
+            hsnCode: product.hsnCode,
+            categoryId: product.categoryId,
+          },
+          deleteReason: 'Super Admin manual deletion',
+          actorId: user.id,
+          actorCode: user.employeeCode,
         },
-        deleteReason: 'Super Admin manual deletion',
-        actorId: user.id,
-        actorCode: user.employeeCode,
-      });
+        tx,
+      );
 
       // 4. Delete the product from active catalog
       await tx.product.delete({
