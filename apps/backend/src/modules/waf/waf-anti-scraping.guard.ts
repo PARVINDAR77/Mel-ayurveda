@@ -13,21 +13,32 @@ import { WAF_CONFIG } from './waf.constants';
 export class WafAntiScrapingGuard implements CanActivate {
   private readonly logger = new Logger(WafAntiScrapingGuard.name);
 
-  // In-memory sliding window: Key (userId or IP) -> { count, windowStart }
+  // Bounded in-memory sliding window: Key (userId or IP) -> { count, windowStart }
   private readonly accessHistory = new Map<string, { count: number; windowStart: number }>();
 
   canActivate(context: ExecutionContext): boolean {
     const req = context.switchToHttp().getRequest<Request>();
     const user = (req as any).user;
-    const ip =
-      (req.headers['cf-connecting-ip'] as string) ||
-      ((req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim()) ||
-      req.socket.remoteAddress ||
-      '127.0.0.1';
+    // Rely on Express trust-proxy req.ip (never blindly trust spoofable CF-Connecting-IP / XFF leftmost)
+    const ip = String(req.ip || req.socket?.remoteAddress || '127.0.0.1')
+      .replace(/^::ffff:/, '')
+      .slice(0, 45);
 
     const trackKey = user?.id ? `USER:${user.id}` : `IP:${ip}`;
     const now = Date.now();
     const windowMs = 60 * 1000; // 1 minute window
+
+    if (this.accessHistory.size > 5000) {
+      for (const [k, rec] of this.accessHistory.entries()) {
+        if (now - rec.windowStart > windowMs) {
+          this.accessHistory.delete(k);
+        }
+      }
+      if (this.accessHistory.size > 5000) {
+        const firstKey = this.accessHistory.keys().next().value;
+        if (firstKey) this.accessHistory.delete(firstKey);
+      }
+    }
 
     let record = this.accessHistory.get(trackKey);
     if (!record || now - record.windowStart > windowMs) {

@@ -73,30 +73,10 @@ export function getPanelRoute(role?: RoleType): string {
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<UserProfile | null>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem(USER_STORAGE_KEY);
-        if (saved) return JSON.parse(saved);
-      } catch {
-        // Ignore JSON parse errors
-      }
-    }
-    return null;
-  });
-
-  const [isLoading, setIsLoading] = useState<boolean>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const savedUser = localStorage.getItem(USER_STORAGE_KEY);
-        const savedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
-        if (savedUser && savedToken) {
-          return false; // Already hydrated synchronously!
-        }
-      } catch {}
-    }
-    return true;
-  });
+  // Initialize deterministically on SSR and CSR to avoid React hydration mismatches;
+  // localStorage hydration runs safely in useEffect on mount.
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
 
   const router = useRouter();
 

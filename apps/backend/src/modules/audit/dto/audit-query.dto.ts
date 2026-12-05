@@ -1,4 +1,4 @@
-import { IsOptional, IsString, IsUUID, IsInt, Min, IsDateString } from 'class-validator';
+import { IsOptional, IsString, IsUUID, IsInt, Min, Max, IsDateString } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 
@@ -45,5 +45,6 @@ export class AuditQueryDto {
   @Type(() => Number)
   @IsInt()
   @Min(1)
+  @Max(200)
   limit?: number = 25;
 }

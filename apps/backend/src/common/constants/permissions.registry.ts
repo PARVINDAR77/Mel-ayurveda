@@ -23,14 +23,22 @@ export type StaffPermissionKey =
   | 'COURIER_REMARKS'
   | 'STAFF_PERFORMANCE';
 
+export interface ApiPermissionRule {
+  prefix: string;
+  methods?: string[];
+  excludeSubpaths?: string[];
+}
+
 export interface StaffPermissionDef {
   key: StaffPermissionKey;
   label: string;
   category: string;
   description: string;
   sensitive?: boolean;
-  /** Backend API path prefixes unlocked by this right (matched after /api/v1) */
+  /** Backend API path prefixes unlocked by this right (matched after API_PREFIX) */
   apiPrefixes: string[];
+  /** Method- and subpath-scoped enforcement rules */
+  apiRules?: ApiPermissionRule[];
 }
 
 export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
@@ -40,14 +48,27 @@ export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
     label: 'Sales Leads & Calling',
     category: 'Sales & Leads',
     description: 'View leads, log calls, manage follow-up agenda, and create orders',
-    apiPrefixes: ['/leads', '/call-logs', '/follow-ups', '/products', '/orders', '/analytics/sales'],
+    apiPrefixes: ['/leads', '/calling', '/follow-ups', '/products', '/orders', '/analytics/dashboard/sales'],
+    apiRules: [
+      { prefix: '/leads' },
+      { prefix: '/calling' },
+      { prefix: '/follow-ups' },
+      { prefix: '/products', methods: ['GET'] },
+      { prefix: '/orders', methods: ['GET', 'POST', 'PATCH'], excludeSubpaths: ['/confirm', '/decide', '/cancel'] },
+      { prefix: '/analytics/dashboard/sales', methods: ['GET'] },
+    ],
   },
   {
     key: 'LEAD_DISTRIBUTION',
     label: 'Lead Distribution & Allocation',
     category: 'Sales & Leads',
     description: 'Assign and distribute leads across sales consultants',
-    apiPrefixes: ['/assignments', '/leads', '/users/salespersons'],
+    apiPrefixes: ['/lead-assignments', '/leads', '/customers/salespersons/list'],
+    apiRules: [
+      { prefix: '/lead-assignments' },
+      { prefix: '/leads' },
+      { prefix: '/customers/salespersons/list', methods: ['GET'] },
+    ],
   },
   {
     key: 'LEAD_SOURCES_ADS',
@@ -56,6 +77,7 @@ export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
     description: 'View/manage marketing sources, ad campaigns, and cost-per-lead',
     sensitive: true,
     apiPrefixes: ['/lead-sources'],
+    apiRules: [{ prefix: '/lead-sources' }],
   },
 
   // 2. Patient Care & CRM
@@ -65,6 +87,11 @@ export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
     category: 'Patient Care & CRM',
     description: 'Manage post-sales patient care calls, relief ratings, and refill orders',
     apiPrefixes: ['/customer-followups', '/products', '/orders'],
+    apiRules: [
+      { prefix: '/customer-followups', excludeSubpaths: ['/batch', '/all'] },
+      { prefix: '/products', methods: ['GET'] },
+      { prefix: '/orders', methods: ['GET', 'POST'], excludeSubpaths: ['/confirm', '/decide', '/cancel'] },
+    ],
   },
   {
     key: 'CLIENT_HISTORY',
@@ -72,6 +99,7 @@ export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
     category: 'Patient Care & CRM',
     description: 'Look up any client past orders, order creators, and follow-up timeline',
     apiPrefixes: ['/customer-followups/history'],
+    apiRules: [{ prefix: '/customer-followups/history', methods: ['GET'] }],
   },
   {
     key: 'CUSTOMER_CRM',
@@ -79,6 +107,10 @@ export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
     category: 'Patient Care & CRM',
     description: 'Browse and manage full patient/customer CRM profiles',
     apiPrefixes: ['/customers', '/customer-followups/history'],
+    apiRules: [
+      { prefix: '/customers' },
+      { prefix: '/customer-followups/history', methods: ['GET'] },
+    ],
   },
   {
     key: 'RESELLING_ALLOCATION',
@@ -86,6 +118,10 @@ export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
     category: 'Patient Care & CRM',
     description: 'Batch-assign repeat customers to Follow-Up Care executives',
     apiPrefixes: ['/customer-followups', '/customers'],
+    apiRules: [
+      { prefix: '/customer-followups' },
+      { prefix: '/customers', methods: ['GET'] },
+    ],
   },
 
   // 3. Clinical & Orders
@@ -94,7 +130,14 @@ export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
     label: 'Doctor Approval Queue',
     category: 'Clinical & Orders',
     description: 'Approve/reject clinical prescriptions and verification follow-ups',
-    apiPrefixes: ['/approvals', '/pending-reviews', '/orders', '/analytics/approval'],
+    apiPrefixes: ['/approvals', '/pending-reviews', '/orders', '/analytics/dashboard/approval'],
+    apiRules: [
+      { prefix: '/approvals' },
+      { prefix: '/pending-reviews' },
+      { prefix: '/orders' },
+      { prefix: '/products', methods: ['GET'] },
+      { prefix: '/analytics/dashboard/approval', methods: ['GET'] },
+    ],
   },
   {
     key: 'ORDERS_MANAGEMENT',
@@ -102,13 +145,19 @@ export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
     category: 'Clinical & Orders',
     description: 'View, edit, and manage formulation orders',
     apiPrefixes: ['/orders', '/products', '/customers'],
+    apiRules: [
+      { prefix: '/orders' },
+      { prefix: '/products', methods: ['GET'] },
+      { prefix: '/customers', methods: ['GET'] },
+    ],
   },
   {
     key: 'PRODUCTS_CATALOG',
     label: 'Ayurvedic Products & Pricing',
     category: 'Clinical & Orders',
     description: 'Create and edit Ayurvedic formulations, HSN codes, and GST rates',
-    apiPrefixes: ['/products', '/categories'],
+    apiPrefixes: ['/products'],
+    apiRules: [{ prefix: '/products' }],
   },
 
   // 4. Billing & GST
@@ -117,7 +166,17 @@ export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
     label: 'Billing & GST Tax Invoicing',
     category: 'Billing & GST',
     description: 'Generate GST tax invoices, bulk billing, and Delhivery 4-Up shipping labels',
-    apiPrefixes: ['/invoices', '/orders', '/delhivery/labels', '/delhivery/shipments', '/delhivery/pincode'],
+    apiPrefixes: ['/invoices', '/orders', '/delhivery/labels', '/delhivery/shipment', '/delhivery/serviceability'],
+    apiRules: [
+      { prefix: '/invoices', excludeSubpaths: ['/gst-config', '/recalculate-gst'] },
+      { prefix: '/invoices/gst-config', methods: ['GET'] },
+      { prefix: '/orders', methods: ['GET'] },
+      { prefix: '/products', methods: ['GET'] },
+      { prefix: '/delhivery/labels' },
+      { prefix: '/delhivery/shipment', methods: ['GET'] },
+      { prefix: '/delhivery/serviceability', methods: ['GET'] },
+      { prefix: '/delhivery/config', methods: ['GET'] },
+    ],
   },
   {
     key: 'GST_SETTINGS',
@@ -125,6 +184,10 @@ export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
     category: 'Billing & GST',
     description: 'Configure global GST inclusive/exclusive/exempt modes and manual GST %',
     apiPrefixes: ['/invoices/gst-config', '/invoices'],
+    apiRules: [
+      { prefix: '/invoices/gst-config' },
+      { prefix: '/invoices', methods: ['GET', 'PATCH'] },
+    ],
   },
 
   // 5. Logistics & Analytics
@@ -134,20 +197,34 @@ export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
     category: 'Logistics & Analytics',
     description: 'View and adjust warehouse inventory levels and stock logs',
     apiPrefixes: ['/inventory', '/products'],
+    apiRules: [
+      { prefix: '/inventory' },
+      { prefix: '/products', methods: ['GET'] },
+    ],
   },
   {
     key: 'COURIER_DISPATCH',
     label: 'Courier Dispatch & Shipping',
     category: 'Logistics & Analytics',
     description: 'Dispatch orders, assign AWB numbers, and print courier manifests',
-    apiPrefixes: ['/shipments', '/orders', '/delhivery'],
+    apiPrefixes: ['/dispatch', '/orders', '/delhivery'],
+    apiRules: [
+      { prefix: '/dispatch' },
+      { prefix: '/orders', methods: ['GET'] },
+      { prefix: '/delhivery', excludeSubpaths: ['/config', '/cancel'] },
+      { prefix: '/delhivery/config', methods: ['GET'] },
+    ],
   },
   {
     key: 'DELHIVERY_API',
     label: 'Delhivery API Automation Hub',
     category: 'Logistics & Analytics',
     description: 'Manage Delhivery API tokens, waybill pools, pickups, and scan webhooks',
-    apiPrefixes: ['/delhivery', '/shipments'],
+    apiPrefixes: ['/delhivery', '/dispatch'],
+    apiRules: [
+      { prefix: '/delhivery' },
+      { prefix: '/dispatch' },
+    ],
   },
   {
     key: 'COURIER_OFD',
@@ -155,20 +232,36 @@ export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
     category: 'Courier Tracking',
     description: 'Call out-for-delivery clients, confirm deliveries, and log remarks',
     apiPrefixes: ['/dispatch/ofd', '/dispatch/remarks', '/delhivery/shipment'],
+    apiRules: [
+      { prefix: '/dispatch/ofd' },
+      { prefix: '/dispatch/remarks' },
+      { prefix: '/delhivery/shipment', methods: ['GET'] },
+    ],
   },
   {
     key: 'COURIER_NDR',
     label: 'NDR & Re-attempts',
     category: 'Courier Tracking',
     description: 'Manage failed delivery attempts, Delhivery NDR actions, and re-attempts',
-    apiPrefixes: ['/dispatch/ofd', '/dispatch/remarks', '/delhivery/ndr', '/delhivery/shipment'],
+    apiPrefixes: ['/dispatch/ofd', '/dispatch/remarks', '/delhivery/shipment'],
+    apiRules: [
+      { prefix: '/dispatch/ofd' },
+      { prefix: '/dispatch/remarks' },
+      { prefix: '/delhivery/shipment', methods: ['GET', 'POST'], excludeSubpaths: ['/edit', '/cancel'] },
+    ],
   },
   {
     key: 'COURIER_RTO',
     label: 'RTO Orders',
     category: 'Courier Tracking',
     description: 'Investigate return-to-origin parcels, call customers, and process restock',
-    apiPrefixes: ['/returns', '/dispatch/ofd', '/dispatch/remarks', '/delhivery/rvp', '/delhivery/manifest-rvp'],
+    apiPrefixes: ['/returns', '/dispatch/ofd', '/dispatch/remarks', '/delhivery/manifest-rvp'],
+    apiRules: [
+      { prefix: '/returns' },
+      { prefix: '/dispatch/ofd' },
+      { prefix: '/dispatch/remarks' },
+      { prefix: '/delhivery/manifest-rvp' },
+    ],
   },
   {
     key: 'COURIER_REMARKS',
@@ -176,20 +269,33 @@ export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
     category: 'Courier Tracking',
     description: 'Record client call remarks and schedule live date/time follow-up popups',
     apiPrefixes: ['/dispatch/remarks', '/dispatch/ofd'],
+    apiRules: [
+      { prefix: '/dispatch/remarks' },
+      { prefix: '/dispatch/ofd', methods: ['GET', 'POST'] },
+    ],
   },
   {
     key: 'OFD_RETURNS',
     label: 'OFD Calling & Return/RTO Desk',
     category: 'Logistics & Analytics',
     description: 'Handle Out-for-Delivery calling, NDR re-attempts, RTO orders, and follow-ups',
-    apiPrefixes: ['/dispatch/ofd', '/dispatch/remarks', '/shipments', '/returns', '/delhivery/ndr', '/delhivery/rvp'],
+    apiPrefixes: ['/dispatch/ofd', '/dispatch/remarks', '/dispatch', '/returns', '/delhivery/manifest-rvp'],
+    apiRules: [
+      { prefix: '/dispatch/ofd' },
+      { prefix: '/dispatch/remarks' },
+      { prefix: '/dispatch', methods: ['GET', 'PATCH'] },
+      { prefix: '/returns' },
+      { prefix: '/delhivery/manifest-rvp' },
+      { prefix: '/delhivery/shipment', methods: ['GET', 'POST'], excludeSubpaths: ['/edit', '/cancel'] },
+    ],
   },
   {
     key: 'STAFF_PERFORMANCE',
     label: 'Sales Monitoring & Staff Activity',
     category: 'Logistics & Analytics',
     description: 'View Daily Sales Monitoring Sheet, calls/orders/revenue totals, and staff logs',
-    apiPrefixes: ['/analytics/staff-activity', '/analytics/staff-day-log'],
+    apiPrefixes: ['/analytics/staff-activity'],
+    apiRules: [{ prefix: '/analytics/staff-activity', methods: ['GET'] }],
   },
 ];
 
@@ -233,28 +339,36 @@ export function sanitizeExtraPermissions(keys?: string[] | null): StaffPermissio
 }
 
 /**
- * Checks whether a user's extraPermissions grant access to the requested API URL.
- * Destructive Super Admin endpoints (/users, /audit-logs, /recycle-bin) are NEVER unlocked by custom rights.
+ * Checks whether a user's extraPermissions grant access to the requested API URL + HTTP method.
+ * Destructive Super Admin governance endpoints (/users, /employees, /audit, /waf, /recycle-bin)
+ * are NEVER unlocked by custom rights.
  */
 export function hasApiPermission(
   extraPermissions: string[] | undefined | null,
   requestUrl: string,
+  httpMethod: string = 'GET',
 ): boolean {
   if (!Array.isArray(extraPermissions) || extraPermissions.length === 0) {
     return false;
   }
 
-  // Strip query string and /api/v1 prefix
-  const cleanPath = (requestUrl || '')
-    .split('?')[0]
-    .replace(/^\/api\/v1/, '')
-    .toLowerCase();
+  const configuredPrefix = (process.env.API_PREFIX || '/api/v1').replace(/\/$/, '').toLowerCase();
+  const rawPath = (requestUrl || '').split('?')[0].toLowerCase();
+  const cleanPath = rawPath.startsWith(configuredPrefix)
+    ? rawPath.slice(configuredPrefix.length) || '/'
+    : rawPath.replace(/^\/api\/v1/, '') || '/';
+  const method = String(httpMethod || 'GET').toUpperCase();
 
   // Hard security deny-list: sensitive admin governance endpoints remain SUPER_ADMIN only
   if (
     cleanPath.startsWith('/recycle-bin') ||
+    cleanPath === '/audit' ||
+    cleanPath.startsWith('/audit/') ||
     cleanPath.startsWith('/audit-logs') ||
-    cleanPath.startsWith('/employees') ||
+    cleanPath === '/waf' ||
+    cleanPath.startsWith('/waf/') ||
+    cleanPath === '/employees' ||
+    cleanPath.startsWith('/employees/') ||
     (cleanPath.startsWith('/users') && !cleanPath.startsWith('/users/salespersons'))
   ) {
     return false;
@@ -263,11 +377,30 @@ export function hasApiPermission(
   for (const key of extraPermissions) {
     const def = PERMISSION_BY_KEY[key];
     if (!def) continue;
-    for (const prefix of def.apiPrefixes) {
-      const normPrefix = prefix.toLowerCase();
-      if (cleanPath === normPrefix || cleanPath.startsWith(`${normPrefix}/`)) {
-        return true;
+    const rules: ApiPermissionRule[] =
+      def.apiRules && def.apiRules.length > 0
+        ? def.apiRules
+        : def.apiPrefixes.map((prefix) => ({ prefix }));
+
+    for (const rule of rules) {
+      const normPrefix = rule.prefix.toLowerCase();
+      const pathMatches = cleanPath === normPrefix || cleanPath.startsWith(`${normPrefix}/`);
+      if (!pathMatches) continue;
+
+      if (rule.methods && rule.methods.length > 0 && !rule.methods.includes(method)) {
+        continue;
       }
+
+      if (rule.excludeSubpaths && rule.excludeSubpaths.length > 0) {
+        const suffix = cleanPath.slice(normPrefix.length);
+        const isExcluded = rule.excludeSubpaths.some((sub) => {
+          const normSub = sub.toLowerCase();
+          return suffix === normSub || suffix.endsWith(normSub) || suffix.includes(`${normSub}/`);
+        });
+        if (isExcluded) continue;
+      }
+
+      return true;
     }
   }
 

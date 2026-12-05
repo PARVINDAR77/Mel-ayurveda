@@ -43,7 +43,10 @@ interface SeededPersona {
   icon: React.ReactNode;
 }
 
-const SEEDED_PERSONAS: SeededPersona[] = [
+const SHOW_DEMO_LOGINS = process.env.NODE_ENV !== 'production';
+
+const SEEDED_PERSONAS: SeededPersona[] = SHOW_DEMO_LOGINS
+  ? [
   {
     role: 'SUPER_ADMIN',
     panelLabel: 'Panel 01',
@@ -134,7 +137,8 @@ const SEEDED_PERSONAS: SeededPersona[] = [
     iconBorder: 'border-rose-200/80',
     icon: <HeartHandshake className="h-4 w-4" />,
   },
-];
+]
+  : [];
 
 function LoginContent() {
   const { login, user, isAuthenticated, isLoading: authLoading, getPanelRoute } = useAuth();
@@ -148,10 +152,10 @@ function LoginContent() {
     }
   }, [authLoading, isAuthenticated, user, isExpired, router, getPanelRoute]);
 
-  const [email, setEmail] = useState('admin@melayurveda.com');
-  const [password, setPassword] = useState('Melayurveda@Admin2026!');
+  const [email, setEmail] = useState(SHOW_DEMO_LOGINS ? 'admin@melayurveda.com' : '');
+  const [password, setPassword] = useState(SHOW_DEMO_LOGINS ? 'Melayurveda@Admin2026!' : '');
   const [showPassword, setShowPassword] = useState(false);
-  const [selectedCode, setSelectedCode] = useState<string>('MEL-ADM-001');
+  const [selectedCode, setSelectedCode] = useState<string>(SHOW_DEMO_LOGINS ? 'MEL-ADM-001' : '');
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [showExpiredNotice, setShowExpiredNotice] = useState(isExpired);
@@ -603,7 +607,8 @@ function LoginContent() {
               </Button>
             </form>
 
-            {/* Quick Switch Persona (Balanced 2-Column x 3-Row Grid) */}
+            {/* Quick Switch Persona — strictly Development / QA only (never rendered in production) */}
+            {SHOW_DEMO_LOGINS && SEEDED_PERSONAS.length > 0 && (
             <div className="mt-5 pt-4 border-t border-slate-100">
               <div className="flex items-center justify-between mb-2.5">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
@@ -671,6 +676,7 @@ function LoginContent() {
                 })}
               </div>
             </div>
+            )}
 
             {/* Security Footer */}
             <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-[10px] text-slate-400">

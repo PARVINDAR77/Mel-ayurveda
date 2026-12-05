@@ -5,22 +5,19 @@ import {
   Delete,
   Param,
   Query,
-  UseGuards,
   HttpCode,
   HttpStatus,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { RecycleBinService } from './recycle-bin.service';
 import { RecycleBinQueryDto } from './dto/recycle-bin-query.dto';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
-import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { RoleType } from '@prisma/client';
 
 @ApiTags('Recycle Bin & 30-Day Recovery Vault')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('recycle-bin')
 export class RecycleBinController {
   constructor(private readonly recycleBinService: RecycleBinService) {}
@@ -45,7 +42,7 @@ export class RecycleBinController {
   @Roles(RoleType.SUPER_ADMIN)
   @ApiOperation({ summary: 'Retrieve full snapshot and properties of an archived vault item' })
   @ApiResponse({ status: 200, description: 'Vault item details returned' })
-  async findById(@Param('id') id: string) {
+  async findById(@Param('id', ParseUUIDPipe) id: string) {
     return this.recycleBinService.findById(id);
   }
 
@@ -56,7 +53,7 @@ export class RecycleBinController {
   @ApiResponse({ status: 200, description: 'Record restored successfully' })
   @ApiResponse({ status: 409, description: 'Collision detected: Email or identifier occupied' })
   async restore(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.recycleBinService.restoreRecord(id, user.id, user.employeeCode);
@@ -68,7 +65,7 @@ export class RecycleBinController {
   @ApiOperation({ summary: 'Force permanent purge of an item ahead of 30-day retention window' })
   @ApiResponse({ status: 200, description: 'Record permanently purged' })
   async permanentPurge(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.recycleBinService.permanentPurge(id, user.id, user.employeeCode);

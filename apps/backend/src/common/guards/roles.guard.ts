@@ -29,9 +29,10 @@ export class RolesGuard implements CanActivate {
       return true;
     }
 
-    // Check additive custom rights granted manually by Super Admin
+    // Check additive custom rights granted manually by Super Admin (method + subpath scoped)
     const reqUrl = request.originalUrl || request.url || '';
-    if (hasApiPermission(user.extraPermissions, reqUrl)) {
+    const reqMethod = request.method || 'GET';
+    if (hasApiPermission(user.extraPermissions, reqUrl, reqMethod)) {
       return true;
     }
 

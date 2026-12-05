@@ -23,13 +23,10 @@ async function main() {
   const rawAdminPassword = process.env.INITIAL_ADMIN_PASSWORD || 'Melayurveda@Admin2026!';
   const hashedPassword = await hashPassword(rawAdminPassword);
 
-  // 1. Seed Initial Super Admin
+  // 1. Seed Initial Super Admin (non-destructive: never resets existing password/status)
   const adminUser = await prisma.user.upsert({
     where: { email: adminEmail },
-    update: {
-      passwordHash: hashedPassword,
-      isActive: true,
-    },
+    update: {},
     create: {
       employeeCode: 'MEL-ADM-001',
       email: adminEmail,

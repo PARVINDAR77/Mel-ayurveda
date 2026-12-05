@@ -38,6 +38,9 @@ function playSalesFollowUpChime() {
     tone(659.25, 0, 0.2); // E5
     tone(880, 0.14, 0.22); // A5
     tone(1318.51, 0.28, 0.36); // E6
+    setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 800);
   } catch {
     // Ignore browser autoplay restrictions
   }

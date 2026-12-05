@@ -20,10 +20,16 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   ) {
     const isProduction = configService.get<string>('NODE_ENV') === 'production';
     const secret = configService.get<string>('JWT_ACCESS_SECRET');
+    const isWeakOrDefault =
+      !secret ||
+      secret.length < 32 ||
+      secret.includes('dev_jwt_access_secret') ||
+      secret.includes('GENERATE_PRODUCTION_JWT') ||
+      secret === 'melayurveda_jwt_access_secret_production_key_2026_xyz';
 
-    if (isProduction && (!secret || secret.includes('dev_jwt_access_secret'))) {
+    if (isProduction && isWeakOrDefault) {
       throw new Error(
-        'FATAL SECURITY MISCONFIGURATION: JWT_ACCESS_SECRET must be configured with a high-entropy secret in production environments.',
+        'FATAL SECURITY MISCONFIGURATION: JWT_ACCESS_SECRET must be configured with a high-entropy >=32-char secret in production environments.',
       );
     }
 
@@ -32,13 +38,13 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         // Standard high-security Bearer Token header for all REST APIs
         ExtractJwt.fromAuthHeaderAsBearerToken(),
 
-        // Strictly restrict query parameter token extraction to the Server-Sent Events (SSE) stream endpoint
-        // (Native browser EventSource cannot send custom HTTP Authorization headers)
+        // Strictly restrict query parameter token extraction to the Server-Sent Events (SSE) stream path ONLY
+        // (checks req.path so query string manipulation cannot bypass this restriction on other endpoints)
         (req: Request) => {
+          const cleanPath = (req?.path || req?.url?.split('?')[0] || '').toLowerCase();
           if (
             req &&
-            req.url &&
-            req.url.includes('/notifications/stream') &&
+            cleanPath.endsWith('/notifications/stream') &&
             req.query &&
             typeof req.query.token === 'string'
           ) {

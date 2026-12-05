@@ -24,6 +24,15 @@ import { Public } from '../../common/decorators/public.decorator';
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
+  private extractSafeClientIp(req: Request): string {
+    const raw = req.ip || req.socket?.remoteAddress || '127.0.0.1';
+    return String(raw).split(',')[0].trim().replace(/^::ffff:/, '').slice(0, 45) || '127.0.0.1';
+  }
+
+  private extractSafeUserAgent(req: Request): string {
+    return String(req.headers['user-agent'] || 'Unknown').slice(0, 500);
+  }
+
   @Public()
   @Throttle({ default: { limit: 25, ttl: 60000 } })
   @Post('login')
@@ -37,8 +46,8 @@ export class AuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<LoginResponseDto> {
-    const ipAddress = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '127.0.0.1';
-    const userAgent = req.headers['user-agent'] || 'Unknown';
+    const ipAddress = this.extractSafeClientIp(req);
+    const userAgent = this.extractSafeUserAgent(req);
     return this.authService.login(dto, ipAddress, userAgent, res);
   }
 
@@ -54,12 +63,11 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
   ): Promise<{ accessToken: string }> {
     const rawRefreshToken = req.cookies?.refreshToken;
-    const ipAddress = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '127.0.0.1';
-    const userAgent = req.headers['user-agent'] || 'Unknown';
+    const ipAddress = this.extractSafeClientIp(req);
+    const userAgent = this.extractSafeUserAgent(req);
     return this.authService.refreshTokens(rawRefreshToken, ipAddress, userAgent, res);
   }
 
-  @UseGuards(JwtAuthGuard)
   @Post('logout')
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
@@ -74,7 +82,6 @@ export class AuthController {
     return this.authService.logout(userId, rawRefreshToken, res);
   }
 
-  @UseGuards(JwtAuthGuard)
   @Get('me')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get profile of current authenticated employee' })

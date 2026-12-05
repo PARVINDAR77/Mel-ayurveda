@@ -15,22 +15,22 @@ elif [ -f "/app/apps/backend/prisma/wait-for-db.js" ]; then
   node /app/apps/backend/prisma/wait-for-db.js
 fi
 
-# 2. Synchronize database schema and apply pending migrations
-echo "🔄 Synchronizing database schema with PostgreSQL..."
+# 2. Synchronize database schema safely (additive only — NEVER --accept-data-loss)
+echo "🔄 Synchronizing database schema with PostgreSQL (non-destructive)..."
 if [ -f "/app/node_modules/.bin/prisma" ]; then
-  /app/node_modules/.bin/prisma db push --accept-data-loss --schema=./prisma/schema.prisma || true
-  /app/node_modules/.bin/prisma migrate deploy --schema=./prisma/schema.prisma || true
+  /app/node_modules/.bin/prisma db push --skip-generate --schema=./prisma/schema.prisma
 else
-  npx --yes prisma db push --accept-data-loss --schema=./prisma/schema.prisma || true
-  npx --yes prisma migrate deploy --schema=./prisma/schema.prisma || true
+  npx --yes prisma db push --skip-generate --schema=./prisma/schema.prisma
 fi
 
-# 3. Seed initial Super Admin and Categories using zero-dependency JavaScript
-echo "🌱 Ensuring database initial seed data..."
-if [ -f "prisma/seed.js" ]; then
-  node prisma/seed.js || true
-elif [ -f "/app/apps/backend/prisma/seed.js" ]; then
-  node /app/apps/backend/prisma/seed.js || true
+# 3. Safe idempotent initial bootstrap seed (never overwrites existing passwords or live inventory)
+if [ "${SKIP_BOOT_SEED:-false}" != "true" ]; then
+  echo "🌱 Running idempotent bootstrap check..."
+  if [ -f "prisma/seed.js" ]; then
+    node prisma/seed.js
+  elif [ -f "/app/apps/backend/prisma/seed.js" ]; then
+    node /app/apps/backend/prisma/seed.js
+  fi
 fi
 
 # 4. Start NestJS Production Application

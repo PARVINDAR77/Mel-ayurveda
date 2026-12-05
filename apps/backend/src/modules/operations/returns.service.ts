@@ -441,7 +441,15 @@ export class ReturnsService {
             include: { customer: true, items: true },
           },
           shipment: true,
-          handledBy: true,
+          handledBy: {
+            select: {
+              id: true,
+              employeeCode: true,
+              firstName: true,
+              lastName: true,
+              role: true,
+            },
+          },
         },
       });
 

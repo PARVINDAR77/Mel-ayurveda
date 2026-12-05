@@ -3,19 +3,16 @@ import {
   Get,
   Param,
   Query,
-  UseGuards,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { AuditService } from './audit.service';
 import { AuditQueryDto } from './dto/audit-query.dto';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
-import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { RoleType } from '@prisma/client';
 
 @ApiTags('Enterprise Audit Logging (Bundle 15)')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(RoleType.SUPER_ADMIN)
 @Controller('audit')
 export class AuditController {
@@ -42,7 +39,7 @@ export class AuditController {
   @ApiOperation({ summary: 'Get full single audit log entry with state diff' })
   @ApiResponse({ status: 200, description: 'Audit log retrieved' })
   @ApiResponse({ status: 404, description: 'Audit log not found' })
-  async findById(@Param('id') id: string) {
+  async findById(@Param('id', ParseUUIDPipe) id: string) {
     return this.auditService.findById(id);
   }
 }

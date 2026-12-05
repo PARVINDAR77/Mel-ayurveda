@@ -38,6 +38,9 @@ function playFollowUpAlarmChime() {
     playTone(784, 0, 0.22); // G5
     playTone(987.77, 0.16, 0.22); // B5
     playTone(1174.66, 0.32, 0.35); // D6
+    setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 800);
   } catch {
     // Ignore autoplay/audio restrictions
   }

@@ -57,14 +57,14 @@ export const BROWSER_WHITELIST_PATTERNS: RegExp[] = [
 ];
 
 /**
- * SQL Injection (SQLi) attack signatures
+ * SQL Injection (SQLi) attack signatures — tuned to avoid false positives on normal CRM notes
  */
 export const SQL_INJECTION_PATTERNS: RegExp[] = [
-  /\b(UNION\s+ALL\s+SELECT|UNION\s+SELECT|SELECT\s+.*\s+FROM|INSERT\s+INTO|DROP\s+TABLE|ALTER\s+TABLE|DELETE\s+FROM|EXEC\s*\(|SLEEP\s*\(|WAITFOR\s+DELAY|BENCHMARK\s*\(|pg_sleep)\b/i,
-  /('|\%27)\s*OR\s*('|\%27)?\d+('|\%27)?\s*=\s*('|\%27)?\d+/i,
-  /('|\%27)\s*OR\s*('|\%27)?[a-zA-Z]+('|\%27)?\s*=\s*('|\%27)?[a-zA-Z]+/i,
-  /(--\s*$|#\s*$|\/\*.*\*\/)/,
-  /;\s*(DROP|DELETE|TRUNCATE|ALTER)\b/i,
+  /\b(UNION\s+ALL\s+SELECT|UNION\s+SELECT|DROP\s+TABLE|ALTER\s+TABLE|DELETE\s+FROM\s+\w+|INSERT\s+INTO\s+\w+\s*\(|EXEC\s+xp_|WAITFOR\s+DELAY|BENCHMARK\s*\(\s*\d+|pg_sleep\s*\(\s*\d+)\b/i,
+  /('|%27)\s*OR\s*('|%27)?\d+('|%27)?\s*=\s*('|%27)?\d+/i,
+  /('|%27)\s*OR\s*('|%27)?[a-zA-Z]+('|%27)?\s*=\s*('|%27)?[a-zA-Z]+/i,
+  /;\s*(DROP|DELETE|TRUNCATE|ALTER|EXEC)\b/i,
+  /\/\*![0-9]*.*\*\//,
 ];
 
 /**
@@ -81,8 +81,8 @@ export const XSS_PATTERNS: RegExp[] = [
   /<iframe[\s>]/i,
   /<object[\s>]/i,
   /<embed[\s>]/i,
-  /eval\s*\(/i,
-  /expression\s*\(/i,
+  /\beval\s*\(\s*['"`]/i,
+  /expression\s*\(\s*['"`]/i,
 ];
 
 /**

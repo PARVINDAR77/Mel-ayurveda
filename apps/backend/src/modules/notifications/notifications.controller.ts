@@ -7,23 +7,23 @@ import {
   Body,
   Param,
   Query,
-  UseGuards,
   HttpCode,
   HttpStatus,
   Sse,
   MessageEvent,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { Observable } from 'rxjs';
+import { RoleType } from '@prisma/client';
 import { NotificationsService } from './notifications.service';
 import { CreateNotificationDto } from './dto/create-notification.dto';
 import { NotificationQueryDto } from './dto/notification-query.dto';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { Roles } from '../../common/decorators/roles.decorator';
 
 @ApiTags('In-App Notifications Bus (Bundle 15)')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
 @Controller('notifications')
 export class NotificationsController {
   constructor(private readonly notificationsService: NotificationsService) {}
@@ -59,7 +59,8 @@ export class NotificationsController {
   }
 
   @Post()
-  @ApiOperation({ summary: 'Dispatch a new notification to a user' })
+  @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({ summary: 'Dispatch a new notification to a user (Admin/Management only)' })
   @ApiResponse({ status: 201, description: 'Notification dispatched' })
   async createNotification(@Body() dto: CreateNotificationDto) {
     return this.notificationsService.createNotification(dto);
@@ -70,7 +71,7 @@ export class NotificationsController {
   @ApiResponse({ status: 200, description: 'Notification marked as read' })
   @ApiResponse({ status: 403, description: 'Forbidden if modifying another user notification' })
   async markAsRead(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: any,
   ) {
     return this.notificationsService.markAsRead(id, user.id);
@@ -88,7 +89,7 @@ export class NotificationsController {
   @ApiOperation({ summary: 'Delete a notification (Anti-IDOR protected)' })
   @ApiResponse({ status: 200, description: 'Notification deleted' })
   async deleteNotification(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: any,
   ) {
     return this.notificationsService.deleteNotification(id, user.id);

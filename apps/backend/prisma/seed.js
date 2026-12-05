@@ -367,104 +367,128 @@ const OFFICIAL_CATALOG = [
 ];
 
 async function main() {
-  console.log('🌱 Seeding initial Melayurveda database...');
+  const isProduction = process.env.NODE_ENV === 'production';
+  const seedDemoAccounts = process.env.SEED_DEMO_ACCOUNTS === 'true' || !isProduction;
 
-  // 1. Seed All Core Role Personas
-  const personas = [
-    {
-      code: 'MEL-ADM-001',
-      email: (process.env.INITIAL_ADMIN_EMAIL || 'admin@melayurveda.com').toLowerCase(),
-      pass: process.env.INITIAL_ADMIN_PASSWORD || 'Melayurveda@Admin2026!',
-      firstName: process.env.INITIAL_ADMIN_FIRST_NAME || 'Executive',
-      lastName: process.env.INITIAL_ADMIN_LAST_NAME || 'Admin',
-      phone: process.env.INITIAL_ADMIN_PHONE || '9876543210',
-      role: RoleType.SUPER_ADMIN,
-    },
-    {
-      code: 'MEL-SAL-001',
-      email: 'ramesh.patel@melayurveda.com',
-      pass: 'BrandNewRameshPassword2026!',
-      firstName: 'Ramesh',
-      lastName: 'Patel',
-      phone: '9876543211',
-      role: RoleType.SALESPERSON,
-    },
-    {
-      code: 'MEL-APR-001',
-      email: 'amit.desai@melayurveda.com',
-      pass: 'ApprovalPassword2026!',
-      firstName: 'Amit',
-      lastName: 'Desai',
-      phone: '9876543212',
-      role: RoleType.APPROVAL_OFFICER,
-    },
-    {
-      code: 'MEL-BIL-001',
-      email: 'billing@melayurveda.com',
-      pass: 'Melayurveda@Admin2026!',
-      firstName: 'Ram',
-      lastName: 'Patel',
-      phone: '9876543213',
-      role: RoleType.BILLING_EXECUTIVE,
-    },
-    {
-      code: 'MEL-MGT-001',
-      email: 'neha.mehta@melayurveda.com',
-      pass: 'MgmtPassword2026!',
-      firstName: 'Neha',
-      lastName: 'Mehta',
-      phone: '9876543214',
-      role: RoleType.MANAGEMENT,
-    },
-    {
-      code: 'MEL-FLW-001',
-      email: 'divya.care@melayurveda.com',
-      pass: 'Melayurveda@Admin2026!',
-      firstName: 'Divya',
-      lastName: 'Patel',
-      phone: '9876543215',
-      role: RoleType.FOLLOWUP_EXECUTIVE,
-    },
-    {
-      code: 'MEL-REV-001',
-      email: 'doctor.review@melayurveda.com',
-      pass: 'Melayurveda@Admin2026!',
-      firstName: 'Dr. Sanjay',
-      lastName: 'Verma',
-      phone: '9876543216',
-      role: RoleType.PENDING_REVIEWER,
-    },
-  ];
+  console.log(`🌱 Running safe idempotent Melayurveda bootstrap (production=${isProduction})...`);
 
-  for (const p of personas) {
-    const passwordHash = await hashPassword(p.pass);
-    const user = await prisma.user.upsert({
-      where: { email: p.email },
-      update: {
-        passwordHash,
-        isActive: true,
-      },
+  // 1. Bootstrap Initial Super Admin ONLY if no SUPER_ADMIN exists yet (never resets existing passwords/status!)
+  const superAdminCount = await prisma.user.count({
+    where: { role: RoleType.SUPER_ADMIN },
+  });
+
+  if (superAdminCount === 0) {
+    const adminEmail = (process.env.INITIAL_ADMIN_EMAIL || 'admin@melayurveda.com').toLowerCase();
+    const adminPass = process.env.INITIAL_ADMIN_PASSWORD || 'Melayurveda@Admin2026!';
+    const passwordHash = await hashPassword(adminPass);
+    const adminUser = await prisma.user.upsert({
+      where: { email: adminEmail },
+      update: {},
       create: {
-        employeeCode: p.code,
-        email: p.email,
+        employeeCode: 'MEL-ADM-001',
+        email: adminEmail,
         passwordHash,
-        firstName: p.firstName,
-        lastName: p.lastName,
-        phoneNumber: p.phone,
-        role: p.role,
+        firstName: process.env.INITIAL_ADMIN_FIRST_NAME || 'Executive',
+        lastName: process.env.INITIAL_ADMIN_LAST_NAME || 'Admin',
+        phoneNumber: process.env.INITIAL_ADMIN_PHONE || '9876543210',
+        role: RoleType.SUPER_ADMIN,
         isActive: true,
         isAcceptingLeads: true,
       },
     });
-    console.log(`✅ Seeded persona: ${user.employeeCode} (${user.email}) -> Role: ${user.role}`);
+    console.log(`✅ Bootstrapped initial Super Admin: ${adminUser.employeeCode} (${adminUser.email})`);
+  } else {
+    console.log(`ℹ️ Existing Super Admin(s) found (${superAdminCount}); skipping admin credential bootstrap.`);
   }
 
-  // 2. Seed Official Product Catalog & Categories
-  console.log('🌿 Seeding Official Melayurveda Product Formulations...');
+  // Demo role personas are strictly dev-only unless SEED_DEMO_ACCOUNTS=true, and NEVER overwrite existing accounts
+  if (seedDemoAccounts) {
+    const demoPersonas = [
+      {
+        code: 'MEL-SAL-001',
+        email: 'ramesh.patel@melayurveda.com',
+        pass: process.env.SEED_SALESPERSON_PASSWORD || 'BrandNewRameshPassword2026!',
+        firstName: 'Ramesh',
+        lastName: 'Patel',
+        phone: '9876543211',
+        role: RoleType.SALESPERSON,
+      },
+      {
+        code: 'MEL-APR-001',
+        email: 'amit.desai@melayurveda.com',
+        pass: process.env.SEED_APPROVAL_PASSWORD || 'ApprovalPassword2026!',
+        firstName: 'Amit',
+        lastName: 'Desai',
+        phone: '9876543212',
+        role: RoleType.APPROVAL_OFFICER,
+      },
+      {
+        code: 'MEL-BIL-001',
+        email: 'billing@melayurveda.com',
+        pass: process.env.SEED_BILLING_PASSWORD || 'Melayurveda@Admin2026!',
+        firstName: 'Ram',
+        lastName: 'Patel',
+        phone: '9876543213',
+        role: RoleType.BILLING_EXECUTIVE,
+      },
+      {
+        code: 'MEL-MGT-001',
+        email: 'neha.mehta@melayurveda.com',
+        pass: process.env.SEED_MANAGEMENT_PASSWORD || 'MgmtPassword2026!',
+        firstName: 'Neha',
+        lastName: 'Mehta',
+        phone: '9876543214',
+        role: RoleType.MANAGEMENT,
+      },
+      {
+        code: 'MEL-FLW-001',
+        email: 'divya.care@melayurveda.com',
+        pass: process.env.SEED_FOLLOWUP_PASSWORD || 'Melayurveda@Admin2026!',
+        firstName: 'Divya',
+        lastName: 'Patel',
+        phone: '9876543215',
+        role: RoleType.FOLLOWUP_EXECUTIVE,
+      },
+      {
+        code: 'MEL-REV-001',
+        email: 'doctor.review@melayurveda.com',
+        pass: process.env.SEED_REVIEWER_PASSWORD || 'Melayurveda@Admin2026!',
+        firstName: 'Dr. Sanjay',
+        lastName: 'Verma',
+        phone: '9876543216',
+        role: RoleType.PENDING_REVIEWER,
+      },
+    ];
+
+    for (const p of demoPersonas) {
+      const existing = await prisma.user.findUnique({ where: { email: p.email }, select: { id: true } });
+      if (existing) continue;
+      const passwordHash = await hashPassword(p.pass);
+      const user = await prisma.user.upsert({
+        where: { email: p.email },
+        update: {},
+        create: {
+          employeeCode: p.code,
+          email: p.email,
+          passwordHash,
+          firstName: p.firstName,
+          lastName: p.lastName,
+          phoneNumber: p.phone,
+          role: p.role,
+          isActive: true,
+          isAcceptingLeads: true,
+        },
+      });
+      console.log(`✅ Created missing dev persona: ${user.employeeCode} (${user.email}) -> Role: ${user.role}`);
+    }
+  }
+
+  // 2. Seed Missing Official Product Catalog & Categories (NEVER overwrite live pricing, GST, or stock!)
+  console.log('🌿 Ensuring Official Melayurveda Product Formulations exist (non-destructive)...');
   for (const item of OFFICIAL_CATALOG) {
     const category = await prisma.productCategory.upsert({
       where: { name: item.categoryName },
-      update: { isActive: true },
+      update: {},
       create: {
         name: item.categoryName,
         description: `Therapeutic category for ${item.targetDisease}`,
@@ -474,19 +498,7 @@ async function main() {
 
     const product = await prisma.product.upsert({
       where: { sku: item.sku },
-      update: {
-        name: item.name,
-        targetDisease: item.targetDisease,
-        dosageForm: item.dosageForm,
-        mrpPrice: item.mrpPrice,
-        sellingPrice: item.sellingPrice,
-        gstRate: 12.0,
-        description: item.description,
-        ingredients: item.ingredients,
-        dosageInstructions: item.dosageInstructions,
-        categoryId: category.id,
-        isActive: true,
-      },
+      update: {},
       create: {
         sku: item.sku,
         name: item.name,
@@ -505,9 +517,7 @@ async function main() {
 
     await prisma.inventory.upsert({
       where: { productId: product.id },
-      update: {
-        availableQuantity: item.initialStock,
-      },
+      update: {},
       create: {
         productId: product.id,
         availableQuantity: item.initialStock,
@@ -516,7 +526,7 @@ async function main() {
       },
     });
   }
-  console.log(`✅ Seeded ${OFFICIAL_CATALOG.length} official product formulations.`);
+  console.log(`✅ Verified ${OFFICIAL_CATALOG.length} official product formulations without touching live stock/pricing.`);
 
   // 3. Seed Lead Sources (Core Channels)
   const leadSources = [

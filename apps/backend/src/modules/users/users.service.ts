@@ -312,13 +312,14 @@ export class UsersService {
         },
       });
 
+      const { passwordHash: _redactedPasswordHash, ...safeOldState } = existing as any;
       await tx.auditLog.create({
         data: {
           userId: actorId,
           action: 'EMPLOYEE_UPDATED',
           entityType: 'User',
           entityId: id,
-          oldState: existing as any,
+          oldState: safeOldState,
           newState: user as any,
         },
       });

@@ -124,39 +124,31 @@ export async function syncLeadOnOrderRejection(
     data: { status: nextStatus },
   });
 
-  // Record audit trail in LeadStatusHistory when we have a valid user ID
+  // Record audit trail in LeadStatusHistory when we have a valid actor ID
   const actorId = params.changedById || lead.assignedToId || lead.createdById;
   if (actorId && tx.leadStatusHistory?.create) {
-    try {
-      await tx.leadStatusHistory.create({
-        data: {
-          leadId: lead.id,
-          fromStatus: lead.status,
-          toStatus: nextStatus,
-          changedById: actorId,
-          reason: params.reason.slice(0, 480),
-        },
-      });
-    } catch {
-      // Non-blocking history entry
-    }
+    await tx.leadStatusHistory.create({
+      data: {
+        leadId: lead.id,
+        fromStatus: lead.status,
+        toStatus: nextStatus,
+        changedById: actorId,
+        reason: String(params.reason || 'Order rejected/cancelled').slice(0, 480),
+      },
+    });
   }
 
   // Close any stale open ApprovalRequest for this lead so it doesn't stay stuck in Pending Sheet
   if (tx.approvalRequest?.updateMany) {
-    try {
-      await tx.approvalRequest.updateMany({
-        where: { leadId: lead.id, decision: null },
-        data: {
-          decision: ApprovalDecision.REJECT,
-          decisionReason: 'ORDER_CANCELLED_DOWNSTREAM',
-          officerNotes: params.reason.slice(0, 480),
-          decidedAt: new Date(),
-        },
-      });
-    } catch {
-      // Non-blocking
-    }
+    await tx.approvalRequest.updateMany({
+      where: { leadId: lead.id, decision: null },
+      data: {
+        decision: ApprovalDecision.REJECT,
+        decisionReason: 'ORDER_CANCELLED_DOWNSTREAM',
+        officerNotes: String(params.reason || 'Order rejected/cancelled').slice(0, 480),
+        decidedAt: new Date(),
+      },
+    });
   }
 
   return {

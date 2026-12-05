@@ -1,7 +1,6 @@
-import { Controller, Get, UseGuards } from '@nestjs/common';
+import { Controller, Get } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
-import { RolesGuard } from '../../common/guards/roles.guard';
+import { Roles } from '../../common/decorators/roles.decorator';
 import { RoleType } from '@prisma/client';
 
 export interface RoleMetadata {
@@ -14,7 +13,7 @@ export interface RoleMetadata {
 
 @ApiTags('Roles & Permissions (Bundle 03)')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
 @Controller('roles')
 export class RolesController {
   @Get()
@@ -27,35 +26,49 @@ export class RolesController {
         title: 'Super Administrator',
         prefix: 'MEL-ADM-',
         description: 'Complete organization control, employee administration, lead assignment, and master analytics',
-        panelUrl: '/admin/dashboard',
+        panelUrl: '/admin',
       },
       {
         role: RoleType.SALESPERSON,
         title: 'Ayurvedic Health Consultant (Tele-Sales)',
         prefix: 'MEL-SAL-',
         description: 'Calling assigned leads, assessing health needs, outcome logging, and follow-ups. Strictly hidden lead source.',
-        panelUrl: '/sales/dashboard',
+        panelUrl: '/sales',
       },
       {
         role: RoleType.PENDING_REVIEWER,
         title: 'Quality & Clinical Review Officer',
         prefix: 'MEL-PND-',
-        description: 'Triage queue, investigating complex leads, customer re-contact, and 4-way decision resolution',
-        panelUrl: '/pending/queue',
+        description: 'Clinical triage and confirmation verification workflow',
+        panelUrl: '/approval',
       },
       {
         role: RoleType.APPROVAL_OFFICER,
         title: 'Commercial & Medical Approval Head',
         prefix: 'MEL-APR-',
-        description: 'Final clinical and commercial verification gatekeeper; authorizes customer conversion',
-        panelUrl: '/approval/queue',
+        description: 'Final clinical and commercial verification gatekeeper; authorizes customer conversion and billing release',
+        panelUrl: '/approval',
+      },
+      {
+        role: RoleType.BILLING_EXECUTIVE,
+        title: 'Billing & Warehouse Desk Executive',
+        prefix: 'MEL-BIL-',
+        description: 'GST invoice generation, warehouse stock management, and Delhivery shipping labels',
+        panelUrl: '/billing',
       },
       {
         role: RoleType.MANAGEMENT,
-        title: 'Operations, Inventory & Dispatch Officer',
+        title: 'Operations, Inventory & Courier Tracking Officer',
         prefix: 'MEL-MGT-',
-        description: 'Customer CRM, product catalog, sales draft confirmation, GST invoicing, and courier tracking',
-        panelUrl: '/management/dashboard',
+        description: 'OFD calling, NDR re-attempts, RTO recovery, dispatch tracking, and customer operations',
+        panelUrl: '/management/ofd',
+      },
+      {
+        role: RoleType.FOLLOWUP_EXECUTIVE,
+        title: 'Patient Care & Resell Executive',
+        prefix: 'MEL-FLW-',
+        description: 'Post-sales clinical follow-ups, health relief tracking, and course refill bookings',
+        panelUrl: '/sales/customer-care',
       },
     ];
   }
@@ -70,7 +83,7 @@ export class RolesController {
         {
           module: 'Authentication',
           permission: 'auth:login',
-          allowedRoles: [RoleType.SUPER_ADMIN, RoleType.SALESPERSON, RoleType.PENDING_REVIEWER, RoleType.APPROVAL_OFFICER, RoleType.MANAGEMENT],
+          allowedRoles: Object.values(RoleType),
         },
         {
           module: 'Employee Administration',
@@ -80,12 +93,12 @@ export class RolesController {
         {
           module: 'Lead Sources',
           permission: 'lead_source:view',
-          allowedRoles: [RoleType.SUPER_ADMIN, RoleType.MANAGEMENT], // SALESPERSON FORBIDDEN!
+          allowedRoles: [RoleType.SUPER_ADMIN, RoleType.MANAGEMENT],
         },
         {
           module: 'Leads',
           permission: 'lead:create_manual',
-          allowedRoles: [RoleType.SUPER_ADMIN, RoleType.MANAGEMENT],
+          allowedRoles: [RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.SALESPERSON],
         },
         {
           module: 'Leads',
@@ -98,17 +111,22 @@ export class RolesController {
           allowedRoles: [RoleType.SUPER_ADMIN, RoleType.SALESPERSON, RoleType.PENDING_REVIEWER],
         },
         {
-          module: 'Pending Review',
-          permission: 'pending:decide',
-          allowedRoles: [RoleType.SUPER_ADMIN, RoleType.PENDING_REVIEWER],
-        },
-        {
-          module: 'Approval',
+          module: 'Approval & Confirmation',
           permission: 'approval:decide',
-          allowedRoles: [RoleType.SUPER_ADMIN, RoleType.APPROVAL_OFFICER],
+          allowedRoles: [RoleType.SUPER_ADMIN, RoleType.APPROVAL_OFFICER, RoleType.PENDING_REVIEWER],
         },
         {
-          module: 'Operations',
+          module: 'Billing & GST Invoicing',
+          permission: 'billing:manage',
+          allowedRoles: [RoleType.SUPER_ADMIN, RoleType.BILLING_EXECUTIVE, RoleType.MANAGEMENT],
+        },
+        {
+          module: 'Post-Sales Customer Care',
+          permission: 'customer_care:manage',
+          allowedRoles: [RoleType.SUPER_ADMIN, RoleType.MANAGEMENT, RoleType.FOLLOWUP_EXECUTIVE],
+        },
+        {
+          module: 'Operations & Logistics',
           permission: 'operations:manage',
           allowedRoles: [RoleType.SUPER_ADMIN, RoleType.MANAGEMENT],
         },

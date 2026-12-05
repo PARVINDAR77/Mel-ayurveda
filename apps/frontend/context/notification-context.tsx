@@ -32,7 +32,9 @@ interface NotificationContextType {
 
 const NotificationContext = createContext<NotificationContextType | undefined>(undefined);
 
-// Synthesize pleasant ambient notification sound using native Web Audio API (zero audio file dependencies)
+const PANEL_ROOT_PATHS = new Set(['/admin', '/sales', '/approval', '/management', '/billing', '/pending']);
+
+// Synthesize pleasant ambient notification sound using native Web Audio API and release AudioContext afterward
 function playNotificationChime() {
   if (typeof window === 'undefined') return;
   try {
@@ -63,6 +65,9 @@ function playNotificationChime() {
     osc2.start(ctx.currentTime + 0.08);
     osc1.stop(ctx.currentTime + 0.45);
     osc2.stop(ctx.currentTime + 0.45);
+    osc2.onended = () => {
+      ctx.close().catch(() => {});
+    };
   } catch {
     // Ignore audio permission or context restrictions
   }
@@ -178,7 +183,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     setActiveToast(null);
   }, []);
 
-  // Connect to live SSE stream
+  // Connect to live SSE stream and reconnect automatically whenever access JWT refreshes
   useEffect(() => {
     if (!user) {
       if (eventSourceRef.current) {
@@ -193,16 +198,29 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
     fetchNotifications();
 
-    const token = getAccessToken();
     const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4100/api/v1';
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let consecutiveErrors = 0;
 
-    if (token && typeof window !== 'undefined' && window.EventSource) {
+    const connectEventSource = (overrideToken?: string | null) => {
+      if (eventSourceRef.current) {
+        eventSourceRef.current.close();
+        eventSourceRef.current = null;
+      }
+      const token = overrideToken ?? getAccessToken();
+      if (!token || typeof window === 'undefined' || !window.EventSource) return;
+
       try {
         const streamUrl = `${apiUrl}/notifications/stream?token=${encodeURIComponent(token)}`;
         const es = new EventSource(streamUrl);
         eventSourceRef.current = es;
 
+        es.onopen = () => {
+          consecutiveErrors = 0;
+        };
+
         es.onmessage = (event) => {
+          consecutiveErrors = 0;
           try {
             const parsed = JSON.parse(event.data);
             if (parsed.type === 'NOTIFICATION' && parsed.payload) {
@@ -240,20 +258,44 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         };
 
         es.onerror = () => {
-          // Fallback polling will handle updates if SSE connection drops
+          // Close stale EventSource (e.g. expired 15m JWT) and retry cleanly with latest token using bounded backoff
+          es.close();
+          if (eventSourceRef.current === es) {
+            eventSourceRef.current = null;
+          }
+          consecutiveErrors += 1;
+          const delayMs = Math.min(30_000, 3000 * Math.pow(2, Math.min(consecutiveErrors - 1, 3)));
+          if (reconnectTimer) clearTimeout(reconnectTimer);
+          reconnectTimer = setTimeout(() => {
+            connectEventSource(getAccessToken());
+          }, delayMs);
         };
       } catch {
         // SSE not supported or blocked
       }
-    }
+    };
 
-    // Resilient fallback polling every 6 seconds to ensure zero missed notifications
+    connectEventSource();
+
+    const handleTokenRefreshed = (ev: Event) => {
+      const freshToken = (ev as CustomEvent)?.detail?.token || getAccessToken();
+      if (freshToken) {
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        connectEventSource(freshToken);
+      }
+    };
+    window.addEventListener('melayurveda:token-refreshed', handleTokenRefreshed);
+
+    // Resilient fallback polling every 12 seconds to ensure zero missed notifications
     const pollInterval = setInterval(() => {
       fetchNotifications();
-    }, 6000);
+    }, 12000);
 
     return () => {
+      window.removeEventListener('melayurveda:token-refreshed', handleTokenRefreshed);
       clearInterval(pollInterval);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
       if (eventSourceRef.current) {
         eventSourceRef.current.close();
         eventSourceRef.current = null;
@@ -300,10 +342,15 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
 
   const markPathAsRead = async (path: string) => {
     if (!path) return;
+    const isRoot = PANEL_ROOT_PATHS.has(path);
     try {
       await apiClient.patch('/notifications/mark-path-read', { path });
       setNotifications((prev) =>
-        prev.map((n) => (n.link && n.link.startsWith(path) ? { ...n, isRead: true } : n)),
+        prev.map((n) =>
+          n.link && (isRoot ? n.link === path : n.link.startsWith(path))
+            ? { ...n, isRead: true }
+            : n,
+        ),
       );
       setUnreadCountByPath((prev) => {
         const next = { ...prev };
@@ -332,9 +379,10 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     }
   };
 
-  // Helper to check if a navigation route has any unread alerts
+  // Helper to check if a navigation route has any unread alerts (exact match for panel root dashboards)
   const hasUnreadForPath = (path: string): boolean => {
     if (unreadCountByPath[path] && unreadCountByPath[path] > 0) return true;
+    if (PANEL_ROOT_PATHS.has(path)) return false;
     for (const [k, v] of Object.entries(unreadCountByPath)) {
       if (v > 0 && k.startsWith(path)) return true;
     }

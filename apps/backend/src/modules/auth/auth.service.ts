@@ -51,6 +51,39 @@ export class AuthService {
     }
   }
 
+  private getRefreshDurationMs(): number {
+    const raw = (this.configService.get<string>('JWT_REFRESH_EXPIRATION', '7d') || '7d').trim();
+    const match = raw.match(/^(\d+)\s*([smhd])$/i);
+    if (!match) return 7 * 24 * 60 * 60 * 1000;
+    const n = Number(match[1]);
+    const unit = match[2].toLowerCase();
+    const mult = unit === 's' ? 1000 : unit === 'm' ? 60_000 : unit === 'h' ? 3_600_000 : 86_400_000;
+    return Math.max(60_000, n * mult);
+  }
+
+  private getRefreshCookieOptions(maxAge?: number) {
+    const isProduction = this.configService.get<string>('NODE_ENV') === 'production';
+    const rawSecure = this.configService.get<string>('COOKIE_SECURE');
+    const secure = rawSecure !== undefined ? rawSecure === 'true' : isProduction;
+    const rawSameSite = (
+      this.configService.get<string>('COOKIE_SAME_SITE') || (isProduction ? 'strict' : 'lax')
+    ).toLowerCase();
+    const sameSite: 'strict' | 'lax' | 'none' =
+      rawSameSite === 'none' || rawSameSite === 'lax' || rawSameSite === 'strict'
+        ? rawSameSite
+        : isProduction
+        ? 'strict'
+        : 'lax';
+    const apiPrefix = (this.configService.get<string>('API_PREFIX', '/api/v1') || '/api/v1').replace(/\/$/, '');
+    return {
+      httpOnly: true,
+      secure,
+      sameSite,
+      path: `${apiPrefix}/auth`,
+      ...(maxAge !== undefined ? { maxAge } : {}),
+    };
+  }
+
   /**
    * Primary authentication handler with Argon2id check, session tracking,
    * short-lived access token, and rotating refresh token.
@@ -61,14 +94,17 @@ export class AuthService {
     userAgent: string,
     res: Response,
   ): Promise<LoginResponseDto> {
+    const safeIp = String(ipAddress || '127.0.0.1').split(',')[0].trim().replace(/^::ffff:/, '').slice(0, 45) || '127.0.0.1';
+    const safeUa = String(userAgent || 'Unknown Client').slice(0, 500);
+
     // WAF IP-Level Brute-Force Check
-    const ipBan = this.wafService.isIpBanned(ipAddress);
+    const ipBan = this.wafService.isIpBanned(safeIp);
     if (ipBan.isBanned) {
       throw new HttpException(
         {
           statusCode: HttpStatus.TOO_MANY_REQUESTS,
           error: 'WafIpBanned',
-          message: `Melayurveda WAF: Your IP [${ipAddress}] is temporarily banned: ${ipBan.reason}. Retry in ${ipBan.remainingSeconds || 0} seconds.`,
+          message: `Melayurveda WAF: Your IP [${safeIp}] is temporarily banned: ${ipBan.reason}. Retry in ${ipBan.remainingSeconds || 0} seconds.`,
         },
         HttpStatus.TOO_MANY_REQUESTS,
       );
@@ -81,8 +117,8 @@ export class AuthService {
     });
 
     if (!user) {
-      this.logger.warn(`Failed login attempt for nonexistent user: ${normalizedEmail} from ${ipAddress}`);
-      const wafBan = this.wafService.recordFailedAuth(ipAddress, 'NONEXISTENT_USER');
+      this.logger.warn(`Failed login attempt for nonexistent user: ${normalizedEmail} from ${safeIp}`);
+      const wafBan = this.wafService.recordFailedAuth(safeIp, 'INVALID_CREDENTIALS');
       if (wafBan.isBanned) {
         throw new HttpException(
           'Melayurveda WAF: Too many failed login attempts. Your IP has been temporarily banned for 15 minutes.',
@@ -94,7 +130,7 @@ export class AuthService {
 
     if (!user.isActive) {
       this.logger.warn(`Login rejected: inactive employee account ${user.employeeCode}`);
-      throw new UnauthorizedException('Your account has been deactivated. Contact Super Admin.');
+      throw new UnauthorizedException('Invalid email or password');
     }
 
     const now = new Date();
@@ -106,7 +142,7 @@ export class AuthService {
       const remainingMinutes = Math.ceil(remainingSeconds / 60);
 
       this.logger.warn(
-        `Login blocked by lockout for ${user.employeeCode}: ${remainingSeconds}s remaining (Cycle ${user.lockoutCycle}) from ${ipAddress}`,
+        `Login blocked by lockout for ${user.employeeCode}: ${remainingSeconds}s remaining (Cycle ${user.lockoutCycle}) from ${safeIp}`,
       );
 
       throw new HttpException(
@@ -124,21 +160,31 @@ export class AuthService {
 
     const isPasswordValid = await verifyPassword(user.passwordHash, dto.password);
     if (!isPasswordValid) {
-      const wafBan = this.wafService.recordFailedAuth(ipAddress, 'INVALID_PASSWORD');
-      if (wafBan.isBanned) {
-        throw new HttpException(
-          'Melayurveda WAF: Too many failed login attempts. Your IP has been temporarily banned for 15 minutes.',
-          HttpStatus.TOO_MANY_REQUESTS,
-        );
-      }
+      // Decay old lockout cycles after 24h without failures to prevent permanent 24h lockout DoS
+      const lastFailMs = user.lastFailedLoginAt ? new Date(user.lastFailedLoginAt).getTime() : 0;
+      const effectiveCycle =
+        lastFailMs > 0 && Date.now() - lastFailMs > 24 * 60 * 60 * 1000 ? 0 : user.lockoutCycle || 0;
 
-      const newFailedAttempts = (user.failedLoginAttempts || 0) + 1;
+      // Atomically increment failed attempts BEFORE WAF short-circuit so DB lockout is never skipped
+      const updatedUser = await this.prisma.user.update({
+        where: { id: user.id },
+        data: {
+          failedLoginAttempts: { increment: 1 },
+          lastFailedLoginAt: new Date(),
+          ...(effectiveCycle !== (user.lockoutCycle || 0) ? { lockoutCycle: effectiveCycle } : {}),
+        },
+        select: { failedLoginAttempts: true, lockoutCycle: true },
+      });
+
+      const newFailedAttempts = updatedUser?.failedLoginAttempts ?? (user.failedLoginAttempts || 0) + 1;
+
+      const wafBan = this.wafService.recordFailedAuth(safeIp, 'INVALID_PASSWORD');
 
       // Lockout threshold: 5 consecutive failed attempts
       if (newFailedAttempts >= 5) {
-        const lockoutMinutes = this.getLockoutDurationMinutes(user.lockoutCycle || 0);
+        const lockoutMinutes = this.getLockoutDurationMinutes(effectiveCycle);
         const lockoutUntil = new Date(Date.now() + lockoutMinutes * 60 * 1000);
-        const newLockoutCycle = (user.lockoutCycle || 0) + 1;
+        const newLockoutCycle = effectiveCycle + 1;
 
         await this.prisma.user.update({
           where: { id: user.id },
@@ -150,29 +196,30 @@ export class AuthService {
           },
         });
 
-        // Audit log security event
         try {
-          await this.prisma.auditLog.create({
-            data: {
-              userId: user.id,
-              action: 'ACCOUNT_LOCKED_TEMPORARY',
-              entityType: 'User',
-              entityId: user.id,
-              ipAddress,
-              newState: {
-                lockoutMinutes,
-                lockoutCycle: newLockoutCycle,
-                lockoutUntil: lockoutUntil.toISOString(),
-                reason: '5 consecutive failed password attempts',
+          if (this.prisma.auditLog?.create) {
+            await this.prisma.auditLog.create({
+              data: {
+                userId: user.id,
+                action: 'ACCOUNT_LOCKED_TEMPORARY',
+                entityType: 'User',
+                entityId: user.id,
+                ipAddress: safeIp,
+                newState: {
+                  lockoutMinutes,
+                  lockoutCycle: newLockoutCycle,
+                  lockoutUntil: lockoutUntil.toISOString(),
+                  reason: '5 consecutive failed password attempts',
+                },
               },
-            },
-          });
+            });
+          }
         } catch (auditErr: any) {
           this.logger.warn(`Could not write audit log for lockout: ${auditErr.message}`);
         }
 
         this.logger.warn(
-          `User ${user.employeeCode} locked out for ${lockoutMinutes}m (Cycle ${newLockoutCycle}) after 5 failed attempts from ${ipAddress}`,
+          `User ${user.employeeCode} locked out for ${lockoutMinutes}m (Cycle ${newLockoutCycle}) after 5 failed attempts from ${safeIp}`,
         );
 
         throw new HttpException(
@@ -186,32 +233,30 @@ export class AuthService {
           },
           HTTP_STATUS_LOCKED,
         );
-      } else {
-        const remainingAttempts = 5 - newFailedAttempts;
+      }
 
-        await this.prisma.user.update({
-          where: { id: user.id },
-          data: {
-            failedLoginAttempts: newFailedAttempts,
-            lastFailedLoginAt: new Date(),
-          },
-        });
-
-        this.logger.warn(
-          `Failed password attempt ${newFailedAttempts}/5 for user ${user.employeeCode} from ${ipAddress}`,
-        );
-
+      if (wafBan.isBanned) {
         throw new HttpException(
-          {
-            statusCode: HttpStatus.UNAUTHORIZED,
-            error: 'InvalidCredentials',
-            message: `Invalid email or password. You have ${remainingAttempts} attempt(s) remaining before temporary lockout.`,
-            remainingAttempts,
-            failedAttempts: newFailedAttempts,
-          },
-          HttpStatus.UNAUTHORIZED,
+          'Melayurveda WAF: Too many failed login attempts. Your IP has been temporarily banned for 15 minutes.',
+          HttpStatus.TOO_MANY_REQUESTS,
         );
       }
+
+      const remainingAttempts = Math.max(0, 5 - newFailedAttempts);
+      this.logger.warn(
+        `Failed password attempt ${newFailedAttempts}/5 for user ${user.employeeCode} from ${safeIp}`,
+      );
+
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.UNAUTHORIZED,
+          error: 'InvalidCredentials',
+          message: `Invalid email or password. You have ${remainingAttempts} attempt(s) remaining before temporary lockout.`,
+          remainingAttempts,
+          failedAttempts: newFailedAttempts,
+        },
+        HttpStatus.UNAUTHORIZED,
+      );
     }
 
     // Generate short-lived JWT Access Token (15m)
@@ -226,11 +271,12 @@ export class AuthService {
     // Generate secure random refresh token string and hash it
     const rawRefreshToken = generateSecureToken(48);
     const hashedRefresh = hashToken(rawRefreshToken);
-    const refreshExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
+    const refreshDurationMs = this.getRefreshDurationMs();
+    const refreshExpiresAt = new Date(Date.now() + refreshDurationMs);
+    const loginTimestamp = new Date();
 
     // Transactionally record refresh token, session, and reset lockout state
     await this.prisma.$transaction(async (tx) => {
-      // Create new refresh token record
       await tx.refreshToken.create({
         data: {
           userId: user.id,
@@ -239,22 +285,20 @@ export class AuthService {
         },
       });
 
-      // Upsert active user session
       await tx.userSession.create({
         data: {
           userId: user.id,
-          ipAddress: ipAddress || '127.0.0.1',
-          userAgent: userAgent || 'Unknown Client',
+          ipAddress: safeIp,
+          userAgent: safeUa,
           isActive: true,
-          lastActiveAt: new Date(),
+          lastActiveAt: loginTimestamp,
         },
       });
 
-      // Update user last login timestamp and reset failed attempts / lockout state
       await tx.user.update({
         where: { id: user.id },
         data: {
-          lastLoginAt: new Date(),
+          lastLoginAt: loginTimestamp,
           failedLoginAttempts: 0,
           lockoutUntil: null,
           lockoutCycle: 0,
@@ -263,19 +307,12 @@ export class AuthService {
     });
 
     // WAF: Reset failed login count on successful authentication
-    this.wafService.recordSuccessfulAuth(ipAddress);
+    this.wafService.recordSuccessfulAuth(safeIp);
 
     // Set secure HttpOnly cookie for refresh token
-    const isProduction = this.configService.get<string>('NODE_ENV') === 'production';
-    res.cookie('refreshToken', rawRefreshToken, {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? 'strict' : 'lax',
-      path: '/api/v1/auth',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
+    res.cookie('refreshToken', rawRefreshToken, this.getRefreshCookieOptions(refreshDurationMs));
 
-    this.logger.log(`User ${user.employeeCode} (${user.role}) logged in successfully from ${ipAddress}`);
+    this.logger.log(`User ${user.employeeCode} (${user.role}) logged in successfully from ${safeIp}`);
 
     const userSummary: UserSummaryDto = {
       id: user.id,
@@ -288,7 +325,7 @@ export class AuthService {
       extraPermissions: user.extraPermissions || [],
       isActive: user.isActive,
       isAcceptingLeads: user.isAcceptingLeads,
-      lastLoginAt: user.lastLoginAt,
+      lastLoginAt: loginTimestamp,
     };
 
     return {
@@ -298,7 +335,7 @@ export class AuthService {
   }
 
   /**
-   * Refresh Token Rotation with Automatic Theft Detection
+   * Refresh Token Rotation with Atomic CAS Guard & Automatic Theft Detection
    */
   async refreshTokens(
     rawToken: string,
@@ -310,7 +347,10 @@ export class AuthService {
       throw new UnauthorizedException('Refresh token is required');
     }
 
+    const safeIp = String(ipAddress || '127.0.0.1').split(',')[0].trim().replace(/^::ffff:/, '').slice(0, 45) || '127.0.0.1';
+    const safeUa = String(userAgent || 'Unknown Client').slice(0, 500);
     const hashedToken = hashToken(rawToken);
+    const clearOpts = this.getRefreshCookieOptions();
 
     const tokenRecord = await this.prisma.refreshToken.findUnique({
       where: { tokenHash: hashedToken },
@@ -321,7 +361,7 @@ export class AuthService {
       throw new UnauthorizedException('Invalid refresh token');
     }
 
-    // THEFT DETECTION: If a previously revoked token is reused, revoke ALL tokens for this user!
+    // THEFT DETECTION: If a previously revoked token is reused, revoke ALL tokens & active sessions for this user!
     if (tokenRecord.isRevoked) {
       this.logger.error(
         `SECURITY ALERT: Reused revoked refresh token detected for user ${tokenRecord.user.employeeCode}. Revoking all sessions!`,
@@ -330,7 +370,15 @@ export class AuthService {
         where: { userId: tokenRecord.userId },
         data: { isRevoked: true },
       });
-      res.clearCookie('refreshToken', { path: '/api/v1/auth' });
+      if (this.prisma.userSession?.updateMany) {
+        await this.prisma.userSession
+          .updateMany({
+            where: { userId: tokenRecord.userId, isActive: true },
+            data: { isActive: false },
+          })
+          .catch(() => {});
+      }
+      res.clearCookie('refreshToken', clearOpts);
       throw new UnauthorizedException('Suspicious session activity detected. Please log in again.');
     }
 
@@ -343,24 +391,36 @@ export class AuthService {
       throw new UnauthorizedException('Account is inactive.');
     }
 
-    // ROTATION: Revoke old token and issue a brand-new token pair
+    // ATOMIC ROTATION: Prevent concurrent token-cloning races using conditional updateMany
     const newRawRefreshToken = generateSecureToken(48);
     const newHashedToken = hashToken(newRawRefreshToken);
-    const newExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const refreshDurationMs = this.getRefreshDurationMs();
+    const newExpiresAt = new Date(Date.now() + refreshDurationMs);
 
-    await this.prisma.$transaction([
-      this.prisma.refreshToken.update({
-        where: { id: tokenRecord.id },
+    await this.prisma.$transaction(async (tx) => {
+      const revoked = await tx.refreshToken.updateMany({
+        where: { id: tokenRecord.id, isRevoked: false },
         data: { isRevoked: true },
-      }),
-      this.prisma.refreshToken.create({
+      });
+      if (revoked.count === 0) {
+        throw new UnauthorizedException('Refresh token already rotated. Please retry or sign in again.');
+      }
+      await tx.refreshToken.create({
         data: {
           userId: tokenRecord.userId,
           tokenHash: newHashedToken,
           expiresAt: newExpiresAt,
         },
-      }),
-    ]);
+      });
+      if (tx.userSession?.updateMany) {
+        await tx.userSession
+          .updateMany({
+            where: { userId: tokenRecord.userId, isActive: true },
+            data: { lastActiveAt: new Date(), ipAddress: safeIp, userAgent: safeUa },
+          })
+          .catch(() => {});
+      }
+    });
 
     // Issue new access token
     const payload = {
@@ -372,20 +432,13 @@ export class AuthService {
     const newAccessToken = this.jwtService.sign(payload);
 
     // Update refresh token cookie
-    const isProduction = this.configService.get<string>('NODE_ENV') === 'production';
-    res.cookie('refreshToken', newRawRefreshToken, {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? 'strict' : 'lax',
-      path: '/api/v1/auth',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
+    res.cookie('refreshToken', newRawRefreshToken, this.getRefreshCookieOptions(refreshDurationMs));
 
     return { accessToken: newAccessToken };
   }
 
   /**
-   * Explicit session logout and cookie clearing
+   * Explicit session logout, session deactivation, and cookie clearing
    */
   async logout(userId: string, rawToken: string | undefined, res: Response): Promise<{ message: string }> {
     if (rawToken) {
@@ -398,7 +451,16 @@ export class AuthService {
         .catch(() => {});
     }
 
-    res.clearCookie('refreshToken', { path: '/api/v1/auth' });
+    if (this.prisma.userSession?.updateMany) {
+      await this.prisma.userSession
+        .updateMany({
+          where: { userId, isActive: true },
+          data: { isActive: false },
+        })
+        .catch(() => {});
+    }
+
+    res.clearCookie('refreshToken', this.getRefreshCookieOptions());
     this.logger.log(`User ${userId} logged out.`);
     return { message: 'Logged out successfully' };
   }

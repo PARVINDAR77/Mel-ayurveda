@@ -3,26 +3,30 @@ import {
   Get,
   Post,
   Body,
-  UseGuards,
   HttpCode,
   HttpStatus,
   BadRequestException,
 } from '@nestjs/common';
+import { IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { WafService, WafMetrics } from './waf.service';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
-import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { RoleType } from '@prisma/client';
 
 export class ManageIpDto {
-  ip: string;
+  @IsString()
+  @IsNotEmpty({ message: 'IP address is required' })
+  @MaxLength(64)
+  ip!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
   reason?: string;
 }
 
 @ApiTags('Security & Firewall (WAF)')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(RoleType.SUPER_ADMIN)
 @Controller('waf')
 export class WafController {

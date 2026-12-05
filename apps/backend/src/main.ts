@@ -1,4 +1,5 @@
 import { NestFactory } from '@nestjs/core';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { ValidationPipe, Logger } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import helmet from 'helmet';
@@ -8,7 +9,10 @@ import { runInCluster } from './cluster';
 
 async function bootstrap() {
   const logger = new Logger('MelayurvedaBootstrap');
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+
+  // Trust single reverse-proxy hop (Nginx) so req.ip and ThrottlerGuard resolve real client IPs
+  app.set('trust proxy', 1);
 
   // Security headers & cookies
   const isProduction = process.env.NODE_ENV === 'production';
@@ -22,10 +26,10 @@ async function bootstrap() {
       contentSecurityPolicy: {
         directives: {
           defaultSrc: ["'self'"],
-          scriptSrc: ["'self'", "'unsafe-inline'", "'unsafe-eval'"],
+          scriptSrc: ["'self'", "'unsafe-inline'"],
           styleSrc: ["'self'", "'unsafe-inline'"],
           imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
-          connectSrc: ["'self'", 'http://localhost:*', 'http://127.0.0.1:*', 'https:'],
+          connectSrc: ["'self'", ...(isProduction ? [] : ['http://localhost:*', 'http://127.0.0.1:*']), 'https:'],
           fontSrc: ["'self'", 'https:', 'data:'],
           objectSrc: ["'none'"],
           mediaSrc: ["'self'"],
@@ -36,23 +40,39 @@ async function bootstrap() {
   );
   app.use(cookieParser());
 
-  // Strict CORS configuration: Prevent unauthorized origin reflection
-  const corsOrigins = process.env.CORS_ORIGIN
-    ? process.env.CORS_ORIGIN.split(',').map((o) => o.trim())
-    : ['http://localhost:3010', 'http://127.0.0.1:3010', 'http://localhost:3000'];
+  // Strict CORS configuration: exact-origin matching only (never substring or wildcard reflection with credentials)
+  const configuredOrigins = (process.env.CORS_ORIGIN || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter((o) => o && o !== '*');
+
+  const allowedOrigins = new Set<string>([
+    'https://melayurveda.cloud',
+    'https://www.melayurveda.cloud',
+    ...configuredOrigins,
+    ...(!isProduction
+      ? ['http://localhost:3010', 'http://127.0.0.1:3010', 'http://localhost:3000', 'http://127.0.0.1:3000']
+      : []),
+  ]);
 
   app.enableCors({
     origin: (origin, callback) => {
-      // Allow requests with no origin (mobile apps, server-to-server calls, curl, postman)
+      // Allow server-to-server requests with no browser Origin header
       if (!origin) {
         return callback(null, true);
       }
 
-      const isWhitelisted =
-        corsOrigins.includes('*') ||
-        corsOrigins.includes(origin) ||
-        origin.includes('melayurveda.cloud') ||
-        (!isProduction && (origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')));
+      let isWhitelisted = allowedOrigins.has(origin);
+      if (!isWhitelisted && !isProduction) {
+        try {
+          const parsed = new URL(origin);
+          isWhitelisted =
+            parsed.protocol === 'http:' &&
+            (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+        } catch {
+          isWhitelisted = false;
+        }
+      }
 
       if (isWhitelisted) {
         callback(null, true);
@@ -80,15 +100,18 @@ async function bootstrap() {
     }),
   );
 
-  // Swagger OpenAPI Documentation
-  const config = new DocumentBuilder()
-    .setTitle('MELAYURVEDA Enterprise CRM API')
-    .setDescription('Complete Ayurvedic Lead Management, Review & Operations REST API')
-    .setVersion('1.0')
-    .addBearerAuth()
-    .build();
-  const document = SwaggerModule.createDocument(app, config);
-  SwaggerModule.setup('api/docs', app, document);
+  // Swagger OpenAPI Documentation — strictly non-production unless ENABLE_SWAGGER=true
+  const enableSwagger = !isProduction || process.env.ENABLE_SWAGGER === 'true';
+  if (enableSwagger) {
+    const config = new DocumentBuilder()
+      .setTitle('MELAYURVEDA Enterprise CRM API')
+      .setDescription('Complete Ayurvedic Lead Management, Review & Operations REST API')
+      .setVersion('1.0')
+      .addBearerAuth()
+      .build();
+    const document = SwaggerModule.createDocument(app, config);
+    SwaggerModule.setup('api/docs', app, document);
+  }
 
   // Enable graceful shutdown hooks for zero-downtime load balancer connection draining
   app.enableShutdownHooks();

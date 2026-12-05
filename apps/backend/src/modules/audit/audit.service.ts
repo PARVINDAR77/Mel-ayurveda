@@ -7,6 +7,24 @@ import { AuditQueryDto } from './dto/audit-query.dto';
 export class AuditService {
   constructor(private readonly prisma: PrismaService) {}
 
+  private sanitizeJsonState(value: unknown): any {
+    if (value === undefined || value === null) return undefined;
+    try {
+      const seen = new WeakSet();
+      const serialized = JSON.stringify(value, (_key, val) => {
+        if (typeof val === 'bigint') return val.toString();
+        if (typeof val === 'object' && val !== null) {
+          if (seen.has(val)) return '[Circular]';
+          seen.add(val);
+        }
+        return val;
+      });
+      return serialized ? JSON.parse(serialized) : undefined;
+    } catch {
+      return { serializationError: true };
+    }
+  }
+
   /**
    * Append-only immutable audit log recording
    */
@@ -14,13 +32,13 @@ export class AuditService {
     return this.prisma.auditLog.create({
       data: {
         userId: dto.userId || null,
-        action: dto.action,
-        entityType: dto.entityType,
-        entityId: dto.entityId,
-        oldState: dto.oldState !== undefined ? JSON.parse(JSON.stringify(dto.oldState)) : undefined,
-        newState: dto.newState !== undefined ? JSON.parse(JSON.stringify(dto.newState)) : undefined,
-        ipAddress: dto.ipAddress || null,
-        userAgent: dto.userAgent || null,
+        action: String(dto.action || 'UNKNOWN').slice(0, 100),
+        entityType: String(dto.entityType || 'System').slice(0, 100),
+        entityId: String(dto.entityId || 'N/A').slice(0, 100),
+        oldState: this.sanitizeJsonState(dto.oldState),
+        newState: this.sanitizeJsonState(dto.newState),
+        ipAddress: dto.ipAddress ? String(dto.ipAddress).slice(0, 45) : null,
+        userAgent: dto.userAgent ? String(dto.userAgent).slice(0, 500) : null,
       },
     });
   }
@@ -29,7 +47,9 @@ export class AuditService {
    * Paginated audit logs query with multi-attribute filtering
    */
   async findAll(query: AuditQueryDto) {
-    const { userId, action, entityType, entityId, startDate, endDate, page = 1, limit = 25 } = query;
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.max(1, Math.min(200, Number(query.limit) || 25));
+    const { userId, action, entityType, entityId, startDate, endDate } = query;
     const skip = (page - 1) * limit;
 
     const where: any = {};

@@ -7,10 +7,10 @@ import {
   Body,
   Param,
   Query,
-  UseGuards,
   HttpCode,
   HttpStatus,
   BadRequestException,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { UsersService } from './users.service';
@@ -18,15 +18,12 @@ import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { EmployeeQueryDto } from './dto/employee-query.dto';
 import { ToggleStatusDto, ResetPasswordDto } from './dto/toggle-status.dto';
-import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
-import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RoleType } from '@prisma/client';
 
 @ApiTags('Employees & User Administration (Bundle 02)')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard, RolesGuard)
 @Controller('employees')
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
@@ -56,7 +53,7 @@ export class UsersController {
   @ApiOperation({ summary: 'Get employee details by ID' })
   @ApiResponse({ status: 200, description: 'Employee details returned' })
   @ApiResponse({ status: 404, description: 'Employee not found' })
-  async findById(@Param('id') id: string) {
+  async findById(@Param('id', ParseUUIDPipe) id: string) {
     return this.usersService.findById(id);
   }
 
@@ -65,7 +62,7 @@ export class UsersController {
   @ApiOperation({ summary: 'Get full employee work activity, performance metrics, and dossier' })
   @ApiResponse({ status: 200, description: 'Employee activity retrieved successfully' })
   @ApiResponse({ status: 404, description: 'Employee not found' })
-  async getEmployeeActivity(@Param('id') id: string) {
+  async getEmployeeActivity(@Param('id', ParseUUIDPipe) id: string) {
     return this.usersService.getEmployeeActivity(id);
   }
 
@@ -75,7 +72,7 @@ export class UsersController {
   @ApiResponse({ status: 200, description: 'Employee updated successfully' })
   @ApiResponse({ status: 404, description: 'Employee not found' })
   async updateEmployee(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateEmployeeDto,
     @CurrentUser('id') actorId: string,
   ) {
@@ -87,7 +84,7 @@ export class UsersController {
   @ApiOperation({ summary: 'Activate or deactivate employee account (revokes sessions if deactivated)' })
   @ApiResponse({ status: 200, description: 'Status updated' })
   async toggleStatus(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ToggleStatusDto,
     @CurrentUser('id') actorId: string,
   ) {
@@ -98,7 +95,7 @@ export class UsersController {
   @Roles(RoleType.SUPER_ADMIN)
   @ApiOperation({ summary: 'Alias for status toggle' })
   async toggleStatusAlias(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ToggleStatusDto,
     @CurrentUser('id') actorId: string,
   ) {
@@ -111,7 +108,7 @@ export class UsersController {
   @ApiOperation({ summary: 'Administrative password reset for employee' })
   @ApiResponse({ status: 200, description: 'Password reset and sessions revoked' })
   async resetPassword(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ResetPasswordDto,
     @CurrentUser('id') actorId: string,
   ) {
@@ -130,7 +127,7 @@ export class UsersController {
   @ApiResponse({ status: 400, description: 'Cannot delete self or root admin' })
   @ApiResponse({ status: 404, description: 'Employee not found' })
   async deleteEmployee(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser('id') actorId: string,
   ) {
     return this.usersService.deleteEmployee(id, actorId);
@@ -141,7 +138,7 @@ export class UsersController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Alias for administrative password reset' })
   async resetPasswordPatchAlias(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ResetPasswordDto,
     @CurrentUser('id') actorId: string,
   ) {
@@ -158,7 +155,7 @@ export class UsersController {
   @ApiOperation({ summary: 'Super Admin action: Unlock locked employee account and reset failed attempts' })
   @ApiResponse({ status: 200, description: 'Employee account unlocked successfully' })
   async unlockEmployee(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser('id') actorId: string,
   ) {
     return this.usersService.unlockAccount(id, actorId);

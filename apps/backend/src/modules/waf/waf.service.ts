@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, Optional, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { Request } from 'express';
 import {
   WAF_CONFIG,
@@ -31,19 +31,26 @@ export interface WafMetrics {
   blacklistedIps: string[];
 }
 
+const MAX_TRACKED_IPS = 10000;
+
 @Injectable()
-export class WafService implements OnModuleInit {
+export class WafService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger('MelayurvedaWAF');
 
-  // In-memory sliding window for failed auth attempts: IP -> { count, firstAttempt }
+  // Bounded in-memory sliding window for failed auth attempts: IP -> { count, firstAttempt }
   private readonly failedLogins = new Map<string, { count: number; firstAttemptTime: number }>();
 
-  // In-memory banned IPs: IP -> BannedIpRecord
+  // Bounded in-memory banned IPs: IP -> BannedIpRecord
   private readonly bannedIps = new Map<string, BannedIpRecord>();
 
-  // Permanent blacklist & whitelist
+  // Track recent manual unbans so cluster DB sync does not immediately re-ban unbanned IPs
+  private readonly unbannedAt = new Map<string, number>();
+
+  // Permanent blacklist & whitelist (loopback only honored when directly connected, NEVER via spoofed headers)
   private readonly ipBlacklist = new Set<string>();
   private readonly ipWhitelist = new Set<string>(['127.0.0.1', '::1', 'localhost']);
+
+  private syncIntervalRef: NodeJS.Timeout | null = null;
 
   // Counters
   private metrics = {
@@ -62,35 +69,100 @@ export class WafService implements OnModuleInit {
 
   async onModuleInit() {
     await this.syncClusterBansFromDatabase();
-    // Re-sync active cluster bans every 60 seconds across all nodes
-    setInterval(() => {
+    // Re-sync active cluster bans and prune stale entries every 60 seconds
+    this.syncIntervalRef = setInterval(() => {
+      this.pruneMemoryMaps();
       this.syncClusterBansFromDatabase().catch(() => {});
     }, 60000);
+    if (typeof this.syncIntervalRef.unref === 'function') {
+      this.syncIntervalRef.unref();
+    }
+  }
+
+  onModuleDestroy() {
+    if (this.syncIntervalRef) {
+      clearInterval(this.syncIntervalRef);
+      this.syncIntervalRef = null;
+    }
+  }
+
+  private pruneMemoryMaps(): void {
+    const now = Date.now();
+    for (const [ip, rec] of this.failedLogins.entries()) {
+      if (now - rec.firstAttemptTime > WAF_CONFIG.FAILED_LOGIN_WINDOW_MS) {
+        this.failedLogins.delete(ip);
+      }
+    }
+    for (const [ip, ban] of this.bannedIps.entries()) {
+      if (ban.expiresAt.getTime() <= now && !this.ipBlacklist.has(ip)) {
+        this.bannedIps.delete(ip);
+      }
+    }
+    for (const [ip, ts] of this.unbannedAt.entries()) {
+      if (now - ts > WAF_CONFIG.IP_BAN_DURATION_MS * 2) {
+        this.unbannedAt.delete(ip);
+      }
+    }
+  }
+
+  private isTrustedProxyPeer(remoteIp: string): boolean {
+    const clean = remoteIp.replace(/^::ffff:/, '').trim();
+    return (
+      clean === '127.0.0.1' ||
+      clean === '::1' ||
+      clean.startsWith('10.') ||
+      clean.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(clean)
+    );
   }
 
   /**
    * Multi-Node Cluster Synchronization:
-   * Synchronizes active WAF bans from the shared PostgreSQL database so an IP banned on
-   * any instance is automatically enforced across all nodes behind a load balancer.
+   * Synchronizes active WAF bans and manual unbans from PostgreSQL across nodes.
    */
   async syncClusterBansFromDatabase(): Promise<void> {
-    if (!this.prisma) return;
+    if (!this.prisma?.auditLog?.findMany) return;
     try {
-      const activeAuditBans = await this.prisma.auditLog.findMany({
-        where: {
-          action: 'WAF_IP_BANNED',
-          entityType: 'SECURITY_FIREWALL',
-          createdAt: { gte: new Date(Date.now() - WAF_CONFIG.IP_BAN_DURATION_MS) },
-        },
-        orderBy: { createdAt: 'desc' },
-        take: 100,
-      });
+      const windowStart = new Date(Date.now() - WAF_CONFIG.IP_BAN_DURATION_MS);
+      const [activeAuditBans, recentUnbans] = await Promise.all([
+        this.prisma.auditLog.findMany({
+          where: {
+            action: 'WAF_IP_BANNED',
+            entityType: 'SECURITY_FIREWALL',
+            createdAt: { gte: windowStart },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 100,
+        }),
+        this.prisma.auditLog.findMany({
+          where: {
+            action: 'WAF_IP_UNBANNED',
+            entityType: 'SECURITY_FIREWALL',
+            createdAt: { gte: windowStart },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 100,
+        }),
+      ]);
+
+      for (const unban of recentUnbans) {
+        const prevTs = this.unbannedAt.get(unban.entityId) || 0;
+        const ts = unban.createdAt.getTime();
+        if (ts > prevTs) {
+          this.unbannedAt.set(unban.entityId, ts);
+        }
+      }
 
       const now = Date.now();
       let newBansCount = 0;
       for (const log of activeAuditBans) {
         const state = log.newState as any;
         const ip = log.entityId;
+        const unbanTs = this.unbannedAt.get(ip) || 0;
+        if (unbanTs >= log.createdAt.getTime()) {
+          this.bannedIps.delete(ip);
+          continue;
+        }
         const expiresAt = state?.expiresAt
           ? new Date(state.expiresAt)
           : new Date(log.createdAt.getTime() + WAF_CONFIG.IP_BAN_DURATION_MS);
@@ -115,22 +187,40 @@ export class WafService implements OnModuleInit {
   }
 
   /**
-   * Resolves genuine client IP across proxies, Cloudflare, and local networking
+   * Resolves genuine client IP safely without trusting spoofable client-injected headers.
+   * Only trusts reverse-proxy headers when the direct TCP peer is a private/loopback proxy.
    */
   getClientIp(req: Request): string {
-    const cfIp = req.headers['cf-connecting-ip'] as string;
-    if (cfIp) return cfIp.trim();
+    const rawRemote = (req.socket?.remoteAddress || '127.0.0.1').replace(/^::ffff:/, '').trim();
 
-    const forwarded = req.headers['x-forwarded-for'] as string;
-    if (forwarded) {
-      const parts = forwarded.split(',');
-      if (parts.length > 0 && parts[0].trim()) {
-        return parts[0].trim().replace(/^::ffff:/, '');
+    if (this.isTrustedProxyPeer(rawRemote)) {
+      if (process.env.TRUST_CLOUDFLARE_HEADERS === 'true') {
+        const cfIp = req.headers['cf-connecting-ip'];
+        if (typeof cfIp === 'string' && cfIp.trim()) {
+          return cfIp.trim().replace(/^::ffff:/, '').slice(0, 45);
+        }
+      }
+
+      const realIp = req.headers['x-real-ip'];
+      if (typeof realIp === 'string' && realIp.trim()) {
+        return realIp.trim().replace(/^::ffff:/, '').slice(0, 45);
+      }
+
+      if (req.ip) {
+        return String(req.ip).replace(/^::ffff:/, '').slice(0, 45);
+      }
+
+      const forwarded = req.headers['x-forwarded-for'];
+      if (typeof forwarded === 'string' && forwarded.trim()) {
+        // Rightmost entry appended by our trusted Nginx proxy (not client-spoofed leftmost entry)
+        const parts = forwarded.split(',').map((p) => p.trim()).filter(Boolean);
+        if (parts.length > 0) {
+          return parts[parts.length - 1].replace(/^::ffff:/, '').slice(0, 45);
+        }
       }
     }
 
-    const remote = req.socket?.remoteAddress || '127.0.0.1';
-    return remote.replace(/^::ffff:/, '');
+    return rawRemote.slice(0, 45) || '127.0.0.1';
   }
 
   /**
@@ -168,6 +258,14 @@ export class WafService implements OnModuleInit {
   recordFailedAuth(ip: string, reason: string = 'Invalid credentials'): { isBanned: boolean; remainingAttempts: number } {
     if (this.ipWhitelist.has(ip)) {
       return { isBanned: false, remainingAttempts: WAF_CONFIG.MAX_FAILED_LOGIN_ATTEMPTS };
+    }
+
+    if (this.failedLogins.size >= MAX_TRACKED_IPS) {
+      this.pruneMemoryMaps();
+      if (this.failedLogins.size >= MAX_TRACKED_IPS) {
+        const oldestKey = this.failedLogins.keys().next().value;
+        if (oldestKey) this.failedLogins.delete(oldestKey);
+      }
     }
 
     const now = Date.now();
@@ -221,6 +319,14 @@ export class WafService implements OnModuleInit {
     this.failedLogins.delete(ip);
   }
 
+  private safeDecodeUri(raw: string): string {
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  }
+
   /**
    * Deeply inspects an incoming request against all attack signatures
    */
@@ -228,7 +334,7 @@ export class WafService implements OnModuleInit {
     this.metrics.totalInspected += 1;
     const ip = this.getClientIp(req);
 
-    // Whitelist bypass
+    // Whitelist bypass (only for genuinely resolved IP; spoofed headers cannot reach loopback)
     if (this.ipWhitelist.has(ip)) {
       return { allowed: true };
     }
@@ -244,21 +350,30 @@ export class WafService implements OnModuleInit {
     }
 
     const userAgent = (req.headers['user-agent'] as string) || '';
-    const reqUrl = req.originalUrl || req.url || '';
-    const isAuthenticatedServerWebhook = reqUrl.includes('/webhooks/delhivery/');
+    const cleanPath = (req.path || (req.originalUrl || req.url || '').split('?')[0] || '').toLowerCase();
+    const isAuthenticatedServerWebhook = cleanPath.startsWith('/api/v1/webhooks/delhivery/');
 
-    // 2. Automated Bot / CLI Scraper check (skip for authenticated server-to-server courier webhooks)
-    // If it's a known browser, skip bot test
-    const isLegitBrowser = BROWSER_WHITELIST_PATTERNS.some((p) => p.test(userAgent));
-    if (!isAuthenticatedServerWebhook && !isLegitBrowser && userAgent) {
+    // 2. Automated Bot / CLI Scraper check — check KNOWN_BAD_BOT_PATTERNS BEFORE browser whitelist!
+    if (!isAuthenticatedServerWebhook && userAgent) {
       const isBadBot = KNOWN_BAD_BOT_PATTERNS.some((p) => p.test(userAgent));
-      if (isBadBot) {
+      const isLegitBrowser = BROWSER_WHITELIST_PATTERNS.some((p) => p.test(userAgent));
+      if (isBadBot && !isLegitBrowser) {
         this.metrics.totalBotsBlocked += 1;
-        this.logger.warn(`🛡️ Melayurveda WAF: Blocked automated bot [${userAgent}] from IP [${ip}] on ${req.method} ${req.url}`);
+        this.logger.warn(`🛡️ Melayurveda WAF: Blocked automated bot [${userAgent}] from IP [${ip}] on ${req.method} ${cleanPath}`);
         return {
           allowed: false,
           category: 'BOT',
           reason: 'Automated crawler or unauthorized script client blocked by Melayurveda WAF.',
+        };
+      }
+      // Explicitly block known vulnerability scanners even if they spoof Mozilla/Chrome in User-Agent
+      if (/sqlmap|nikto|masscan|zgrab|dirbuster|acunetix|netsparker/i.test(userAgent)) {
+        this.metrics.totalBotsBlocked += 1;
+        this.logger.warn(`🛡️ Melayurveda WAF: Blocked security scanner [${userAgent}] from IP [${ip}] on ${req.method} ${cleanPath}`);
+        return {
+          allowed: false,
+          category: 'BOT',
+          reason: 'Automated scanner blocked by Melayurveda WAF.',
         };
       }
     }
@@ -266,25 +381,22 @@ export class WafService implements OnModuleInit {
     // 3. Payload inspection (query, body, params)
     const payloadStrings: string[] = [];
 
-    // Query values
     if (req.query && typeof req.query === 'object') {
       this.extractStrings(req.query, payloadStrings);
     }
 
-    // Body values
     if (req.body && typeof req.body === 'object') {
       this.extractStrings(req.body, payloadStrings);
     }
 
-    // URL path
-    payloadStrings.push(decodeURIComponent(req.originalUrl || req.url || ''));
+    // Safe URL decoding — never crash with URIError on malformed percent-encoding (e.g. "100%")
+    payloadStrings.push(this.safeDecodeUri(req.originalUrl || req.url || ''));
 
     for (const val of payloadStrings) {
-      // Check SQLi
       for (const pattern of SQL_INJECTION_PATTERNS) {
         if (pattern.test(val)) {
           this.metrics.totalSqliBlocked += 1;
-          this.logger.warn(`🛡️ Melayurveda WAF: SQLi signature matched from IP [${ip}] on ${req.method} ${req.url}`);
+          this.logger.warn(`🛡️ Melayurveda WAF: SQLi signature matched from IP [${ip}] on ${req.method} ${cleanPath}`);
           return {
             allowed: false,
             category: 'SQLI',
@@ -293,11 +405,10 @@ export class WafService implements OnModuleInit {
         }
       }
 
-      // Check XSS
       for (const pattern of XSS_PATTERNS) {
         if (pattern.test(val)) {
           this.metrics.totalXssBlocked += 1;
-          this.logger.warn(`🛡️ Melayurveda WAF: XSS signature matched from IP [${ip}] on ${req.method} ${req.url}`);
+          this.logger.warn(`🛡️ Melayurveda WAF: XSS signature matched from IP [${ip}] on ${req.method} ${cleanPath}`);
           return {
             allowed: false,
             category: 'XSS',
@@ -306,11 +417,10 @@ export class WafService implements OnModuleInit {
         }
       }
 
-      // Check Directory Traversal
       for (const pattern of DIRECTORY_TRAVERSAL_PATTERNS) {
         if (pattern.test(val)) {
           this.metrics.totalTraversalBlocked += 1;
-          this.logger.warn(`🛡️ Melayurveda WAF: Directory traversal matched from IP [${ip}] on ${req.method} ${req.url}`);
+          this.logger.warn(`🛡️ Melayurveda WAF: Directory traversal matched from IP [${ip}] on ${req.method} ${cleanPath}`);
           return {
             allowed: false,
             category: 'TRAVERSAL',
@@ -327,7 +437,7 @@ export class WafService implements OnModuleInit {
    * Helper to recursively extract all string fields from an object for deep inspection
    */
   private extractStrings(obj: any, results: string[], depth = 0): void {
-    if (!obj || depth > 5) return;
+    if (!obj || depth > 8 || results.length > 2000) return;
     if (typeof obj === 'string') {
       results.push(obj);
       return;
@@ -347,11 +457,25 @@ export class WafService implements OnModuleInit {
   }
 
   /**
-   * Manually unbans an IP address
+   * Manually unbans an IP address (clears temporary ban AND permanent blacklist, and broadcasts unban across cluster)
    */
   unbanIp(ip: string): boolean {
-    const existed = this.bannedIps.delete(ip);
+    const removedBan = this.bannedIps.delete(ip);
+    const removedBlacklist = this.ipBlacklist.delete(ip);
+    const existed = removedBan || removedBlacklist;
     this.failedLogins.delete(ip);
+    this.unbannedAt.set(ip, Date.now());
+    if (this.auditService) {
+      this.auditService
+        .logAction({
+          action: 'WAF_IP_UNBANNED',
+          entityType: 'SECURITY_FIREWALL',
+          entityId: ip,
+          newState: { ip, unbannedAt: new Date().toISOString() },
+          ipAddress: ip,
+        })
+        .catch(() => {});
+    }
     return existed;
   }
 

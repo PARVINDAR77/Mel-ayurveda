@@ -21,6 +21,7 @@ export function setAccessToken(token: string | null) {
     try {
       if (token) {
         localStorage.setItem(TOKEN_STORAGE_KEY, token);
+        window.dispatchEvent(new CustomEvent('melayurveda:token-refreshed', { detail: { token } }));
       } else {
         localStorage.removeItem(TOKEN_STORAGE_KEY);
       }
@@ -118,8 +119,13 @@ apiClient.interceptors.response.use(
         }
       } catch (refreshError) {
         setAccessToken(null);
-        if (typeof window !== 'undefined' && !window.location.pathname.includes('/login')) {
-          window.location.href = '/login?expired=true';
+        if (typeof window !== 'undefined') {
+          try {
+            localStorage.removeItem('mel_user_profile');
+          } catch {}
+          if (!window.location.pathname.includes('/login')) {
+            window.location.href = '/login?expired=true';
+          }
         }
         return Promise.reject(refreshError);
       }
