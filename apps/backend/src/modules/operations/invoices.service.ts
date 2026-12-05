@@ -800,7 +800,7 @@ export class InvoicesService {
         where,
         skip,
         take: safeLimit,
-        orderBy: { issuedAt: 'desc' },
+        orderBy: [{ issuedAt: 'desc' }, { invoiceNumber: 'desc' }],
         include: {
           order: {
             select: {
@@ -979,7 +979,7 @@ export class InvoicesService {
         where,
         skip,
         take: limit,
-        orderBy: { updatedAt: 'desc' },
+        orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }, { orderNumber: 'desc' }],
         include: {
           customer: {
             select: {

@@ -183,4 +183,52 @@ describe('LeadsService (Bundle 05 Verification)', () => {
       expect(result.data[0].latestOrder).toBeNull();
     });
   });
+
+  describe('Newest-First Ordering & Same-Day Timestamp Preservation', () => {
+    it('queries findAll with deterministic newest-first orderBy tie-breakers', async () => {
+      jest.spyOn(prisma.lead, 'findMany').mockResolvedValue([]);
+      jest.spyOn(prisma.lead, 'count').mockResolvedValue(0);
+
+      await service.findAll({ page: 1, limit: 20 } as any, RoleType.SALESPERSON, 'rep-1');
+
+      expect(prisma.lead.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orderBy: [
+            { createdAt: 'desc' },
+            { assignedAt: { sort: 'desc', nulls: 'last' } },
+            { leadCode: 'desc' },
+          ],
+        }),
+      );
+    });
+
+    it('does not collapse today inquiryDate onto a fixed 12:00:00 createdAt override', async () => {
+      const todayIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      jest.spyOn(prisma.lead, 'findFirst').mockResolvedValue(null);
+      jest.spyOn(prisma.lead, 'findMany').mockResolvedValue([]);
+      jest.spyOn(prisma.lead, 'findUnique').mockResolvedValue(null);
+      jest.spyOn(prisma.lead, 'create').mockResolvedValue({
+        id: 'lead-new-1',
+        leadCode: 'MEL-LEAD-000101',
+        customerName: 'Fresh Patient',
+        phoneNumber: '9876500001',
+        status: LeadStatus.ASSIGNED,
+        createdAt: new Date(),
+      } as any);
+
+      await service.createManualLead(
+        {
+          customerName: 'Fresh Patient',
+          phoneNumber: '9876500001',
+          inquiryDate: todayIst,
+        } as any,
+        'rep-1',
+        RoleType.SALESPERSON,
+      );
+
+      const createCallArg = (prisma.lead.create as jest.Mock).mock.calls[0][0];
+      expect(createCallArg.data.createdAt).toBeUndefined();
+      expect(createCallArg.data.rawPayload).toEqual({ inquiryDate: todayIst });
+    });
+  });
 });

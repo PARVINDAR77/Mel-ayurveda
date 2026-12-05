@@ -947,7 +947,7 @@ export class OrdersService {
         where,
         skip,
         take: limit,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { orderNumber: 'desc' }],
         include: {
           customer: {
             select: {

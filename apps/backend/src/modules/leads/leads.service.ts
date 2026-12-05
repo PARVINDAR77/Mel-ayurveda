@@ -12,6 +12,7 @@ import { CreateManualLeadDto, UpdateLeadDto } from './dto/create-manual-lead.dto
 import { LeadQueryDto } from './dto/lead-query.dto';
 import { BulkImportLeadsDto } from './dto/bulk-import-leads.dto';
 import { sanitizeLeadForSalesperson, formatLeadForAdmin } from './dto/lead-projections';
+import { getIstDateKey } from '../../common/utils/ist-date.util';
 
 @Injectable()
 export class LeadsService {
@@ -188,15 +189,31 @@ export class LeadsService {
       }
     }
 
-    // Persist optional inquiryDate cleanly (IST noon for YYYY-MM-DD dates)
+    // Persist optional inquiryDate cleanly WITHOUT collapsing same-day leads to a fixed 12:00:00 timestamp:
+    // - If inquiryDate is today (IST), keep createdAt as exact current timestamp so every new lead strictly sorts on top.
+    // - If inquiryDate is a different (backdated) YYYY-MM-DD, preserve current IST time-of-day so same-day entries stay ordered.
     let createdAtOverride: Date | undefined;
     if (dto.inquiryDate && dto.inquiryDate.trim()) {
       const rawDate = dto.inquiryDate.trim();
-      const parsed = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
-        ? new Date(`${rawDate}T12:00:00.000+05:30`)
-        : new Date(rawDate);
-      if (!isNaN(parsed.getTime())) {
-        createdAtOverride = parsed;
+      const now = new Date();
+      const todayIst = getIstDateKey(now);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+        if (rawDate !== todayIst) {
+          const istNow = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
+          const hh = String(istNow.getUTCHours()).padStart(2, '0');
+          const mm = String(istNow.getUTCMinutes()).padStart(2, '0');
+          const ss = String(istNow.getUTCSeconds()).padStart(2, '0');
+          const ms = String(istNow.getUTCMilliseconds()).padStart(3, '0');
+          const parsed = new Date(`${rawDate}T${hh}:${mm}:${ss}.${ms}+05:30`);
+          if (!isNaN(parsed.getTime())) {
+            createdAtOverride = parsed;
+          }
+        }
+      } else {
+        const parsed = new Date(rawDate);
+        if (!isNaN(parsed.getTime())) {
+          createdAtOverride = parsed;
+        }
       }
     }
 
@@ -332,7 +349,11 @@ export class LeadsService {
         where,
         skip,
         take: limit,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [
+          { createdAt: 'desc' },
+          { assignedAt: { sort: 'desc', nulls: 'last' } },
+          { leadCode: 'desc' },
+        ],
         include: {
           assignedTo: {
             select: { id: true, employeeCode: true, firstName: true, lastName: true },

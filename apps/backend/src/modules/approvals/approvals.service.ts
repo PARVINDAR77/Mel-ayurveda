@@ -193,7 +193,7 @@ export class ApprovalsService {
         where,
         skip,
         take: limit,
-        orderBy: { createdAt: 'desc' }, // Newest forwarded to approval first
+        orderBy: [{ createdAt: 'desc' }, { updatedAt: 'desc' }], // Newest forwarded to approval strictly on top
         include: {
           lead: {
             select: {

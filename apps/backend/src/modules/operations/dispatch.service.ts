@@ -61,7 +61,7 @@ export class DispatchService {
         invoice: { isNot: null },
         shipment: null,
       },
-      orderBy: { updatedAt: 'desc' },
+      orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }, { orderNumber: 'desc' }],
       include: {
         customer: {
           select: {
@@ -117,7 +117,7 @@ export class DispatchService {
         where,
         skip,
         take: safeLimit,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { dispatchedAt: { sort: 'desc', nulls: 'last' } }],
         include: {
           order: {
             include: {
