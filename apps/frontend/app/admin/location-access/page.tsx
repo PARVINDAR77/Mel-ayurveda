@@ -21,6 +21,10 @@ import {
   Clock,
   Sliders,
   XCircle,
+  Wifi,
+  Unlock,
+  Plus,
+  Trash2,
 } from 'lucide-react';
 
 interface GeofenceConfig {
@@ -59,6 +63,23 @@ interface GeofenceAuditLog {
   } | null;
 }
 
+interface WafStatusSummary {
+  currentClientIp: string;
+  maxFailedLoginAttempts: number;
+  failedLoginWindowSeconds: number;
+  banDurationMinutes: number;
+  activeBannedIps: Array<{
+    ip: string;
+    bannedAt: string;
+    expiresAt: string;
+    reason: string;
+    banScope?: 'AUTH_BRUTE_FORCE' | 'MANUAL_BLACKLIST';
+  }>;
+  whitelistedIps: string[];
+  blacklistedIps: string[];
+}
+
+const LOOPBACK_IPS = new Set(['127.0.0.1', '::1', 'localhost']);
 const RADIUS_PRESETS = [50, 100, 150, 250, 500];
 
 export default function LocationAccessAdminPage() {
@@ -95,11 +116,19 @@ export default function LocationAccessAdminPage() {
   const [exemptEmployees, setExemptEmployees] = useState<ExemptEmployee[]>([]);
   const [recentLogs, setRecentLogs] = useState<GeofenceAuditLog[]>([]);
 
+  // WAF Office IP Whitelist & Active Bans State
+  const [wafStatus, setWafStatus] = useState<WafStatusSummary | null>(null);
+  const [manualWhitelistIp, setManualWhitelistIp] = useState('');
+  const [isUpdatingWaf, setIsUpdatingWaf] = useState(false);
+
   const fetchConfig = useCallback(async () => {
     try {
       setIsLoading(true);
       setError(null);
-      const res = await apiClient.get('/auth/geofence-config');
+      const [res, wafRes] = await Promise.all([
+        apiClient.get('/auth/geofence-config'),
+        apiClient.get('/waf/status').catch(() => ({ data: null })),
+      ]);
       const cfg: GeofenceConfig | undefined = res.data?.config;
       if (cfg) {
         setIsEnabled(Boolean(cfg.isEnabled));
@@ -112,6 +141,9 @@ export default function LocationAccessAdminPage() {
       }
       setExemptEmployees(Array.isArray(res.data?.exemptEmployees) ? res.data.exemptEmployees : []);
       setRecentLogs(Array.isArray(res.data?.recentLogs) ? res.data.recentLogs : []);
+      if (wafRes?.data) {
+        setWafStatus(wafRes.data);
+      }
     } catch (err: any) {
       setError(getErrorMessage(err));
     } finally {
@@ -261,6 +293,51 @@ export default function LocationAccessAdminPage() {
       setError(getErrorMessage(err));
     } finally {
       setRevokingId(null);
+    }
+  };
+
+  const handleWhitelistIp = async (ipToAdd: string) => {
+    const clean = ipToAdd.trim();
+    if (!clean) return;
+    try {
+      setIsUpdatingWaf(true);
+      setError(null);
+      const res = await apiClient.post('/waf/whitelist', { ip: clean });
+      setSuccessMsg(res.data?.message || `Office IP [${clean}] added to trusted whitelist.`);
+      setManualWhitelistIp('');
+      fetchConfig();
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsUpdatingWaf(false);
+    }
+  };
+
+  const handleRemoveWhitelistIp = async (ipToRemove: string) => {
+    try {
+      setIsUpdatingWaf(true);
+      setError(null);
+      const res = await apiClient.post('/waf/unwhitelist', { ip: ipToRemove });
+      setSuccessMsg(res.data?.message || `IP [${ipToRemove}] removed from whitelist.`);
+      fetchConfig();
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsUpdatingWaf(false);
+    }
+  };
+
+  const handleUnbanIp = async (ipToUnban: string) => {
+    try {
+      setIsUpdatingWaf(true);
+      setError(null);
+      const res = await apiClient.post('/waf/unban', { ip: ipToUnban });
+      setSuccessMsg(res.data?.message || `IP [${ipToUnban}] unbanned cleanly.`);
+      fetchConfig();
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsUpdatingWaf(false);
     }
   };
 
@@ -673,6 +750,152 @@ export default function LocationAccessAdminPage() {
                       <XCircle className="h-3 w-3" />
                       <span>Revoke</span>
                     </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* OFFICE IP WHITELIST & ACTIVE WAF BANS */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
+          <div>
+            <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
+              <Wifi className="h-4 w-4 text-emerald-700" />
+              <span>Office Wi-Fi IP Whitelist &amp; Active WAF Bans</span>
+            </h3>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Per-account lockout (5 wrong passwords) locks only that single user. Shared-IP brute-force protection triggers only at{' '}
+              <strong>{wafStatus?.maxFailedLoginAttempts ?? 30} failed logins / 2 min</strong> (login-only, never blocking logged-in staff or Super Admin).
+            </p>
+          </div>
+
+          {wafStatus?.currentClientIp && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-mono font-bold text-slate-700">
+                <span>Your IP:</span>
+                <span className="text-emerald-900">{wafStatus.currentClientIp}</span>
+              </span>
+              {wafStatus.whitelistedIps.includes(wafStatus.currentClientIp) ? (
+                <Badge variant="success">Office IP Whitelisted</Badge>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  isLoading={isUpdatingWaf}
+                  onClick={() => handleWhitelistIp(wafStatus.currentClientIp)}
+                  className="border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 font-bold"
+                  icon={<ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />}
+                >
+                  Whitelist This Office IP
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
+          {/* Left: Trusted Office IPs */}
+          <div className="space-y-3">
+            <div className="font-bold text-slate-800">Trusted Office IP Whitelist (Persisted)</div>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={manualWhitelistIp}
+                onChange={(e) => setManualWhitelistIp(e.target.value)}
+                placeholder="Enter office public IP (e.g. 150.129.206.131)"
+                className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono text-slate-900 focus:border-emerald-700 focus:outline-none"
+              />
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                disabled={!manualWhitelistIp.trim() || isUpdatingWaf}
+                onClick={() => handleWhitelistIp(manualWhitelistIp)}
+                className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold"
+                icon={<Plus className="h-3.5 w-3.5" />}
+              >
+                Add IP
+              </Button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {(wafStatus?.whitelistedIps || [])
+                .filter((ip) => !LOOPBACK_IPS.has(ip))
+                .map((ip) => (
+                  <span
+                    key={ip}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-mono text-[11px] font-bold text-emerald-900"
+                  >
+                    <span>{ip}</span>
+                    <button
+                      type="button"
+                      disabled={isUpdatingWaf}
+                      onClick={() => handleRemoveWhitelistIp(ip)}
+                      className="text-emerald-700 hover:text-rose-700 transition cursor-pointer"
+                      title={`Remove ${ip} from Office Whitelist`}
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              {(wafStatus?.whitelistedIps || []).filter((ip) => !LOOPBACK_IPS.has(ip)).length === 0 && (
+                <span className="text-[11px] text-slate-400">
+                  No custom office public IPs added yet. Click &quot;Whitelist This Office IP&quot; while on your office Wi-Fi.
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Right: Active Temporarily Banned IPs */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-slate-800">
+                Active Banned IPs ({wafStatus?.activeBannedIps?.length || 0})
+              </span>
+              {(wafStatus?.activeBannedIps?.length || 0) === 0 && (
+                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                  All Clear
+                </span>
+              )}
+            </div>
+
+            {!wafStatus?.activeBannedIps || wafStatus.activeBannedIps.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-3.5 text-center text-[11px] text-slate-500">
+                No IP addresses are currently banned.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 rounded-xl border border-rose-200 bg-rose-50/40 max-h-44 overflow-y-auto">
+                {wafStatus.activeBannedIps.map((ban) => (
+                  <div key={ban.ip} className="p-2.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono font-black text-rose-900 text-xs">{ban.ip}</span>
+                        <Badge variant="danger">
+                          {ban.banScope === 'MANUAL_BLACKLIST' ? 'BLACKLISTED' : 'LOGIN BAN'}
+                        </Badge>
+                      </div>
+                      <div className="text-[10px] text-rose-800 truncate" title={ban.reason}>
+                        {ban.reason}
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-500">
+                        Expires: {formatIstTime(ban.expiresAt)}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={isUpdatingWaf}
+                      onClick={() => handleUnbanIp(ban.ip)}
+                      className="shrink-0 border-rose-300 bg-white text-rose-700 hover:bg-rose-50 font-bold"
+                      icon={<Unlock className="h-3 w-3" />}
+                    >
+                      Unban
+                    </Button>
                   </div>
                 ))}
               </div>

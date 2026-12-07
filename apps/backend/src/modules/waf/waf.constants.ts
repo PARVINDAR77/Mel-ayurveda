@@ -4,8 +4,9 @@
  */
 
 export const WAF_CONFIG = {
-  // Max failed logins per IP within the window before temporary lockout
-  MAX_FAILED_LOGIN_ATTEMPTS: 5,
+  // Max failed logins per shared IP within the window before temporary login-only IP lockout
+  // (Per-account 5-attempt lockout remains enforced strictly on each individual user account)
+  MAX_FAILED_LOGIN_ATTEMPTS: 30,
   FAILED_LOGIN_WINDOW_MS: 2 * 60 * 1000, // 2 minutes
   IP_BAN_DURATION_MS: 15 * 60 * 1000,    // 15 minutes ban
 

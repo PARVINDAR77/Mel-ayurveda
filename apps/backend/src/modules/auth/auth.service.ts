@@ -104,14 +104,17 @@ export class AuthService {
     const safeIp = String(ipAddress || '127.0.0.1').split(',')[0].trim().replace(/^::ffff:/, '').slice(0, 45) || '127.0.0.1';
     const safeUa = String(userAgent || 'Unknown Client').slice(0, 500);
 
-    // WAF IP-Level Brute-Force Check
+    // WAF IP-Level Brute-Force Check:
+    // - Permanent manual blacklists block immediately.
+    // - Temporary AUTH_BRUTE_FORCE bans (30 failed logins in 2 min) are strictly login-only
+    //   and ALWAYS bypassed for SUPER_ADMIN so staff typos on shared office Wi-Fi never lock out Admin!
     const ipBan = this.wafService.isIpBanned(safeIp);
-    if (ipBan.isBanned) {
+    if (ipBan.isBanned && ipBan.banScope === 'MANUAL_BLACKLIST') {
       throw new HttpException(
         {
           statusCode: HttpStatus.TOO_MANY_REQUESTS,
           error: 'WafIpBanned',
-          message: `Melayurveda WAF: Your IP [${safeIp}] is temporarily banned: ${ipBan.reason}. Retry in ${ipBan.remainingSeconds || 0} seconds.`,
+          message: `Melayurveda WAF: Your IP [${safeIp}] is blocked: ${ipBan.reason}.`,
         },
         HttpStatus.TOO_MANY_REQUESTS,
       );
@@ -123,12 +126,29 @@ export class AuthService {
       where: { email: normalizedEmail },
     });
 
+    if (ipBan.isBanned) {
+      if (user?.role === RoleType.SUPER_ADMIN) {
+        this.logger.warn(
+          `SUPER_ADMIN ${user.employeeCode} bypassing temporary AUTH_BRUTE_FORCE IP ban on [${safeIp}] for recovery login.`,
+        );
+      } else {
+        throw new HttpException(
+          {
+            statusCode: HttpStatus.TOO_MANY_REQUESTS,
+            error: 'WafIpBanned',
+            message: `Melayurveda WAF: Your IP [${safeIp}] is temporarily banned: ${ipBan.reason}. Retry in ${ipBan.remainingSeconds || 0} seconds.`,
+          },
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+    }
+
     if (!user) {
       this.logger.warn(`Failed login attempt for nonexistent user: ${normalizedEmail} from ${safeIp}`);
       const wafBan = this.wafService.recordFailedAuth(safeIp, 'INVALID_CREDENTIALS');
       if (wafBan.isBanned) {
         throw new HttpException(
-          'Melayurveda WAF: Too many failed login attempts. Your IP has been temporarily banned for 15 minutes.',
+          'Melayurveda WAF: Too many failed login attempts from this network. Login from this IP is temporarily paused for 15 minutes.',
           HttpStatus.TOO_MANY_REQUESTS,
         );
       }
@@ -242,9 +262,9 @@ export class AuthService {
         );
       }
 
-      if (wafBan.isBanned) {
+      if (wafBan.isBanned && user.role !== RoleType.SUPER_ADMIN) {
         throw new HttpException(
-          'Melayurveda WAF: Too many failed login attempts. Your IP has been temporarily banned for 15 minutes.',
+          'Melayurveda WAF: Too many failed login attempts from this network. Login from this IP is temporarily paused for 15 minutes.',
           HttpStatus.TOO_MANY_REQUESTS,
         );
       }

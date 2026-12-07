@@ -11,11 +11,14 @@ import {
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../../prisma/prisma.service';
 
+export type WafBanScope = 'AUTH_BRUTE_FORCE' | 'MANUAL_BLACKLIST';
+
 export interface BannedIpRecord {
   ip: string;
   bannedAt: Date;
   expiresAt: Date;
   reason: string;
+  banScope: WafBanScope;
 }
 
 export interface WafMetrics {
@@ -32,6 +35,7 @@ export interface WafMetrics {
 }
 
 const MAX_TRACKED_IPS = 10000;
+const IMMUTABLE_LOOPBACK_IPS = new Set<string>(['127.0.0.1', '::1', 'localhost']);
 
 @Injectable()
 export class WafService implements OnModuleInit, OnModuleDestroy {
@@ -48,7 +52,16 @@ export class WafService implements OnModuleInit, OnModuleDestroy {
 
   // Permanent blacklist & whitelist (loopback only honored when directly connected, NEVER via spoofed headers)
   private readonly ipBlacklist = new Set<string>();
-  private readonly ipWhitelist = new Set<string>(['127.0.0.1', '::1', 'localhost']);
+  private readonly envWhitelistedIps = new Set<string>(
+    (process.env.WAF_WHITELIST_IPS || '')
+      .split(',')
+      .map((s) => s.trim().replace(/^::ffff:/, ''))
+      .filter(Boolean),
+  );
+  private readonly ipWhitelist = new Set<string>([
+    ...IMMUTABLE_LOOPBACK_IPS,
+    ...this.envWhitelistedIps,
+  ]);
 
   private syncIntervalRef: NodeJS.Timeout | null = null;
 
@@ -118,13 +131,13 @@ export class WafService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Multi-Node Cluster Synchronization:
-   * Synchronizes active WAF bans and manual unbans from PostgreSQL across nodes.
+   * Synchronizes active WAF bans, manual unbans, and persisted Office IP Whitelist from PostgreSQL across nodes.
    */
   async syncClusterBansFromDatabase(): Promise<void> {
     if (!this.prisma?.auditLog?.findMany) return;
     try {
       const windowStart = new Date(Date.now() - WAF_CONFIG.IP_BAN_DURATION_MS);
-      const [activeAuditBans, recentUnbans] = await Promise.all([
+      const [activeAuditBans, recentUnbans, whitelistEvents] = await Promise.all([
         this.prisma.auditLog.findMany({
           where: {
             action: 'WAF_IP_BANNED',
@@ -143,7 +156,41 @@ export class WafService implements OnModuleInit, OnModuleDestroy {
           orderBy: { createdAt: 'desc' },
           take: 100,
         }),
+        this.prisma.auditLog.findMany({
+          where: {
+            action: { in: ['WAF_IP_WHITELISTED', 'WAF_IP_UNWHITELISTED'] },
+            entityType: 'SECURITY_FIREWALL',
+          },
+          orderBy: { createdAt: 'asc' },
+          take: 500,
+        }),
       ]);
+
+      // Replay persisted Office IP whitelist chronologically (loopback + env-pinned IPs remain protected)
+      const persistedWhitelist = new Set<string>([
+        ...IMMUTABLE_LOOPBACK_IPS,
+        ...this.envWhitelistedIps,
+      ]);
+      for (const evt of whitelistEvents) {
+        const targetIp = String(evt.entityId || '').trim().replace(/^::ffff:/, '');
+        if (!targetIp) continue;
+        if (evt.action === 'WAF_IP_WHITELISTED') {
+          persistedWhitelist.add(targetIp);
+        } else if (
+          evt.action === 'WAF_IP_UNWHITELISTED' &&
+          !IMMUTABLE_LOOPBACK_IPS.has(targetIp) &&
+          !this.envWhitelistedIps.has(targetIp)
+        ) {
+          persistedWhitelist.delete(targetIp);
+        }
+      }
+      this.ipWhitelist.clear();
+      for (const ip of persistedWhitelist) {
+        this.ipWhitelist.add(ip);
+        this.bannedIps.delete(ip);
+        this.ipBlacklist.delete(ip);
+        this.failedLogins.delete(ip);
+      }
 
       for (const unban of recentUnbans) {
         const prevTs = this.unbannedAt.get(unban.entityId) || 0;
@@ -166,6 +213,8 @@ export class WafService implements OnModuleInit, OnModuleDestroy {
         const expiresAt = state?.expiresAt
           ? new Date(state.expiresAt)
           : new Date(log.createdAt.getTime() + WAF_CONFIG.IP_BAN_DURATION_MS);
+        const banScope: WafBanScope =
+          state?.banScope === 'MANUAL_BLACKLIST' ? 'MANUAL_BLACKLIST' : 'AUTH_BRUTE_FORCE';
 
         if (expiresAt.getTime() > now && !this.ipWhitelist.has(ip) && !this.bannedIps.has(ip)) {
           this.bannedIps.set(ip, {
@@ -173,7 +222,11 @@ export class WafService implements OnModuleInit, OnModuleDestroy {
             bannedAt: log.createdAt,
             expiresAt,
             reason: state?.reason || 'Cluster-wide synchronized ban',
+            banScope,
           });
+          if (banScope === 'MANUAL_BLACKLIST') {
+            this.ipBlacklist.add(ip);
+          }
           newBansCount++;
         }
       }
@@ -226,13 +279,22 @@ export class WafService implements OnModuleInit, OnModuleDestroy {
   /**
    * Checks if an IP is currently banned or blacklisted
    */
-  isIpBanned(ip: string): { isBanned: boolean; remainingSeconds?: number; reason?: string } {
+  isIpBanned(ip: string): {
+    isBanned: boolean;
+    remainingSeconds?: number;
+    reason?: string;
+    banScope?: WafBanScope;
+  } {
     if (this.ipWhitelist.has(ip)) {
       return { isBanned: false };
     }
 
     if (this.ipBlacklist.has(ip)) {
-      return { isBanned: true, reason: 'Permanently Blacklisted by Administrator' };
+      return {
+        isBanned: true,
+        reason: 'Permanently Blacklisted by Administrator',
+        banScope: 'MANUAL_BLACKLIST',
+      };
     }
 
     const ban = this.bannedIps.get(ip);
@@ -249,6 +311,7 @@ export class WafService implements OnModuleInit, OnModuleDestroy {
       isBanned: true,
       remainingSeconds,
       reason: ban.reason,
+      banScope: ban.banScope || 'AUTH_BRUTE_FORCE',
     };
   }
 
@@ -281,17 +344,21 @@ export class WafService implements OnModuleInit, OnModuleDestroy {
 
     if (record.count >= WAF_CONFIG.MAX_FAILED_LOGIN_ATTEMPTS) {
       const expiresAt = new Date(now + WAF_CONFIG.IP_BAN_DURATION_MS);
+      const banReason = `Exceeded ${WAF_CONFIG.MAX_FAILED_LOGIN_ATTEMPTS} failed login attempts (${reason})`;
       this.bannedIps.set(ip, {
         ip,
         bannedAt: new Date(now),
         expiresAt,
-        reason: `Exceeded ${WAF_CONFIG.MAX_FAILED_LOGIN_ATTEMPTS} failed login attempts (${reason})`,
+        reason: banReason,
+        banScope: 'AUTH_BRUTE_FORCE',
       });
 
       this.failedLogins.delete(ip);
       this.metrics.totalBruteForceBanned += 1;
 
-      this.logger.warn(`🚨 Melayurveda WAF: IP [${ip}] BANNED for 15 minutes due to brute-force auth attempts.`);
+      this.logger.warn(
+        `🚨 Melayurveda WAF: IP [${ip}] temporarily rate-banned on /auth/login for 15 minutes (${WAF_CONFIG.MAX_FAILED_LOGIN_ATTEMPTS} failed auth attempts).`,
+      );
 
       if (this.auditService) {
         this.auditService
@@ -299,7 +366,7 @@ export class WafService implements OnModuleInit, OnModuleDestroy {
             action: 'WAF_IP_BANNED',
             entityType: 'SECURITY_FIREWALL',
             entityId: ip,
-            newState: { ip, reason, banMinutes: 15, expiresAt },
+            newState: { ip, reason: banReason, banScope: 'AUTH_BRUTE_FORCE', banMinutes: 15, expiresAt },
             ipAddress: ip,
           })
           .catch((err) => this.logger.error(`Failed to record WAF audit: ${err.message}`));
@@ -339,13 +406,15 @@ export class WafService implements OnModuleInit, OnModuleDestroy {
       return { allowed: true };
     }
 
-    // 1. IP Ban check
+    // 1. Global IP Blacklist check ONLY (permanent manual blacklists block every route).
+    // Temporary AUTH_BRUTE_FORCE bans are strictly scoped to POST /api/v1/auth/login inside AuthService
+    // so already-logged-in office staff, /auth/geofence-status, and SUPER_ADMIN recovery are NEVER blocked!
     const banCheck = this.isIpBanned(ip);
-    if (banCheck.isBanned) {
+    if (banCheck.isBanned && banCheck.banScope === 'MANUAL_BLACKLIST') {
       return {
         allowed: false,
         category: 'IP_BANNED',
-        reason: `Your IP [${ip}] is temporarily banned: ${banCheck.reason}. Retry in ${banCheck.remainingSeconds || 0}s.`,
+        reason: `Your IP [${ip}] is blocked: ${banCheck.reason}.`,
       };
     }
 
@@ -459,20 +528,22 @@ export class WafService implements OnModuleInit, OnModuleDestroy {
   /**
    * Manually unbans an IP address (clears temporary ban AND permanent blacklist, and broadcasts unban across cluster)
    */
-  unbanIp(ip: string): boolean {
-    const removedBan = this.bannedIps.delete(ip);
-    const removedBlacklist = this.ipBlacklist.delete(ip);
+  unbanIp(ip: string, actorId?: string): boolean {
+    const cleanIp = String(ip || '').trim().replace(/^::ffff:/, '');
+    const removedBan = this.bannedIps.delete(cleanIp);
+    const removedBlacklist = this.ipBlacklist.delete(cleanIp);
     const existed = removedBan || removedBlacklist;
-    this.failedLogins.delete(ip);
-    this.unbannedAt.set(ip, Date.now());
+    this.failedLogins.delete(cleanIp);
+    this.unbannedAt.set(cleanIp, Date.now());
     if (this.auditService) {
       this.auditService
         .logAction({
+          userId: actorId,
           action: 'WAF_IP_UNBANNED',
           entityType: 'SECURITY_FIREWALL',
-          entityId: ip,
-          newState: { ip, unbannedAt: new Date().toISOString() },
-          ipAddress: ip,
+          entityId: cleanIp,
+          newState: { ip: cleanIp, unbannedAt: new Date().toISOString() },
+          ipAddress: cleanIp,
         })
         .catch(() => {});
     }
@@ -480,25 +551,85 @@ export class WafService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Adds an IP to the permanent blacklist
+   * Adds an IP to the permanent blacklist (blocks globally across all routes)
    */
-  blacklistIp(ip: string, reason = 'Manually blacklisted'): void {
-    this.ipBlacklist.add(ip);
-    this.bannedIps.set(ip, {
-      ip,
+  blacklistIp(ip: string, reason = 'Manually blacklisted', actorId?: string): void {
+    const cleanIp = String(ip || '').trim().replace(/^::ffff:/, '');
+    const expiresAt = new Date(Date.now() + 100 * 365 * 24 * 60 * 60 * 1000);
+    this.ipWhitelist.delete(cleanIp);
+    this.ipBlacklist.add(cleanIp);
+    this.bannedIps.set(cleanIp, {
+      ip: cleanIp,
       bannedAt: new Date(),
-      expiresAt: new Date(Date.now() + 100 * 365 * 24 * 60 * 60 * 1000), // 100 years
+      expiresAt,
       reason,
+      banScope: 'MANUAL_BLACKLIST',
     });
+    if (this.auditService) {
+      this.auditService
+        .logAction({
+          userId: actorId,
+          action: 'WAF_IP_BANNED',
+          entityType: 'SECURITY_FIREWALL',
+          entityId: cleanIp,
+          newState: { ip: cleanIp, reason, banScope: 'MANUAL_BLACKLIST', expiresAt },
+          ipAddress: cleanIp,
+        })
+        .catch(() => {});
+    }
   }
 
   /**
-   * Adds an IP to the trusted whitelist
+   * Adds a trusted Office IP to the persistent whitelist (survives restarts & syncs across cluster)
    */
-  whitelistIp(ip: string): void {
-    this.ipWhitelist.add(ip);
-    this.bannedIps.delete(ip);
-    this.ipBlacklist.delete(ip);
+  whitelistIp(ip: string, actorId?: string): void {
+    const cleanIp = String(ip || '').trim().replace(/^::ffff:/, '');
+    if (!cleanIp) return;
+    this.ipWhitelist.add(cleanIp);
+    this.bannedIps.delete(cleanIp);
+    this.ipBlacklist.delete(cleanIp);
+    this.failedLogins.delete(cleanIp);
+    this.unbannedAt.set(cleanIp, Date.now());
+    if (this.auditService) {
+      this.auditService
+        .logAction({
+          userId: actorId,
+          action: 'WAF_IP_WHITELISTED',
+          entityType: 'SECURITY_FIREWALL',
+          entityId: cleanIp,
+          newState: { ip: cleanIp, whitelistedAt: new Date().toISOString() },
+          ipAddress: cleanIp,
+        })
+        .catch(() => {});
+    }
+  }
+
+  /**
+   * Removes a custom Office IP from the whitelist (immutable loopback IPs cannot be removed)
+   */
+  unwhitelistIp(ip: string, actorId?: string): { removed: boolean; reason?: string } {
+    const cleanIp = String(ip || '').trim().replace(/^::ffff:/, '');
+    if (!cleanIp) return { removed: false, reason: 'IP address is required' };
+    if (IMMUTABLE_LOOPBACK_IPS.has(cleanIp)) {
+      return { removed: false, reason: 'System loopback IP cannot be removed from whitelist' };
+    }
+    if (this.envWhitelistedIps.has(cleanIp)) {
+      return { removed: false, reason: 'IP is pinned via WAF_WHITELIST_IPS environment variable' };
+    }
+    const existed = this.ipWhitelist.delete(cleanIp);
+    if (this.auditService) {
+      this.auditService
+        .logAction({
+          userId: actorId,
+          action: 'WAF_IP_UNWHITELISTED',
+          entityType: 'SECURITY_FIREWALL',
+          entityId: cleanIp,
+          newState: { ip: cleanIp, removedAt: new Date().toISOString() },
+          ipAddress: cleanIp,
+        })
+        .catch(() => {});
+    }
+    return { removed: existed };
   }
 
   /**

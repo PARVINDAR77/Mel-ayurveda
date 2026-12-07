@@ -356,4 +356,73 @@ describe('AuthService (Bundle 01 Verification)', () => {
       expect((status as any).longitude).toBeUndefined();
     });
   });
+
+  describe('Shared Office IP WAF Anti-Lockout Rules', () => {
+    it('allows SUPER_ADMIN to sign in even when office IP has a temporary AUTH_BRUTE_FORCE ban', async () => {
+      const waf = (service as any).wafService;
+      jest.spyOn(waf, 'isIpBanned').mockReturnValue({
+        isBanned: true,
+        remainingSeconds: 600,
+        reason: 'Exceeded 30 failed login attempts (INVALID_CREDENTIALS)',
+        banScope: 'AUTH_BRUTE_FORCE',
+      });
+      jest.spyOn(prisma.user, 'findUnique').mockResolvedValue(mockUser as any);
+      jest.spyOn(prisma.refreshToken, 'create').mockResolvedValue({} as any);
+      jest.spyOn(prisma.userSession, 'create').mockResolvedValue({} as any);
+      jest.spyOn(prisma.user, 'update').mockResolvedValue({} as any);
+
+      const res = await service.login(
+        { email: 'admin@melayurveda.com', password: 'Melayurveda@Admin2026!' },
+        '150.129.206.131',
+        'Jest',
+        mockResponse,
+      );
+      expect(res.accessToken).toBe('mock_jwt_access_token');
+    });
+
+    it('blocks non-admin staff on POST /auth/login when IP has an active AUTH_BRUTE_FORCE ban', async () => {
+      const waf = (service as any).wafService;
+      jest.spyOn(waf, 'isIpBanned').mockReturnValue({
+        isBanned: true,
+        remainingSeconds: 600,
+        reason: 'Exceeded 30 failed login attempts (INVALID_CREDENTIALS)',
+        banScope: 'AUTH_BRUTE_FORCE',
+      });
+      jest.spyOn(prisma.user, 'findUnique').mockResolvedValue({
+        ...mockUser,
+        role: RoleType.SALESPERSON,
+        email: 'staff@melayurveda.com',
+      } as any);
+
+      await expect(
+        service.login(
+          { email: 'staff@melayurveda.com', password: 'Melayurveda@Admin2026!' },
+          '150.129.206.131',
+          'Jest',
+          mockResponse,
+        ),
+      ).rejects.toMatchObject({
+        status: 429,
+        response: expect.objectContaining({ error: 'WafIpBanned' }),
+      });
+    });
+
+    it('still blocks SUPER_ADMIN if IP is on the permanent MANUAL_BLACKLIST', async () => {
+      const waf = (service as any).wafService;
+      jest.spyOn(waf, 'isIpBanned').mockReturnValue({
+        isBanned: true,
+        reason: 'Permanently Blacklisted by Administrator',
+        banScope: 'MANUAL_BLACKLIST',
+      });
+
+      await expect(
+        service.login(
+          { email: 'admin@melayurveda.com', password: 'Melayurveda@Admin2026!' },
+          '198.51.100.99',
+          'Jest',
+          mockResponse,
+        ),
+      ).rejects.toMatchObject({ status: 429 });
+    });
+  });
 });
