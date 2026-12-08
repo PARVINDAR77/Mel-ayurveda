@@ -16,6 +16,10 @@ import {
   resolvePendingSheetCellValue,
   evaluatePendingSheetRowAction,
 } from '../../../lib/pending-sheet-utils';
+import {
+  parseResubmissionBanner,
+  cleanOrderHumanNotes,
+} from '../../../lib/resubmission-reasons';
 import { ExportButton } from '../../../components/ui/export-button';
 import { runBulkBatch } from '../../../hooks/use-bulk-selection';
 import { ExcelColumnDef } from '../../../lib/export-excel';
@@ -405,12 +409,19 @@ export default function ApprovalQueuePage() {
           item.order?.notes?.includes('[REFILL_ORDER]') ||
           item.lead?.productInterest?.startsWith('[REFILL]') ||
           item.officerNotes?.includes('[REFILL ORDER');
+        const isResubmitted = Boolean(parseResubmissionBanner(item.officerNotes));
 
         return (
           <div className="space-y-1">
             <span className="font-mono font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 whitespace-nowrap inline-block">
               {item.lead?.leadCode || item.leadId?.slice(0, 8)}
             </span>
+            {isResubmitted && (
+              <span className="flex items-center gap-1 font-bold text-[9px] uppercase tracking-wider text-indigo-900 bg-indigo-100 border border-indigo-300 px-1.5 py-0.5 rounded-md shadow-2xs">
+                <RotateCcw className="w-2.5 h-2.5 text-indigo-700" />
+                Re-Submitted
+              </span>
+            )}
             {isRefill && (
               <span className="flex items-center gap-1 font-bold text-[9px] uppercase tracking-wider text-emerald-800 bg-emerald-100 border border-emerald-300 px-1.5 py-0.5 rounded-md shadow-2xs">
                 <RotateCcw className="w-2.5 h-2.5 text-emerald-700" />
@@ -450,22 +461,8 @@ export default function ApprovalQueuePage() {
       render: (item) => {
         const order = item.order;
         const hasOrderItems = order?.items && order.items.length > 0;
-
-        // Clean customer / dosage notes if present (strip internal technical markers)
-        let cleanCustomerNotes = '';
-        if (order?.notes) {
-          cleanCustomerNotes = order.notes
-            .split('|')
-            .map((s: string) => s.trim())
-            .filter(
-              (s: string) =>
-                !s.startsWith('[LEAD:') &&
-                !s.startsWith('Booking Date:') &&
-                !s.startsWith('Booking Agent:') &&
-                !s.startsWith('[LEAD_CUSTOMER:')
-            )
-            .join(' | ');
-        }
+        const resubBanner = parseResubmissionBanner(item.officerNotes);
+        const cleanCustomerNotes = cleanOrderHumanNotes(order?.notes);
 
         return (
           <div className="space-y-1.5 py-0.5">
@@ -520,8 +517,23 @@ export default function ApprovalQueuePage() {
               </p>
             )}
 
+            {/* Sales Re-Submission Particular Reason Callout */}
+            {resubBanner && (
+              <div className="rounded-lg border border-indigo-200 bg-indigo-50/90 px-2.5 py-1.5 text-[11px] text-indigo-950 space-y-0.5">
+                <div className="font-extrabold flex items-center gap-1">
+                  <RotateCcw className="w-3 h-3 text-indigo-600 shrink-0" />
+                  <span>Re-Submitted — {resubBanner.reasonLabel}</span>
+                </div>
+                {resubBanner.remarks && (
+                  <p className="text-[11px] text-indigo-900 italic">
+                    &quot;{resubBanner.remarks}&quot;
+                  </p>
+                )}
+              </div>
+            )}
+
             {/* Officer note or Review reason if set (and not duplicate) */}
-            {item.officerNotes && !item.officerNotes.startsWith('Prescription Order') && (
+            {item.officerNotes && !resubBanner && !item.officerNotes.startsWith('Prescription Order') && (
               <span className="text-[11px] font-medium text-emerald-900 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 inline-block">
                 💬 {item.officerNotes}
               </span>

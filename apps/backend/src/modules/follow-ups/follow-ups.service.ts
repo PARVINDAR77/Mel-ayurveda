@@ -205,9 +205,13 @@ export class FollowUpsService {
                 leadCode: true,
                 customerName: true,
                 phoneNumber: true,
+                alternatePhone: true,
+                address: true,
                 city: true,
                 state: true,
                 productInterest: true,
+                customerRequirements: true,
+                notes: true,
                 priority: true,
                 status: true,
                 assignedToId: true,
@@ -255,10 +259,131 @@ export class FollowUpsService {
         }),
       ]);
 
-    // Sanitize leads for salesperson
+    // Enrich follow-ups with latest linked Order (including CANCELLED/DRAFT orders) so Sales can
+    // re-submit verification-cancelled deals with 100% pre-filled customer, address, pincode & product details
+    const leadIds = Array.from(
+      new Set(followUps.map((f) => f.leadId).filter(Boolean) as string[]),
+    );
+    const phoneDigitsList = Array.from(
+      new Set(
+        followUps
+          .map((f) => String(f.lead?.phoneNumber || '').replace(/\D/g, '').slice(-10))
+          .filter((d) => d.length === 10),
+      ),
+    );
+
+    const ordersByLeadId = new Map<string, any>();
+    if (leadIds.length > 0 && this.prisma.order?.findMany) {
+      const candidateOrders = await this.prisma.order.findMany({
+        where: {
+          OR: [
+            { customer: { convertedFromId: { in: leadIds } } },
+            ...leadIds.map((lid) => ({ notes: { contains: `[LEAD:${lid}]` } })),
+            ...(phoneDigitsList.length > 0
+              ? [
+                  { customer: { phoneNumber: { in: phoneDigitsList } } },
+                  { customer: { phoneNumber: { in: phoneDigitsList.map((d) => `+91${d}`) } } },
+                ]
+              : []),
+          ],
+        },
+        orderBy: { createdAt: 'desc' },
+        include: {
+          customer: {
+            select: {
+              id: true,
+              fullName: true,
+              phoneNumber: true,
+              alternatePhone: true,
+              address: true,
+              pincode: true,
+              city: true,
+              state: true,
+              convertedFromId: true,
+            },
+          },
+          items: {
+            include: {
+              product: {
+                select: {
+                  id: true,
+                  sku: true,
+                  name: true,
+                  mrpPrice: true,
+                  sellingPrice: true,
+                  targetDisease: true,
+                  gstRate: true,
+                },
+              },
+            },
+          },
+        },
+      });
+
+      const extractTaggedLeadId = (notes?: string | null): string | null => {
+        if (!notes) return null;
+        const m = notes.match(/\[LEAD:([0-9a-f-]{36})\]/i);
+        return m ? m[1] : null;
+      };
+
+      // Pass 1: Strict [LEAD:<leadId>] tag match (highest fidelity, isolates repeat customers)
+      for (const ord of candidateOrders) {
+        const taggedLeadId = extractTaggedLeadId(ord.notes);
+        if (taggedLeadId && leadIds.includes(taggedLeadId) && !ordersByLeadId.has(taggedLeadId)) {
+          ordersByLeadId.set(taggedLeadId, ord);
+        }
+      }
+
+      // Pass 2: Customer.convertedFromId match (skip orders explicitly tagged for a different lead)
+      for (const ord of candidateOrders) {
+        const taggedLeadId = extractTaggedLeadId(ord.notes);
+        const convLeadId = ord.customer?.convertedFromId;
+        if (
+          convLeadId &&
+          leadIds.includes(convLeadId) &&
+          !ordersByLeadId.has(convLeadId) &&
+          (!taggedLeadId || taggedLeadId === convLeadId)
+        ) {
+          ordersByLeadId.set(convLeadId, ord);
+        }
+      }
+
+      // Pass 3: Phone fallback ONLY for untagged orders so repeat-customer leads stay isolated
+      for (const f of followUps) {
+        if (!f.leadId || ordersByLeadId.has(f.leadId) || !f.lead?.phoneNumber) continue;
+        const cleanLeadPhone = String(f.lead.phoneNumber).replace(/\D/g, '').slice(-10);
+        if (cleanLeadPhone.length !== 10) continue;
+        const phoneMatch = candidateOrders.find((ord) => {
+          const taggedLeadId = extractTaggedLeadId(ord.notes);
+          if (taggedLeadId && taggedLeadId !== f.leadId) return false;
+          const cleanOrdPhone = String(ord.customer?.phoneNumber || '').replace(/\D/g, '').slice(-10);
+          return cleanOrdPhone === cleanLeadPhone;
+        });
+        if (phoneMatch) {
+          ordersByLeadId.set(f.leadId, phoneMatch);
+        }
+      }
+    }
+
+    const parseCancellationContext = (notes?: string | null) => {
+      if (!notes || !notes.includes('[Approval Officer')) return null;
+      const firstLine = notes.split('\n')[0] || notes;
+      const match = firstLine.match(/\[Approval Officer Cancellation Feedback:\s*([^\]]+)\]\s*(.*)/);
+      if (!match) {
+        return { reasonCode: 'VERIFICATION_CANCELLED', feedback: firstLine.trim() };
+      }
+      return {
+        reasonCode: match[1].trim(),
+        feedback: match[2].trim(),
+      };
+    };
+
+    // Sanitize leads for salesperson while attaching pre-fill order & cancellation context
     const formattedData = followUps.map((f) => ({
       ...f,
       lead: user.role === RoleType.SALESPERSON ? sanitizeLeadForSalesperson(f.lead) : f.lead,
+      previousOrder: f.leadId ? ordersByLeadId.get(f.leadId) || null : null,
+      cancellationContext: parseCancellationContext(f.reminderNotes),
     }));
 
     return {

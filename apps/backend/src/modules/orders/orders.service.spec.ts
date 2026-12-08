@@ -2,7 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { OrdersService } from './orders.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { LeadStatus, OrderStatus, RoleType } from '@prisma/client';
+import { FollowUpStatus, LeadStatus, OrderStatus, RoleType } from '@prisma/client';
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 
 describe('OrdersService Unit Tests', () => {
@@ -64,6 +64,10 @@ describe('OrdersService Unit Tests', () => {
       },
       leadStatusHistory: {
         create: jest.fn(),
+      },
+      followUp: {
+        findUnique: jest.fn(),
+        update: jest.fn(),
       },
       approvalRequest: {
         findFirst: jest.fn().mockResolvedValue(null),
@@ -354,6 +358,137 @@ describe('OrdersService Unit Tests', () => {
         }),
       );
       expect(prisma.order.create).toHaveBeenCalled();
+    });
+
+    it('should re-submit a Verification Cancelled order under the exact existing lead, record particular reason, and auto-complete the FollowUp', async () => {
+      const existingLead = {
+        id: '11111111-1111-4111-8111-111111111111',
+        leadCode: 'MEL-LEAD-000184',
+        customerName: 'Fuleshbhai Desai',
+        phoneNumber: '6352740926',
+        assignedToId: mockUserSales.id,
+        status: LeadStatus.FOLLOW_UP_REQUIRED,
+      };
+      prisma.followUp.findUnique.mockResolvedValue({
+        id: '22222222-2222-4222-8222-222222222222',
+        leadId: existingLead.id,
+        assignedToId: mockUserSales.id,
+        status: FollowUpStatus.SCHEDULED,
+        reminderNotes: '[Approval Officer Cancellation Feedback: PRICE_TOO_HIGH] Ringinng',
+      });
+      prisma.lead.findUnique.mockResolvedValue(existingLead);
+      prisma.customer.findFirst.mockResolvedValue({
+        ...mockCustomer,
+        fullName: 'Fuleshbhai Desai',
+        phoneNumber: '6352740926',
+        convertedFromId: existingLead.id,
+      });
+      prisma.customer.update.mockResolvedValue({
+        ...mockCustomer,
+        fullName: 'Fuleshbhai Desai',
+        phoneNumber: '6352740926',
+        convertedFromId: existingLead.id,
+      });
+      prisma.product.findMany.mockResolvedValue([mockProduct]);
+      prisma.order.findMany.mockResolvedValue([]);
+      prisma.order.findFirst.mockResolvedValue(null);
+      prisma.order.create.mockResolvedValue({
+        id: 'ord-resub-1',
+        orderNumber: 'MEL-ORD-2026-000505',
+        status: OrderStatus.DRAFT,
+        subtotal: 799,
+        totalAmount: 799,
+      });
+
+      const res = await service.createDraftOrder(
+        {
+          leadId: existingLead.id,
+          customerName: 'Fuleshbhai Desai',
+          phoneNumber: '6352740926',
+          shippingAddress: '12 Shivalik Society',
+          city: 'Ahmedabad',
+          state: 'Gujarat',
+          pincode: '380015',
+          items: [{ productId: 'prod-1', quantity: 1, unitPrice: 799 }],
+          resubmitFollowUpId: '22222222-2222-4222-8222-222222222222',
+          resubmissionReason: 'PRICE_ADJUSTED',
+          resubmissionNotes: 'Offered ₹200 discount and customer confirmed COD delivery.',
+        },
+        mockUserSales,
+      );
+
+      expect(res.orderNumber).toBe('MEL-ORD-2026-000505');
+      expect(prisma.lead.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: existingLead.id },
+          data: expect.objectContaining({
+            status: LeadStatus.APPROVAL_REQUESTED,
+            address: '12 Shivalik Society',
+            city: 'Ahmedabad',
+          }),
+        }),
+      );
+      expect(prisma.approvalRequest.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            leadId: existingLead.id,
+            officerNotes: expect.stringContaining('[RESUBMITTED FOR APPROVAL: PRICE_ADJUSTED]'),
+          }),
+        }),
+      );
+      expect(prisma.followUp.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: '22222222-2222-4222-8222-222222222222' },
+          data: expect.objectContaining({
+            status: FollowUpStatus.COMPLETED,
+            reminderNotes: expect.stringContaining('[RE-SUBMITTED TO APPROVAL: PRICE_ADJUSTED]'),
+          }),
+        }),
+      );
+      expect(prisma.auditLog.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            action: 'ORDER_RESUBMITTED_FOR_APPROVAL',
+          }),
+        }),
+      );
+    });
+
+    it('should reject re-submission when particular reason and notes are both blank', async () => {
+      await expect(
+        service.createDraftOrder(
+          {
+            leadId: '11111111-1111-4111-8111-111111111111',
+            items: [{ productId: 'prod-1', quantity: 1 }],
+            resubmitFollowUpId: '22222222-2222-4222-8222-222222222222',
+            resubmissionReason: '   ',
+            resubmissionNotes: '   ',
+          },
+          mockUserSales,
+        ),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('should block cross-user re-submission of another salesperson follow-up (Anti-IDOR)', async () => {
+      prisma.followUp.findUnique.mockResolvedValue({
+        id: '22222222-2222-4222-8222-222222222222',
+        leadId: '11111111-1111-4111-8111-111111111111',
+        assignedToId: 'other-salesperson-id',
+        status: FollowUpStatus.SCHEDULED,
+      });
+
+      await expect(
+        service.createDraftOrder(
+          {
+            leadId: '11111111-1111-4111-8111-111111111111',
+            items: [{ productId: 'prod-1', quantity: 1 }],
+            resubmitFollowUpId: '22222222-2222-4222-8222-222222222222',
+            resubmissionReason: 'CUSTOMER_CONFIRMED',
+            resubmissionNotes: 'Customer agreed',
+          },
+          mockUserSales,
+        ),
+      ).rejects.toThrow(ForbiddenException);
     });
   });
 

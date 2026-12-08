@@ -9,6 +9,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -130,4 +131,29 @@ export class CreateDraftOrderDto {
   @IsOptional()
   @IsString()
   customerCareNotes?: string;
+
+  @ApiPropertyOptional({
+    description: 'Originating Verification Cancelled FollowUp UUID when re-submitting an approval-rejected order',
+  })
+  @IsOptional()
+  @IsUUID()
+  resubmitFollowUpId?: string;
+
+  @ApiPropertyOptional({
+    description: 'Particular reason code for re-submitting a rejected/cancelled order for approval',
+    example: 'PRICE_ADJUSTED',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  resubmissionReason?: string;
+
+  @ApiPropertyOptional({
+    description: 'Detailed salesperson remarks explaining what was resolved before re-submitting for approval',
+    example: 'Spoke to customer, offered ₹200 discount and confirmed COD delivery.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  resubmissionNotes?: string;
 }

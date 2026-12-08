@@ -46,6 +46,9 @@ describe('FollowUpsService Unit Tests', () => {
         update: jest.fn(),
         updateMany: jest.fn(),
       },
+      order: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       leadStatusHistory: {
         create: jest.fn(),
       },
@@ -205,5 +208,94 @@ describe('FollowUpsService Unit Tests', () => {
     expect(prisma.followUp.findMany).not.toHaveBeenCalled();
     expect(resellDue).toHaveLength(1);
     expect(resellDue[0].kind).toBe('CUSTOMER_FOLLOWUP');
+  });
+
+  it('getMyFollowUps attaches previousOrder and cancellationContext while sanitizing salesperson lead fields', async () => {
+    const leadUuid = '11111111-1111-4111-8111-111111111111';
+    prisma.followUp.count.mockResolvedValue(1);
+    prisma.followUp.findMany.mockResolvedValue([
+      {
+        id: 'fu-cancel-1',
+        leadId: leadUuid,
+        assignedToId: mockUserSales.id,
+        scheduledTime: new Date('2026-12-09T05:00:00.000Z'),
+        status: FollowUpStatus.SCHEDULED,
+        reminderNotes: '[Approval Officer Cancellation Feedback: PRICE_TOO_HIGH] Ringinng',
+        lead: {
+          id: leadUuid,
+          leadCode: 'MEL-LEAD-000184',
+          customerName: 'Fuleshbhai Desai',
+          phoneNumber: '6352740926',
+          alternatePhone: '9825011223',
+          address: '12 Shivalik Society, Satellite',
+          city: 'Ahmedabad',
+          state: 'Gujarat',
+          productInterest: 'Skin Care',
+          priority: 'NORMAL',
+          status: LeadStatus.FOLLOW_UP_REQUIRED,
+          assignedToId: mockUserSales.id,
+          sourceType: 'FACEBOOK_ADS',
+          customSourceName: 'Secret Ad',
+        },
+      },
+    ]);
+    prisma.order.findMany.mockResolvedValue([
+      {
+        id: 'ord-cancelled-1',
+        orderNumber: 'MEL-ORD-2026-00184',
+        status: 'CANCELLED',
+        paymentMode: 'CASH_ON_DELIVERY',
+        totalAmount: 1850,
+        notes: `[LEAD:${leadUuid}] | Deliver evening\n[CANCELLED IN VERIFICATION: PRICE_TOO_HIGH] Ringinng`,
+        customer: {
+          id: 'cust-184',
+          fullName: 'Fuleshbhai Desai',
+          phoneNumber: '6352740926',
+          alternatePhone: '9825011223',
+          address: '12 Shivalik Society, Satellite',
+          pincode: '380015',
+          city: 'Ahmedabad',
+          state: 'Gujarat',
+          convertedFromId: leadUuid,
+        },
+        items: [
+          {
+            productId: 'prod-skn-05',
+            quantity: 2,
+            unitPrice: 925,
+            gstRate: 12,
+            product: {
+              id: 'prod-skn-05',
+              sku: 'MEL-SKN-DARMA-05',
+              name: 'Darmacare Syrup',
+              mrpPrice: 1200,
+              sellingPrice: 950,
+              targetDisease: 'Skin Care',
+              gstRate: 12,
+            },
+          },
+        ],
+      },
+    ]);
+
+    const res = await service.getMyFollowUps(
+      { tab: 'VERIFICATION_CANCELLED' } as any,
+      mockUserSales,
+    );
+
+    expect(res.data).toHaveLength(1);
+    const row = res.data[0] as any;
+    expect(row.previousOrder?.orderNumber).toBe('MEL-ORD-2026-00184');
+    expect(row.previousOrder?.customer?.pincode).toBe('380015');
+    expect(row.previousOrder?.items).toHaveLength(1);
+    expect(row.cancellationContext).toEqual({
+      reasonCode: 'PRICE_TOO_HIGH',
+      feedback: 'Ringinng',
+    });
+    // Lead marketing fields must remain strictly sanitized for Salesperson
+    expect(row.lead.sourceType).toBeUndefined();
+    expect(row.lead.customSourceName).toBeUndefined();
+    expect(row.lead.alternatePhone).toBe('9825011223');
+    expect(row.lead.address).toBe('12 Shivalik Society, Satellite');
   });
 });

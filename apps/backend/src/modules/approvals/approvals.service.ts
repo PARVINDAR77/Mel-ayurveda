@@ -758,6 +758,33 @@ export class ApprovalsService {
             });
           }
         }
+      } else if (
+        !isRefillDeal &&
+        (dto.decision === ApprovalDecision.REJECT || dto.decision === ApprovalDecision.SEND_BACK) &&
+        request.lead.assignedToId &&
+        tx.followUp?.create
+      ) {
+        // Route Approval Sign-Off rejections & send-backs into Sales Follow-up Agenda -> Verification Cancelled Deals
+        // so the salesperson can click Reschedule, edit the pre-filled order, and re-submit with a particular reason
+        const reasonTag = dto.decisionReason?.trim() || (dto.decision === ApprovalDecision.SEND_BACK ? 'SENT_BACK_FOR_CORRECTION' : 'APPROVAL_REJECTED');
+        const recoveryNote = `[Approval Officer Cancellation Feedback: ${reasonTag}] ${dto.officerNotes.trim()}`.slice(0, 500);
+        const recoveryFollowUp = await tx.followUp.create({
+          data: {
+            leadId: request.leadId,
+            assignedToId: request.lead.assignedToId,
+            scheduledTime: new Date(Date.now() + 30 * 60 * 1000),
+            status: FollowUpStatus.SCHEDULED,
+            reminderNotes: recoveryNote,
+          },
+        });
+        await tx.approvalRequest.update({
+          where: { id },
+          data: {
+            cancellationReason: reasonTag.slice(0, 100),
+            cancellationNotes: dto.officerNotes.trim(),
+            followUpId: recoveryFollowUp.id,
+          },
+        });
       }
 
       // 4. Log lead status transition
@@ -840,7 +867,7 @@ export class ApprovalsService {
               ? `Dr. ${user.employeeCode} rejected the refill order for ${request.lead.customerName}: "${dto.officerNotes}". Customer has been returned to your care desk for resolution.`
               : `Lead ${request.lead.leadCode} was disqualified: ${dto.officerNotes}`,
             type: NotificationType.WARNING,
-            link: isRefillDeal ? '/sales/customer-care' : '/sales/leads',
+            link: isRefillDeal ? '/sales/customer-care' : '/sales/follow-ups?tab=VERIFICATION_CANCELLED',
           });
         }
       } else {
@@ -851,7 +878,7 @@ export class ApprovalsService {
             title: 'Deal Sent Back from Approvals for Clarification',
             message: `Lead ${request.lead.leadCode} returned with doctor feedback: ${dto.officerNotes}`,
             type: NotificationType.WARNING,
-            link: isRefillDeal ? '/sales/customer-care' : '/sales/leads',
+            link: isRefillDeal ? '/sales/customer-care' : '/sales/follow-ups?tab=VERIFICATION_CANCELLED',
           });
         }
       }

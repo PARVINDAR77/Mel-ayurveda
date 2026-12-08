@@ -8,9 +8,11 @@ import { DataTable, Column } from '../../../components/ui/data-table';
 import { Badge } from '../../../components/ui/badge';
 import { Button } from '../../../components/ui/button';
 import { Modal } from '../../../components/ui/modal';
+import { CreateOrderModal } from '../../../components/sales/create-order-modal';
 import { ExportButton } from '../../../components/ui/export-button';
 import { runBulkBatch } from '../../../hooks/use-bulk-selection';
 import { ExcelColumnDef } from '../../../lib/export-excel';
+import { parseFollowUpResubmissionSummary } from '../../../lib/resubmission-reasons';
 import {
   CalendarClock,
   RefreshCw,
@@ -53,11 +55,14 @@ function FollowUpsAgendaContent() {
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  // Reschedule modal state
+  // Reschedule modal state (callback time snooze for regular follow-ups)
   const [rescheduleItem, setRescheduleItem] = useState<any | null>(null);
   const [rescheduleDate, setRescheduleDate] = useState('');
   const [rescheduleTime, setRescheduleTime] = useState('');
   const [isRescheduling, setIsRescheduling] = useState(false);
+
+  // Verification Cancelled -> Re-Submit Order for Approval modal state (pre-filled existing lead + previous order)
+  const [resubmitItem, setResubmitItem] = useState<any | null>(null);
 
   // Bulk Action state
   const [isBulkRunning, setIsBulkRunning] = useState(false);
@@ -319,24 +324,44 @@ function FollowUpsAgendaContent() {
         const isApprovalCancelled = item.reminderNotes?.includes('[Approval Officer');
         if (isApprovalCancelled) {
           const rawNote = item.reminderNotes || '';
-          const match = rawNote.match(/\[Approval Officer Cancellation Feedback:\s*([^\]]+)\]\s*(.*)/);
-          const reasonCode = match ? match[1] : 'CUSTOMER_CANCELLED';
-          const feedback = match ? match[2] : rawNote;
+          const firstLine = rawNote.split('\n')[0] || rawNote;
+          const match = firstLine.match(/\[Approval Officer Cancellation Feedback:\s*([^\]]+)\]\s*(.*)/);
+          const reasonCode = item.cancellationContext?.reasonCode || (match ? match[1] : 'CUSTOMER_CANCELLED');
+          const feedback = item.cancellationContext?.feedback || (match ? match[2] : firstLine);
+          const resubSummary = parseFollowUpResubmissionSummary(rawNote);
+          const prevOrder = item.previousOrder;
 
           return (
-            <div className="bg-amber-50/90 border border-amber-200 rounded-xl p-2.5 max-w-md shadow-2xs space-y-1">
-              <div className="flex items-center justify-between">
+            <div className="bg-amber-50/90 border border-amber-200 rounded-xl p-2.5 max-w-md shadow-2xs space-y-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="font-bold text-amber-950 text-[11px] flex items-center gap-1">
                   <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                   Reason: <strong className="text-amber-800 uppercase">{reasonCode.replace(/_/g, ' ')}</strong>
                 </span>
+                {prevOrder?.orderNumber && (
+                  <span className="text-[10px] font-mono font-bold text-slate-700 bg-white/90 border border-amber-200 px-1.5 py-0.5 rounded">
+                    {prevOrder.orderNumber} • ₹{Number(prevOrder.totalAmount || 0).toLocaleString('en-IN')}
+                  </span>
+                )}
               </div>
               <p className="text-slate-900 text-xs font-medium italic">
                 &quot;{feedback}&quot;
               </p>
-              <div className="text-[10px] text-amber-800 font-medium pt-0.5 border-t border-amber-200/50">
-                👉 Call back to resolve client objections and recover the Ayurvedic treatment course.
-              </div>
+              {resubSummary ? (
+                <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-2 py-1 text-[11px] text-emerald-900 space-y-0.5">
+                  <div className="font-extrabold flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span>Re-Submitted to Approval: {resubSummary.reasonLabel}</span>
+                  </div>
+                  {resubSummary.remarks && (
+                    <p className="text-[11px] text-emerald-800 italic">&quot;{resubSummary.remarks}&quot;</p>
+                  )}
+                </div>
+              ) : (
+                <div className="text-[10px] text-amber-800 font-medium pt-0.5 border-t border-amber-200/50">
+                  👉 Click <strong>Reschedule</strong> to reopen the pre-filled order box &amp; re-submit to Approval with your resolution reason.
+                </div>
+              )}
             </div>
           );
         }
@@ -352,45 +377,73 @@ function FollowUpsAgendaContent() {
       key: 'actions',
       header: 'Actions',
       className: 'text-right whitespace-nowrap w-[120px]',
-      render: (item) => (
-        <div className="flex items-center justify-end gap-1.5">
-          <Link href={`/sales/calling?leadId=${item.leadId}`}>
-            <Button
-              variant="primary"
-              size="sm"
-              icon={<PhoneCall className="h-3 w-3" />}
-              className="text-xs px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
-            >
-              Call
-            </Button>
-          </Link>
+      render: (item) => {
+        const isApprovalCancelled = Boolean(item.reminderNotes?.includes('[Approval Officer'));
+        return (
+          <div className="flex items-center justify-end gap-1.5">
+            <Link href={`/sales/calling?leadId=${item.leadId}`}>
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<PhoneCall className="h-3 w-3" />}
+                className="text-xs px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+              >
+                Call
+              </Button>
+            </Link>
 
-          {item.status !== 'COMPLETED' && (
-            <>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => openReschedule(item)}
-                icon={<Clock className="h-3 w-3 text-amber-600" />}
-                className="text-xs px-2.5 py-1 text-slate-700 hover:text-amber-700 cursor-pointer"
-                title="Reschedule callback date & time"
-              >
-                Reschedule
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => handleComplete(item.id)}
-                icon={<CheckCircle2 className="h-3 w-3 text-emerald-600" />}
-                className="text-xs px-2.5 py-1 text-slate-700 hover:text-emerald-700 cursor-pointer"
-                title="Mark follow-up completed / recovered"
-              >
-                Done
-              </Button>
-            </>
-          )}
-        </div>
-      ),
+            {item.status !== 'COMPLETED' && (
+              <>
+                {isApprovalCancelled ? (
+                  <>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setResubmitItem(item)}
+                      icon={<PackagePlus className="h-3.5 w-3.5 text-amber-700" />}
+                      className="text-xs px-2.5 py-1 border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950 font-bold cursor-pointer"
+                      title="Open pre-filled order box & re-submit to Approval Queue with resolution reason"
+                    >
+                      Reschedule
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => openReschedule(item)}
+                      icon={<Clock className="h-3 w-3 text-slate-600" />}
+                      className="text-xs px-2 py-1 text-slate-600 hover:text-amber-700 cursor-pointer"
+                      title="Postpone callback date & time"
+                    >
+                      Time
+                    </Button>
+                  </>
+                ) : (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => openReschedule(item)}
+                    icon={<Clock className="h-3 w-3 text-amber-600" />}
+                    className="text-xs px-2.5 py-1 text-slate-700 hover:text-amber-700 cursor-pointer"
+                    title="Reschedule callback date & time"
+                  >
+                    Reschedule
+                  </Button>
+                )}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => handleComplete(item.id)}
+                  icon={<CheckCircle2 className="h-3 w-3 text-emerald-600" />}
+                  className="text-xs px-2.5 py-1 text-slate-700 hover:text-emerald-700 cursor-pointer"
+                  title="Mark follow-up completed / recovered"
+                >
+                  Done
+                </Button>
+              </>
+            )}
+          </div>
+        );
+      },
     },
   ];
 
@@ -807,6 +860,32 @@ function FollowUpsAgendaContent() {
           </div>
         </form>
       </Modal>
+      {/* Pre-Filled Order Re-Submission Modal for Verification Cancelled / Approval Rejected Deals */}
+      <CreateOrderModal
+        isOpen={Boolean(resubmitItem)}
+        onClose={() => setResubmitItem(null)}
+        lead={resubmitItem?.lead || null}
+        existingOrder={resubmitItem?.previousOrder || null}
+        resubmitFollowUp={
+          resubmitItem
+            ? {
+                id: resubmitItem.id,
+                cancellationReason: resubmitItem.cancellationContext?.reasonCode,
+                cancellationFeedback: resubmitItem.cancellationContext?.feedback,
+                reminderNotes: resubmitItem.reminderNotes,
+              }
+            : null
+        }
+        onOrderCreated={(newOrd) => {
+          const customerLabel = resubmitItem?.lead?.customerName || 'Client';
+          const leadCodeLabel = resubmitItem?.lead?.leadCode ? ` (${resubmitItem.lead.leadCode})` : '';
+          const orderNumLabel = newOrd?.orderNumber ? `Order ${newOrd.orderNumber}` : 'Order';
+          setSuccessMsg(
+            `${orderNumLabel} re-submitted to Approval Queue for ${customerLabel}${leadCodeLabel}. Verification Cancelled follow-up marked completed!`,
+          );
+          fetchFollowUps();
+        }}
+      />
     </div>
   );
 }

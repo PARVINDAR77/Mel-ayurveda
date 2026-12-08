@@ -18,6 +18,7 @@ import {
   OrderStatus,
   PaymentMode,
   PaymentStatus,
+  FollowUpStatus,
   LeadStatus,
   LeadPriority,
   RoleType,
@@ -136,7 +137,12 @@ export class OrdersService {
       ((Array.isArray(user.extraPermissions) && user.extraPermissions.includes('FOLLOWUP_CARE')) ||
         Boolean(dto.followUpId));
 
-    if (user.role === RoleType.SALESPERSON && !dto.leadId?.trim() && !isAuthorizedSalesRefill) {
+    if (
+      user.role === RoleType.SALESPERSON &&
+      !dto.leadId?.trim() &&
+      !dto.resubmitFollowUpId &&
+      !isAuthorizedSalesRefill
+    ) {
       throw new BadRequestException(
         'Sales orders must be created from an assigned Lead via the Approval button so they enter Confirmation Team review first.',
       );
@@ -148,6 +154,47 @@ export class OrdersService {
       customer = await this.prisma.customer.findUnique({
         where: { id: dto.customerId },
       });
+    }
+
+    let resubmitFollowUpRecord: any = null;
+    const cleanResubmissionReason = dto.resubmissionReason?.trim() || '';
+    const cleanResubmissionNotes = dto.resubmissionNotes?.trim() || '';
+    const isApprovalResubmission = Boolean(dto.resubmitFollowUpId);
+
+    if (dto.resubmitFollowUpId) {
+      if (!cleanResubmissionReason && !cleanResubmissionNotes) {
+        throw new BadRequestException(
+          'Please provide a particular reason when re-submitting a cancelled/rejected order for approval.',
+        );
+      }
+
+      if (this.prisma.followUp?.findUnique) {
+        resubmitFollowUpRecord = await this.prisma.followUp.findUnique({
+          where: { id: dto.resubmitFollowUpId },
+        });
+        if (!resubmitFollowUpRecord) {
+          throw new NotFoundException(
+            `Originating follow-up ID ${dto.resubmitFollowUpId} not found`,
+          );
+        }
+        if (
+          user.role === RoleType.SALESPERSON &&
+          resubmitFollowUpRecord.assignedToId &&
+          resubmitFollowUpRecord.assignedToId !== user.id
+        ) {
+          throw new ForbiddenException(
+            'Access denied: You can only re-submit verification-cancelled follow-ups assigned to you.',
+          );
+        }
+        if (dto.leadId && resubmitFollowUpRecord.leadId !== dto.leadId) {
+          throw new BadRequestException(
+            'Originating follow-up does not match the selected customer lead.',
+          );
+        }
+        if (!dto.leadId && resubmitFollowUpRecord.leadId) {
+          dto.leadId = resubmitFollowUpRecord.leadId;
+        }
+      }
     }
 
     let leadRecord: any = null;
@@ -382,9 +429,20 @@ export class OrdersService {
     const totalAmount = gstCalc.grandTotal;
     const isSalesperson = user.role === RoleType.SALESPERSON;
 
+    const resubmissionReasonCode = cleanResubmissionReason || 'RESUBMITTED_BY_SALES';
+    const resubmissionSummary = [
+      cleanResubmissionReason ? cleanResubmissionReason.replace(/_/g, ' ') : '',
+      cleanResubmissionNotes,
+    ]
+      .filter(Boolean)
+      .join(' — ');
+
     const composedNotes = [
       dto.notes?.trim(),
       dto.leadId ? `[LEAD:${dto.leadId}] [LEAD_CUSTOMER:${targetCustomerName}]` : null,
+      isApprovalResubmission
+        ? `[RESUBMITTED:${resubmissionReasonCode}]${cleanResubmissionNotes ? ` ${cleanResubmissionNotes}` : ''}`
+        : null,
       (dto.isRefill || user.role === RoleType.FOLLOWUP_EXECUTIVE) ? `[REFILL_ORDER] [EXECUTIVE:${user.employeeCode}]` : null,
       dto.followUpId ? `[FOLLOWUP:${dto.followUpId}]` : null,
       dto.customerCareNotes ? `[CARE_NOTES:${dto.customerCareNotes.trim()}]` : null,
@@ -559,6 +617,10 @@ export class OrdersService {
                 where: { id: targetLeadId },
                 data: {
                   status: LeadStatus.APPROVAL_REQUESTED,
+                  ...(dto.alternatePhone?.trim() ? { alternatePhone: dto.alternatePhone.trim() } : {}),
+                  ...(dto.shippingAddress?.trim() ? { address: dto.shippingAddress.trim().slice(0, 500) } : {}),
+                  ...(dto.city?.trim() ? { city: dto.city.trim().slice(0, 100) } : {}),
+                  ...(dto.state?.trim() ? { state: dto.state.trim().slice(0, 100) } : {}),
                   // If refill order, ensure assignedToId points to this follow-up executive
                   ...(isRefillOrder ? { assignedToId: user.id } : {}),
                 },
@@ -570,9 +632,11 @@ export class OrdersService {
                   fromStatus: lead.status,
                   toStatus: LeadStatus.APPROVAL_REQUESTED,
                   changedById: user.id,
-                  reason: isRefillOrder
-                    ? `Course Refill Order ${activeOrderNumber} (₹${order.totalAmount}) created by ${user.employeeCode} - Forwarded for Doctor Clinical Approval`
-                    : `Prescription Order ${activeOrderNumber} (₹${order.totalAmount}) ${existingDraftForLead ? 'updated' : 'created'} by ${user.employeeCode} - Submitted for doctor clinical approval`,
+                  reason: isApprovalResubmission
+                    ? `Order ${activeOrderNumber} (₹${order.totalAmount}) re-submitted for approval by ${user.employeeCode} — Reason: ${resubmissionSummary}`
+                    : isRefillOrder
+                      ? `Course Refill Order ${activeOrderNumber} (₹${order.totalAmount}) created by ${user.employeeCode} - Forwarded for Doctor Clinical Approval`
+                      : `Prescription Order ${activeOrderNumber} (₹${order.totalAmount}) ${existingDraftForLead ? 'updated' : 'created'} by ${user.employeeCode} - Submitted for doctor clinical approval`,
                 },
               });
 
@@ -586,9 +650,11 @@ export class OrdersService {
                   return `${p?.name || 'Formulation'} (×${it.quantity})`;
                 })
                 .join(', ');
-              const noteText = isRefillOrder
-                ? `[REFILL ORDER - COURSE CONTINUATION] Formulations: ${formulationSummary} | Order ${activeOrderNumber} (₹${order.totalAmount})${dto.customerCareNotes ? ` | Care Notes: ${dto.customerCareNotes}` : ''}`
-                : `Formulations: ${formulationSummary} | Order ${activeOrderNumber} (₹${order.totalAmount})`;
+              const noteText = isApprovalResubmission
+                ? `[RESUBMITTED FOR APPROVAL: ${resubmissionReasonCode}] ${cleanResubmissionNotes || 'Updated & re-submitted by sales consultant'} | Formulations: ${formulationSummary} | Order ${activeOrderNumber} (₹${order.totalAmount})`
+                : isRefillOrder
+                  ? `[REFILL ORDER - COURSE CONTINUATION] Formulations: ${formulationSummary} | Order ${activeOrderNumber} (₹${order.totalAmount})${dto.customerCareNotes ? ` | Care Notes: ${dto.customerCareNotes}` : ''}`
+                  : `Formulations: ${formulationSummary} | Order ${activeOrderNumber} (₹${order.totalAmount})`;
 
               if (!existingApproval) {
                 await tx.approvalRequest.create({
@@ -606,6 +672,26 @@ export class OrdersService {
                 });
               }
             }
+          }
+
+          // Auto-complete originating Verification Cancelled Follow-Up upon order re-submission
+          if (dto.resubmitFollowUpId && tx.followUp?.update) {
+            const resubTag = `[RE-SUBMITTED TO APPROVAL: ${resubmissionReasonCode}] ${cleanResubmissionNotes || `Order ${activeOrderNumber}`}`.slice(0, 180);
+            const existingReminder = (resubmitFollowUpRecord?.reminderNotes || '').trim();
+            const maxBaseLen = Math.max(0, 495 - resubTag.length);
+            const trimmedBase = existingReminder.length > maxBaseLen
+              ? `${existingReminder.slice(0, Math.max(0, maxBaseLen - 1))}…`
+              : existingReminder;
+            const mergedReminderNotes = trimmedBase ? `${trimmedBase}\n${resubTag}` : resubTag;
+
+            await tx.followUp.update({
+              where: { id: dto.resubmitFollowUpId },
+              data: {
+                status: FollowUpStatus.COMPLETED,
+                completedAt: new Date(),
+                reminderNotes: mergedReminderNotes.slice(0, 500),
+              },
+            });
           }
 
           // If created from an active Customer Care follow-up, record consultation log
@@ -631,7 +717,11 @@ export class OrdersService {
           await tx.auditLog.create({
             data: {
               userId: user.id,
-              action: existingDraftForLead ? 'ORDER_DRAFT_UPDATED' : 'ORDER_DRAFT_CREATED',
+              action: isApprovalResubmission
+                ? 'ORDER_RESUBMITTED_FOR_APPROVAL'
+                : existingDraftForLead
+                  ? 'ORDER_DRAFT_UPDATED'
+                  : 'ORDER_DRAFT_CREATED',
               entityType: 'Order',
               entityId: order.id,
               newState: {
@@ -641,6 +731,13 @@ export class OrdersService {
                 createdBy: user.employeeCode,
                 negotiatedDiscount: discountAmount,
                 itemCount: dto.items.length,
+                ...(isApprovalResubmission
+                  ? {
+                      resubmitFollowUpId: dto.resubmitFollowUpId,
+                      resubmissionReason: resubmissionReasonCode,
+                      resubmissionNotes: cleanResubmissionNotes,
+                    }
+                  : {}),
               },
             },
           });
@@ -664,7 +761,17 @@ export class OrdersService {
 
     // Dispatch real-time live notification
     try {
-      if (dto.isRefill || dto.followUpId || user.role === RoleType.FOLLOWUP_EXECUTIVE) {
+      if (isApprovalResubmission) {
+        await this.notificationsService.dispatchToRole(
+          [RoleType.APPROVAL_OFFICER, RoleType.SUPER_ADMIN],
+          {
+            title: '🔄 Re-Submitted Order Awaiting Approval',
+            message: `Order ${createdOrder.orderNumber} for ${customer.fullName || customer.customerCode} (₹${createdOrder.totalAmount.toFixed(2)}) was re-submitted by ${user.employeeCode} (${user.firstName}) — Reason: ${resubmissionSummary}.`,
+            type: NotificationType.REVIEW_REQUESTED,
+            link: '/approval/queue',
+          },
+        );
+      } else if (dto.isRefill || dto.followUpId || user.role === RoleType.FOLLOWUP_EXECUTIVE) {
         await this.notificationsService.dispatchToRole(
           [RoleType.APPROVAL_OFFICER, RoleType.SUPER_ADMIN],
           {

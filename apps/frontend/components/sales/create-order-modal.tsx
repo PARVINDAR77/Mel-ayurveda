@@ -12,6 +12,12 @@ import {
   getPaymentModeLabel,
   getPaymentModeShortLabel,
 } from '../../lib/payment-mode';
+import {
+  RESUBMISSION_REASON_OPTIONS,
+  cleanOrderHumanNotes,
+  parseResubmissionBanner,
+  getResubmissionReasonLabel,
+} from '../../lib/resubmission-reasons';
 import { Button } from '../ui/button';
 import {
   X,
@@ -25,6 +31,8 @@ import {
   AlertCircle,
   Check,
   XCircle,
+  RotateCcw,
+  AlertTriangle,
 } from 'lucide-react';
 
 interface OrderItemLine {
@@ -38,12 +46,20 @@ interface OrderItemLine {
   gstRate?: number;
 }
 
+export interface ResubmitFollowUpContext {
+  id: string;
+  cancellationReason?: string | null;
+  cancellationFeedback?: string | null;
+  reminderNotes?: string | null;
+}
+
 interface CreateOrderModalProps {
   isOpen: boolean;
   onClose: () => void;
   lead?: any;
   approvalRequest?: any;
   existingOrder?: any;
+  resubmitFollowUp?: ResubmitFollowUpContext | null;
   onOrderCreated?: (order: any) => void;
   onCancelOrder?: (approvalRequest: any) => void;
 }
@@ -378,13 +394,18 @@ export function CreateOrderModal({
   lead,
   approvalRequest,
   existingOrder,
+  resubmitFollowUp,
   onOrderCreated,
   onCancelOrder,
 }: CreateOrderModalProps) {
   const { user } = useAuth();
   const isApprovalMode = Boolean(approvalRequest);
+  const isResubmitMode = Boolean(resubmitFollowUp && !isApprovalMode);
   const effectiveLead = lead || approvalRequest?.lead || null;
   const effectiveExistingOrder = existingOrder || approvalRequest?.order || null;
+  const approvalResubBanner = isApprovalMode
+    ? parseResubmissionBanner(approvalRequest?.officerNotes)
+    : null;
 
   // Booking Dossier State
   const [orderDate, setOrderDate] = useState(() =>
@@ -402,6 +423,8 @@ export function CreateOrderModal({
   const [state, setState] = useState('Gujarat');
   const [paymentMode, setPaymentMode] = useState('CASH_ON_DELIVERY');
   const [notes, setNotes] = useState('');
+  const [resubmissionReason, setResubmissionReason] = useState('');
+  const [resubmissionNotes, setResubmissionNotes] = useState('');
 
   // Items in the current order
   const [orderItems, setOrderItems] = useState<OrderItemLine[]>([]);
@@ -503,6 +526,23 @@ export function CreateOrderModal({
     setPincodeStatus(null);
     setOrderDate(new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }));
 
+    if (resubmitFollowUp) {
+      const upperCancel = String(resubmitFollowUp.cancellationReason || '').toUpperCase();
+      if (upperCancel.includes('PRICE') || upperCancel.includes('COST') || upperCancel.includes('BUDGET')) {
+        setResubmissionReason('PRICE_ADJUSTED');
+      } else if (upperCancel.includes('ADDRESS') || upperCancel.includes('PIN')) {
+        setResubmissionReason('ADDRESS_UPDATED');
+      } else if (upperCancel.includes('PRODUCT') || upperCancel.includes('MEDICINE')) {
+        setResubmissionReason('PRODUCT_CHANGED');
+      } else {
+        setResubmissionReason('');
+      }
+      setResubmissionNotes('');
+    } else {
+      setResubmissionReason('');
+      setResubmissionNotes('');
+    }
+
     if (user) {
       const fullName = `${user.firstName || ''} ${user.lastName || ''}`.trim() || 'Sales Consultant';
       const code = user.employeeCode || 'MEL-SAL-001';
@@ -574,23 +614,8 @@ export function CreateOrderModal({
         setPaymentMode('CASH_ON_DELIVERY');
       }
 
-      // Clean human-readable notes (strip internal system tags)
-      const rawNotes: string = effectiveExistingOrder?.notes || '';
-      const cleanHumanNotes = rawNotes
-        .split('|')
-        .map((s) => s.trim())
-        .filter(
-          (s) =>
-            s &&
-            !s.startsWith('[LEAD:') &&
-            !s.startsWith('[MEL-') &&
-            !s.startsWith('[PENDING_SHEET:') &&
-            !s.startsWith('[LEAD_CUSTOMER:') &&
-            !s.startsWith('Booking Date:') &&
-            !s.startsWith('Booking Agent:'),
-        )
-        .join(' | ');
-      setNotes(cleanHumanNotes);
+      // Clean human-readable notes (strip internal CRM, cancellation & resubmission tags)
+      setNotes(cleanOrderHumanNotes(effectiveExistingOrder?.notes));
 
       // Pre-fill line items from existing DRAFT order if present
       if (Array.isArray(effectiveExistingOrder?.items) && effectiveExistingOrder.items.length > 0) {
@@ -632,7 +657,7 @@ export function CreateOrderModal({
       setOrderItems([]);
       setNotes('');
     }
-  }, [effectiveLead, effectiveExistingOrder, approvalRequest, user, isOpen]);
+  }, [effectiveLead, effectiveExistingOrder, approvalRequest, resubmitFollowUp, user, isOpen]);
 
   // Fetch products from backend or merge with fallback
   useEffect(() => {
@@ -765,6 +790,17 @@ export function CreateOrderModal({
       return;
     }
 
+    if (isResubmitMode) {
+      if (!resubmissionReason) {
+        showFormError('Please select a particular reason for re-submitting this order to Approval.');
+        return;
+      }
+      if (!resubmissionNotes.trim()) {
+        showFormError('Please enter brief details explaining what was resolved with the customer.');
+        return;
+      }
+    }
+
     submittingRef.current = true;
     try {
       setIsSubmitting(true);
@@ -861,6 +897,12 @@ export function CreateOrderModal({
           payload.leadId = effectiveLead.id;
         }
 
+        if (isResubmitMode && resubmitFollowUp?.id) {
+          payload.resubmitFollowUpId = resubmitFollowUp.id;
+          payload.resubmissionReason = resubmissionReason;
+          payload.resubmissionNotes = resubmissionNotes.trim();
+        }
+
         const res = await apiClient.post('/orders/draft', payload);
         resData = res.data?.data || res.data;
       }
@@ -904,7 +946,11 @@ export function CreateOrderModal({
               <span className="text-base font-mono font-extrabold tracking-wider">{createdOrderNumber}</span>
             </div>
             <h3 className="text-xl font-bold text-slate-900 mt-3">
-              {isApprovalMode ? 'Order Approved & Sent to Billing!' : 'Order Submitted for Approval!'}
+              {isApprovalMode
+                ? 'Order Approved & Sent to Billing!'
+                : isResubmitMode
+                  ? 'Order Re-Submitted for Approval!'
+                  : 'Order Submitted for Approval!'}
             </h3>
             <p className="text-xs text-slate-500 mt-1">
               Customer: <span className="font-semibold text-slate-800">{customerName}</span> (+91 {phoneNumber})
@@ -912,7 +958,9 @@ export function CreateOrderModal({
             <p className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-1.5 mt-2.5">
               {isApprovalMode
                 ? 'Verified & confirmed by Confirmation Team. Order has been released directly to Panel 04 (Billing Queue) for GST billing & Delhivery label.'
-                : 'Forwarded to Panel 03 (Confirmation Team) first. Once approved, it will move automatically to Panel 04 (Billing Queue).'}
+                : isResubmitMode
+                  ? `Re-submitted under existing Lead ${effectiveLead?.leadCode || ''} (zero duplicate lead) with reason "${getResubmissionReasonLabel(resubmissionReason)}". Verification Cancelled follow-up has been automatically completed.`
+                  : 'Forwarded to Panel 03 (Confirmation Team) first. Once approved, it will move automatically to Panel 04 (Billing Queue).'}
             </p>
           </div>
 
@@ -990,12 +1038,18 @@ export function CreateOrderModal({
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="text-base sm:text-lg font-bold tracking-tight">
-                  {isApprovalMode ? 'Verify & Approve Customer Order' : 'Create Order for Approval'}
+                  {isApprovalMode
+                    ? 'Verify & Approve Customer Order'
+                    : isResubmitMode
+                      ? 'Re-Submit Order for Approval'
+                      : 'Create Order for Approval'}
                 </h3>
                 <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-400/20 text-amber-300 border border-amber-400/30">
                   {isApprovalMode
                     ? `Panel 03 • Confirmation Approval${effectiveExistingOrder?.orderNumber ? ` (${effectiveExistingOrder.orderNumber})` : ''}`
-                    : 'Step 1 • Confirmation Team Queue'}
+                    : isResubmitMode
+                      ? `Recovery • Existing Lead Re-Submission${effectiveExistingOrder?.orderNumber ? ` (Prev: ${effectiveExistingOrder.orderNumber})` : ''}`
+                      : 'Step 1 • Confirmation Team Queue'}
                 </span>
               </div>
               <p className="text-[11px] sm:text-xs text-emerald-200/80">Select disease indication, pick formulations, and adjust agreed selling price</p>
@@ -1035,6 +1089,47 @@ export function CreateOrderModal({
             <div className="flex items-center gap-2.5 p-3.5 text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl shadow-xs">
               <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
               <span className="font-semibold">{error}</span>
+            </div>
+          )}
+
+          {/* Previous Rejection Context Banner (Sales Re-Submission Mode) */}
+          {isResubmitMode && resubmitFollowUp && (
+            <div className="rounded-2xl border border-amber-300 bg-amber-50/90 p-3.5 sm:p-4 shadow-2xs space-y-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-xs font-extrabold text-amber-950 flex items-center gap-1.5 uppercase tracking-wide">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  Previous Approval Rejection:{' '}
+                  <span className="text-amber-800">
+                    {(resubmitFollowUp.cancellationReason || 'VERIFICATION_CANCELLED').replace(/_/g, ' ')}
+                  </span>
+                </span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300">
+                  Auto-Filled • Reusing Same Lead
+                </span>
+              </div>
+              {resubmitFollowUp.cancellationFeedback && (
+                <p className="text-xs text-slate-900 font-semibold italic">
+                  &quot;{resubmitFollowUp.cancellationFeedback}&quot;
+                </p>
+              )}
+              <p className="text-[11px] text-amber-900/90">
+                All previous customer, shipping address, pincode, and product details below have been pre-filled automatically. Update anything that changed and provide your particular re-submission reason to send back to Approval Queue.
+              </p>
+            </div>
+          )}
+
+          {/* Sales Re-Submission Context Banner (Approval Officer Verification Mode) */}
+          {isApprovalMode && approvalResubBanner && (
+            <div className="rounded-2xl border border-indigo-300 bg-indigo-50/90 p-3.5 sm:p-4 shadow-2xs space-y-1">
+              <div className="flex items-center gap-1.5 text-xs font-extrabold text-indigo-950 uppercase tracking-wide">
+                <RotateCcw className="w-4 h-4 text-indigo-600 shrink-0" />
+                <span>Re-Submitted by Sales — {approvalResubBanner.reasonLabel}</span>
+              </div>
+              {approvalResubBanner.remarks && (
+                <p className="text-xs text-indigo-950 font-semibold italic">
+                  &quot;{approvalResubBanner.remarks}&quot;
+                </p>
+              )}
             </div>
           )}
 
@@ -1606,6 +1701,54 @@ export function CreateOrderModal({
                 )}
               </div>
 
+              {/* Particular Reason for Re-Submitting to Approval (Required in Resubmit Mode) */}
+              {isResubmitMode && (
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3 space-y-2.5">
+                  <div>
+                    <label className="text-[11px] font-extrabold text-indigo-950 uppercase tracking-wider flex items-center gap-1.5 mb-1.5">
+                      <RotateCcw className="w-3.5 h-3.5 text-indigo-700" />
+                      Particular Reason for Re-Submitting to Approval <span className="text-red-500">*</span>
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {RESUBMISSION_REASON_OPTIONS.map((opt) => {
+                        const isSelected = resubmissionReason === opt.code;
+                        return (
+                          <button
+                            key={opt.code}
+                            type="button"
+                            onClick={() => setResubmissionReason(opt.code)}
+                            className={`flex items-center gap-1.5 px-2.5 py-2 rounded-lg border text-[11px] font-bold transition-all text-left cursor-pointer ${
+                              isSelected
+                                ? 'bg-indigo-700 text-white border-indigo-800 ring-2 ring-indigo-400/50 shadow-xs'
+                                : 'bg-white text-slate-800 border-indigo-200 hover:bg-indigo-100/70'
+                            }`}
+                          >
+                            <span>{opt.icon}</span>
+                            <span className="truncate">{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-bold text-indigo-950 block mb-1">
+                      What Was Resolved / Remarks for Approval Team <span className="text-red-500">*</span>
+                    </label>
+                    <textarea
+                      rows={2}
+                      required
+                      maxLength={500}
+                      value={resubmissionNotes}
+                      onChange={(e) => setResubmissionNotes(e.target.value)}
+                      placeholder="e.g. Spoke to customer, offered ₹200 discount and confirmed COD delivery address..."
+                      style={{ color: '#0f172a', backgroundColor: '#ffffff' }}
+                      className="w-full bg-white text-slate-900 placeholder:text-slate-400 border border-indigo-300 rounded-xl px-3 py-1.5 text-xs font-medium focus:ring-2 focus:ring-indigo-600 shadow-2xs"
+                    />
+                  </div>
+                </div>
+              )}
+
               {/* Special Notes */}
               <div>
                 <label className="text-[11px] font-bold text-slate-700 block mb-1">
@@ -1680,7 +1823,13 @@ export function CreateOrderModal({
                   isLoading={isSubmitting}
                   className="w-full bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-emerald-950 font-extrabold text-xs py-3 rounded-xl shadow-lg transition-all flex items-center justify-center gap-2"
                 >
-                  <span>{isApprovalMode ? 'Approve & Send to Billing' : 'Submit Order for Approval'}</span>
+                  <span>
+                    {isApprovalMode
+                      ? 'Approve & Send to Billing'
+                      : isResubmitMode
+                        ? 'Reschedule & Re-Submit for Approval'
+                        : 'Submit Order for Approval'}
+                  </span>
                   <span>→</span>
                 </Button>
 
