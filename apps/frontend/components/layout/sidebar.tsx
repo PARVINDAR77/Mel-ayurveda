@@ -101,7 +101,7 @@ function SidebarContent({ onClose }: SidebarProps) {
             title: 'Confirmation Team',
             items: [
               { href: '/approval/queue', label: 'Confirmation Queue', icon: CheckCircle2 },
-              { href: '/approval/follow-ups', label: 'Verification Follow-ups', icon: HeartHandshake },
+              { href: '/approval/follow-ups', label: 'Confirm Sheet', icon: HeartHandshake },
             ],
           },
           {
@@ -161,7 +161,7 @@ function SidebarContent({ onClose }: SidebarProps) {
           {
             title: 'Clinical Review',
             items: [
-              { href: '/approval', label: 'Confirmation Dashboard', icon: LayoutDashboard },
+              { href: '/approval', label: 'Pending Sheet', icon: LayoutDashboard },
               { href: '/approval/queue', label: 'Verification Queue', icon: CheckCircle2 },
             ],
           },
@@ -172,8 +172,8 @@ function SidebarContent({ onClose }: SidebarProps) {
           {
             title: 'Confirmation Team',
             items: [
-              { href: '/approval', label: 'Confirmation Dashboard', icon: LayoutDashboard },
-              { href: '/approval/follow-ups', label: 'Verification Follow-ups', icon: HeartHandshake },
+              { href: '/approval', label: 'Pending Sheet', icon: LayoutDashboard },
+              { href: '/approval/follow-ups', label: 'Confirm Sheet', icon: HeartHandshake },
               { href: '/approval/orders', label: 'Formulation Orders', icon: Package },
             ],
           },

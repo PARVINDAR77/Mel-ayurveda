@@ -261,7 +261,7 @@ export default function ApprovalDashboardPage() {
             <Badge variant="role">Panel 03: Confirmation Team</Badge>
           </div>
           <h2 className="mt-1 text-2xl font-black text-slate-900 tracking-tight">
-            Confirmation Team Dashboard
+            Pending Sheet
           </h2>
           <p className="text-xs text-slate-500">
             Final medical authorization, formulation prescription verification, and customer conversion unlocking.

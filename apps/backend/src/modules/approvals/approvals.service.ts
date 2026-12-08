@@ -23,14 +23,20 @@ import {
   FollowUpStatus,
   PaymentMode,
   PaymentStatus,
+  GstCalculationMode,
 } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ClientCancelFollowupDto } from './dto/client-cancel-followup.dto';
 import { ImportPendingSheetDto } from './dto/import-pending-sheet.dto';
+import { ReapproveFollowupDto } from './dto/reapprove-followup.dto';
 import {
   evaluatePendingSheetRowState,
   parsePendingSheetStatus,
 } from './pending-sheet-row-state.util';
+import {
+  calculateMultiItemGstBreakdown,
+  GstModeType,
+} from '../operations/utils/gst-calculator.util';
 import { getIstDayBounds } from '../../common/utils/ist-date.util';
 
 @Injectable()
@@ -284,8 +290,18 @@ export class ApprovalsService {
                   sellingPrice: true,
                   mrpPrice: true,
                   targetDisease: true,
+                  gstRate: true,
                 },
               },
+            },
+          },
+          createdBy: {
+            select: {
+              id: true,
+              employeeCode: true,
+              firstName: true,
+              lastName: true,
+              role: true,
             },
           },
           customer: {
@@ -675,19 +691,25 @@ export class ApprovalsService {
               data: { status: OrderStatus.CONFIRMED },
             });
 
-            // Ensure customer fullName is synchronized with lead customerName
-            if (
-              draftOrder.customer &&
-              request.lead.customerName &&
-              draftOrder.customer.fullName !== request.lead.customerName
-            ) {
-              await tx.customer.update({
-                where: { id: draftOrder.customerId },
-                data: {
-                  fullName: request.lead.customerName,
-                  convertedFromId: request.leadId,
-                },
-              });
+            // Preserve Approval Officer's edited Customer.fullName (NEVER revert it back to stale Lead.customerName!).
+            // Only fill blank Customer.fullName from Lead, or sync edited Customer.fullName back to Lead.
+            if (draftOrder.customer) {
+              const custName = draftOrder.customer.fullName?.trim() || '';
+              const leadName = request.lead.customerName?.trim() || '';
+              if (!custName && leadName) {
+                await tx.customer.update({
+                  where: { id: draftOrder.customerId },
+                  data: {
+                    fullName: leadName,
+                    convertedFromId: draftOrder.customer.convertedFromId || request.leadId,
+                  },
+                });
+              } else if (custName && custName !== leadName) {
+                await tx.lead.update({
+                  where: { id: request.leadId },
+                  data: { customerName: custName.slice(0, 150) },
+                });
+              }
             }
 
             this.logger.log(
@@ -1333,15 +1355,21 @@ export class ApprovalsService {
   }
 
   /**
-   * Retrieve all verification-cancelled deals routed to sales follow-up
+   * Retrieve all verification-cancelled / rejected follow-up deals for Confirm Sheet
    */
   async getCancellationsQueue(query: { page?: number; limit?: number; search?: string; reason?: string }) {
     const page = Math.max(1, Number(query.page) || 1);
-    const limit = Math.max(1, Math.min(200, Number(query.limit) || 50));
+    const limit = Math.max(1, Math.min(200, Number(query.limit) || 100));
     const skip = (page - 1) * limit;
 
     const where: any = {
-      decision: ApprovalDecision.CANCELLED_FOLLOWUP,
+      OR: [
+        { decision: ApprovalDecision.CANCELLED_FOLLOWUP },
+        {
+          decision: { in: [ApprovalDecision.REJECT, ApprovalDecision.SEND_BACK] },
+          followUpId: { not: null },
+        },
+      ],
     };
 
     if (query.reason && query.reason !== 'ALL') {
@@ -1359,7 +1387,7 @@ export class ApprovalsService {
       };
     }
 
-    const [total, requests] = await Promise.all([
+    const [total, requests, savedTemplate] = await Promise.all([
       this.prisma.approvalRequest.count({ where }),
       this.prisma.approvalRequest.findMany({
         where,
@@ -1369,8 +1397,11 @@ export class ApprovalsService {
         include: {
           lead: {
             include: {
+              source: {
+                select: { id: true, name: true },
+              },
               assignedTo: {
-                select: { id: true, employeeCode: true, firstName: true, lastName: true },
+                select: { id: true, employeeCode: true, firstName: true, lastName: true, role: true },
               },
             },
           },
@@ -1380,39 +1411,95 @@ export class ApprovalsService {
           followUp: {
             include: {
               assignedTo: {
-                select: { id: true, employeeCode: true, firstName: true, lastName: true },
+                select: { id: true, employeeCode: true, firstName: true, lastName: true, role: true },
               },
             },
           },
         },
       }),
+      this.prisma.auditLog?.findFirst
+        ? this.prisma.auditLog
+            .findFirst({
+              where: {
+                entityType: 'PendingSheetTemplate',
+                action: 'PENDING_SHEET_TEMPLATE_SAVED',
+              },
+              orderBy: { createdAt: 'desc' },
+              select: { newState: true },
+            })
+            .catch(() => null)
+        : Promise.resolve(null),
     ]);
 
-    // Attach latest order and prescribed items
-    const leadIds = requests.map((r) => r.leadId).filter(Boolean);
-    const phoneNumbers = requests.map((r) => r.lead?.phoneNumber).filter(Boolean);
+    // Attach latest order (prioritizing open DRAFT if Sales already re-submitted) and check open approvals
+    const leadIds = Array.from(new Set(requests.map((r) => r.leadId).filter(Boolean)));
+    const phoneNumbers = Array.from(new Set(requests.map((r) => r.lead?.phoneNumber).filter(Boolean)));
 
-    const orders = await this.prisma.order.findMany({
-      where: {
-        OR: [
-          { customer: { convertedFromId: { in: leadIds } } },
-          ...leadIds.map((lid) => ({ notes: { contains: lid } })),
-          ...(phoneNumbers.length > 0 ? [{ customer: { phoneNumber: { in: phoneNumbers } } }] : []),
-        ],
-      },
-      orderBy: { createdAt: 'desc' },
-      include: {
-        customer: true,
-        items: {
-          include: {
-            product: { select: { id: true, sku: true, name: true, sellingPrice: true } },
-          },
-        },
-      },
+    const [orders, openApprovals] = await Promise.all([
+      leadIds.length > 0
+        ? this.prisma.order.findMany({
+            where: {
+              OR: [
+                { customer: { convertedFromId: { in: leadIds } } },
+                ...leadIds.map((lid) => ({ notes: { contains: lid } })),
+                ...(phoneNumbers.length > 0 ? [{ customer: { phoneNumber: { in: phoneNumbers } } }] : []),
+              ],
+            },
+            orderBy: { createdAt: 'desc' },
+            include: {
+              customer: true,
+              createdBy: {
+                select: { id: true, employeeCode: true, firstName: true, lastName: true, role: true },
+              },
+              shipment: {
+                select: { status: true, trackingAwb: true },
+              },
+              items: {
+                include: {
+                  product: {
+                    select: {
+                      id: true,
+                      sku: true,
+                      name: true,
+                      dosageForm: true,
+                      mrpPrice: true,
+                      sellingPrice: true,
+                      targetDisease: true,
+                      gstRate: true,
+                    },
+                  },
+                },
+              },
+            },
+          })
+        : Promise.resolve([]),
+      leadIds.length > 0 && this.prisma.approvalRequest?.findMany
+        ? this.prisma.approvalRequest.findMany({
+            where: { leadId: { in: leadIds }, decision: null },
+            orderBy: { createdAt: 'desc' },
+            select: { id: true, leadId: true, officerNotes: true, createdAt: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const openApprovalByLeadId = new Map<string, any>();
+    for (const oa of openApprovals) {
+      if (oa.leadId && !openApprovalByLeadId.has(oa.leadId)) {
+        openApprovalByLeadId.set(oa.leadId, oa);
+      }
+    }
+
+    // Prioritize active DRAFT / CONFIRMED orders ahead of older CANCELLED orders
+    const prioritizedOrders = [...orders].sort((a, b) => {
+      const rank = (st: OrderStatus) =>
+        st === OrderStatus.DRAFT ? 0 : st === OrderStatus.CONFIRMED ? 1 : 2;
+      const diff = rank(a.status) - rank(b.status);
+      if (diff !== 0) return diff;
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
     });
 
     const ordersByLeadId = new Map<string, any>();
-    for (const o of orders) {
+    for (const o of prioritizedOrders) {
       if (o.customer?.convertedFromId && !ordersByLeadId.has(o.customer.convertedFromId)) {
         ordersByLeadId.set(o.customer.convertedFromId, o);
       }
@@ -1432,10 +1519,19 @@ export class ApprovalsService {
       }
     }
 
-    const enriched = requests.map((req) => ({
-      ...req,
-      order: ordersByLeadId.get(req.leadId) || null,
-    }));
+    const enriched = requests.map((req) => {
+      const openReq = req.leadId ? openApprovalByLeadId.get(req.leadId) || null : null;
+      return {
+        ...req,
+        order: ordersByLeadId.get(req.leadId) || null,
+        openApprovalRequest: openReq,
+        hasPendingResubmission: Boolean(openReq),
+      };
+    });
+
+    const tplState = (savedTemplate as any)?.newState;
+    const activeSheetHeaders: string[] = Array.isArray(tplState?.headers) ? tplState.headers : [];
+    const activeSheetFileName: string | null = tplState?.fileName || null;
 
     return {
       data: enriched,
@@ -1444,8 +1540,467 @@ export class ApprovalsService {
         limit,
         total,
         totalPages: Math.ceil(total / limit),
+        activeSheetHeaders,
+        activeSheetFileName,
       },
     };
+  }
+
+  /**
+   * Re-Approve an order directly from Confirm Sheet (Verification Follow-ups):
+   * Atomically saves all edited client/address/pincode/product/price details to Customer + Lead + Order,
+   * promotes open DRAFT or creates a fresh CONFIRMED order (preserving the booking Salesperson as createdById),
+   * closes any open ApprovalRequest / logs an APPROVE sign-off, completes the FollowUp, and releases to Billing!
+   */
+  async reapproveFromFollowUp(id: string, dto: ReapproveFollowupDto, user: AuthenticatedUser) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+      throw new NotFoundException(`Invalid approval request ID format: ${id}`);
+    }
+
+    const request = await this.prisma.approvalRequest.findUnique({
+      where: { id },
+      include: {
+        lead: {
+          include: {
+            assignedTo: {
+              select: { id: true, employeeCode: true, firstName: true, lastName: true, role: true },
+            },
+          },
+        },
+        followUp: true,
+      },
+    });
+
+    if (!request || !request.lead) {
+      throw new NotFoundException(`Approval record ${id} not found`);
+    }
+
+    if (!dto.items || dto.items.length === 0) {
+      throw new BadRequestException('Please prescribe at least one formulation item before approving.');
+    }
+
+    const cleanName = dto.customerName.trim();
+    const cleanPhone = dto.phoneNumber.replace(/\D/g, '').slice(-10) || dto.phoneNumber.trim();
+    const cleanAlt = dto.alternatePhone?.trim() || null;
+    const cleanAddr = dto.shippingAddress.trim();
+    const cleanCity = dto.city.trim();
+    const cleanState = dto.state?.trim() || 'Gujarat';
+    const cleanPin = dto.pincode?.trim() || null;
+
+    // Fetch active GST configuration
+    const gstConfigRow = this.prisma.billingTaxConfig?.findFirst
+      ? await this.prisma.billingTaxConfig.findFirst({ orderBy: { updatedAt: 'desc' } })
+      : null;
+    const gstCfg = gstConfigRow
+      ? {
+          gstMode: gstConfigRow.gstMode as GstModeType,
+          defaultGstRate: Number(gstConfigRow.defaultGstRate),
+          overrideProductGst: Boolean(gstConfigRow.overrideProductGst),
+          roundOffEnabled: Boolean(gstConfigRow.roundOffEnabled),
+          companyState: gstConfigRow.companyState || 'Gujarat',
+        }
+      : {
+          gstMode: GstCalculationMode.INCLUSIVE as GstModeType,
+          defaultGstRate: 12,
+          overrideProductGst: false,
+          roundOffEnabled: true,
+          companyState: 'Gujarat',
+        };
+
+    const year = new Date().getFullYear();
+    const orderPrefix = `MEL-ORD-${year}-`;
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      // Guard against double-approving a lead that already has an active CONFIRMED/billed order
+      const existingLeadOrders = await tx.order.findMany({
+        where: {
+          OR: [
+            { notes: { contains: `[LEAD:${request.leadId}]` } },
+            { customer: { convertedFromId: request.leadId } },
+            ...(cleanPhone ? [{ customer: { phoneNumber: cleanPhone } }] : []),
+          ],
+        },
+        orderBy: { createdAt: 'desc' },
+        include: {
+          customer: true,
+        },
+      });
+
+      const activeConfirmedOrder = existingLeadOrders.find(
+        (o) =>
+          (o.notes?.includes(`[LEAD:${request.leadId}]`) || o.customer?.convertedFromId === request.leadId) &&
+          (o.status === OrderStatus.CONFIRMED ||
+            o.status === OrderStatus.PROCESSING ||
+            o.status === OrderStatus.SHIPPED ||
+            o.status === OrderStatus.DELIVERED),
+      );
+      if (
+        (request.lead.status === LeadStatus.APPROVED || request.lead.status === LeadStatus.CONVERTED) &&
+        activeConfirmedOrder
+      ) {
+        throw new ConflictException(
+          `Lead ${request.lead.leadCode} is already approved (${activeConfirmedOrder.orderNumber}) and sent to Billing.`,
+        );
+      }
+
+      const existingDraftOrder = existingLeadOrders.find(
+        (o) =>
+          o.status === OrderStatus.DRAFT &&
+          (o.notes?.includes(`[LEAD:${request.leadId}]`) || o.customer?.convertedFromId === request.leadId),
+      );
+      const previousOrder = existingDraftOrder || existingLeadOrders[0] || null;
+
+      // 1. Resolve & update Customer with ALL edited client details
+      let customer =
+        previousOrder?.customer ||
+        (await tx.customer.findFirst({
+          where: {
+            OR: [
+              { convertedFromId: request.leadId },
+              { phoneNumber: cleanPhone },
+              { phoneNumber: `+91${cleanPhone}` },
+              { phoneNumber: request.lead.phoneNumber },
+            ],
+          },
+        }));
+
+      if (customer) {
+        let safePhoneToUpdate: string | undefined = undefined;
+        if (cleanPhone && cleanPhone !== customer.phoneNumber) {
+          const conflicting = await tx.customer.findFirst({
+            where: { phoneNumber: cleanPhone, id: { not: customer.id } },
+            select: { id: true, fullName: true },
+          });
+          if (conflicting) {
+            throw new ConflictException(
+              `Mobile number ${cleanPhone} is already registered to another customer (${conflicting.fullName || conflicting.id}).`,
+            );
+          }
+          safePhoneToUpdate = cleanPhone;
+        }
+        customer = await tx.customer.update({
+          where: { id: customer.id },
+          data: {
+            fullName: cleanName.slice(0, 150),
+            phoneNumber: safePhoneToUpdate,
+            alternatePhone: cleanAlt ? cleanAlt.slice(0, 20) : null,
+            address: cleanAddr.slice(0, 500),
+            city: cleanCity.slice(0, 100),
+            state: cleanState.slice(0, 100),
+            pincode: cleanPin ? cleanPin.slice(0, 10) : null,
+          },
+        });
+      } else {
+        const custCount = await tx.customer.count();
+        const ts = Date.now().toString().slice(-4);
+        customer = await tx.customer.create({
+          data: {
+            customerCode: `MEL-CUST-${String(custCount + 1).padStart(4, '0')}-${ts}`,
+            fullName: cleanName.slice(0, 150),
+            phoneNumber: cleanPhone.slice(0, 20),
+            alternatePhone: cleanAlt ? cleanAlt.slice(0, 20) : null,
+            address: cleanAddr.slice(0, 500),
+            city: cleanCity.slice(0, 100),
+            state: cleanState.slice(0, 100),
+            pincode: cleanPin ? cleanPin.slice(0, 10) : null,
+            convertedFromId: request.leadId,
+          },
+        });
+      }
+
+      // 2. Sync ALL edited details onto Lead and mark APPROVED
+      await tx.lead.update({
+        where: { id: request.leadId },
+        data: {
+          customerName: cleanName.slice(0, 150),
+          phoneNumber: cleanPhone.slice(0, 20),
+          alternatePhone: cleanAlt ? cleanAlt.slice(0, 20) : null,
+          address: cleanAddr.slice(0, 500),
+          city: cleanCity.slice(0, 100),
+          state: cleanState.slice(0, 100),
+          status: LeadStatus.APPROVED,
+        },
+      });
+
+      // 3. Resolve all product items & compute exact GST breakdown using updated customer state
+      const isUuid = (str: string) =>
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(str);
+      let subtotal = 0;
+      const rawLines: Array<{
+        productId: string;
+        quantity: number;
+        unitPrice: number;
+        totalPrice: number;
+        mrpPrice: number;
+        gstRate: number;
+        productName: string;
+      }> = [];
+
+      for (const itemDto of dto.items) {
+        let product = isUuid(itemDto.productId)
+          ? await tx.product.findUnique({ where: { id: itemDto.productId } })
+          : await tx.product.findFirst({ where: { sku: itemDto.productId } });
+
+        if (!product && /^MEL-[A-Z0-9-]+$/i.test(itemDto.productId)) {
+          let defaultCategory = await tx.productCategory.findFirst();
+          if (!defaultCategory) {
+            defaultCategory = await tx.productCategory.create({
+              data: { name: 'Ayurvedic Formulations', description: 'Standard Formulations' },
+            });
+          }
+          product = await tx.product.create({
+            data: {
+              sku: itemDto.productId,
+              name: itemDto.dosageInstructions?.replace(/^Prescribed for /, '') || 'Ayurvedic Formulation',
+              sellingPrice: itemDto.unitPrice || 1850,
+              mrpPrice: (itemDto.unitPrice || 1850) * 1.25,
+              categoryId: defaultCategory.id,
+              isActive: true,
+            },
+          });
+        }
+
+        if (!product) {
+          throw new NotFoundException(`Product with ID ${itemDto.productId} not found`);
+        }
+
+        const unitPrice =
+          itemDto.unitPrice !== undefined && itemDto.unitPrice !== null
+            ? Number(itemDto.unitPrice)
+            : Number(product.sellingPrice);
+        const lineTotal = Number((unitPrice * itemDto.quantity).toFixed(2));
+        subtotal += lineTotal;
+        rawLines.push({
+          productId: product.id,
+          quantity: itemDto.quantity,
+          unitPrice,
+          totalPrice: lineTotal,
+          mrpPrice: Number(product.mrpPrice || unitPrice),
+          gstRate: product.gstRate !== undefined && product.gstRate !== null ? Number(product.gstRate) : 12.0,
+          productName: product.name,
+        });
+      }
+
+      subtotal = Number(subtotal.toFixed(2));
+      const discountAmount = Math.min(subtotal, Math.max(0, Number(dto.discountAmount || 0)));
+      const isIntraState = cleanState
+        .toLowerCase()
+        .includes((gstCfg.companyState || 'Gujarat').trim().toLowerCase());
+      const calc = calculateMultiItemGstBreakdown(rawLines, {
+        discountAmount,
+        gstMode: gstCfg.gstMode,
+        overrideGstRate: gstCfg.overrideProductGst ? gstCfg.defaultGstRate : undefined,
+        isIntraState,
+        roundOffEnabled: gstCfg.roundOffEnabled,
+      });
+
+      const orderItemsCreate = rawLines.map((line, idx) => ({
+        productId: line.productId,
+        quantity: line.quantity,
+        unitPrice: line.unitPrice,
+        totalPrice: line.totalPrice,
+        gstRate: calc.items[idx]?.gstRate ?? line.gstRate,
+        taxableAmount: calc.items[idx]?.taxableAmount ?? line.totalPrice,
+        gstAmount: calc.items[idx]?.lineTaxAmount ?? 0,
+      }));
+
+      // Preserve the original Salesperson as createdById (NEVER credit the Approval Officer!)
+      const bookingSalespersonId =
+        request.lead.assignedToId ||
+        request.followUp?.assignedToId ||
+        previousOrder?.createdById ||
+        user.id;
+
+      const composedNotes = [
+        dto.notes?.trim(),
+        `[LEAD:${request.leadId}] [LEAD_CUSTOMER:${cleanName}]`,
+        `[APPROVED FROM CONFIRM SHEET by ${user.employeeCode}]`,
+      ]
+        .filter(Boolean)
+        .join(' | ');
+
+      let confirmedOrder: any;
+      if (existingDraftOrder) {
+        if (tx.orderItem?.deleteMany) {
+          await tx.orderItem.deleteMany({ where: { orderId: existingDraftOrder.id } });
+        }
+        confirmedOrder = await tx.order.update({
+          where: { id: existingDraftOrder.id },
+          data: {
+            customerId: customer.id,
+            status: OrderStatus.CONFIRMED,
+            subtotal,
+            discountAmount,
+            taxAmount: calc.totalTax,
+            totalAmount: calc.grandTotal,
+            gstMode: gstCfg.gstMode as GstCalculationMode,
+            appliedGstRate: calc.effectiveGstRate,
+            paymentMode: dto.paymentMode || PaymentMode.CASH_ON_DELIVERY,
+            paymentStatus: PaymentStatus.PENDING,
+            notes: composedNotes,
+            items: { create: orderItemsCreate },
+          },
+          include: {
+            customer: true,
+            items: { include: { product: true } },
+            createdBy: { select: { id: true, employeeCode: true, firstName: true, lastName: true, role: true } },
+          },
+        });
+      } else {
+        // Generate next sequential order number safely
+        const recentOrders = await tx.order.findMany({
+          where: { orderNumber: { startsWith: orderPrefix } },
+          select: { orderNumber: true },
+          orderBy: { orderNumber: 'desc' },
+          take: 30,
+        });
+        let maxNum = 0;
+        for (const ro of recentOrders) {
+          const tail = ro.orderNumber.replace(orderPrefix, '').replace(/\D/g, '');
+          const n = parseInt(tail, 10);
+          if (!isNaN(n) && n > maxNum) maxNum = n;
+        }
+        const newOrderNumber = `${orderPrefix}${String(maxNum + 1).padStart(5, '0')}`;
+
+        confirmedOrder = await tx.order.create({
+          data: {
+            orderNumber: newOrderNumber,
+            customerId: customer.id,
+            createdById: bookingSalespersonId,
+            status: OrderStatus.CONFIRMED,
+            subtotal,
+            discountAmount,
+            taxAmount: calc.totalTax,
+            totalAmount: calc.grandTotal,
+            gstMode: gstCfg.gstMode as GstCalculationMode,
+            appliedGstRate: calc.effectiveGstRate,
+            paymentMode: dto.paymentMode || PaymentMode.CASH_ON_DELIVERY,
+            paymentStatus: PaymentStatus.PENDING,
+            notes: composedNotes,
+            items: { create: orderItemsCreate },
+          },
+          include: {
+            customer: true,
+            items: { include: { product: true } },
+            createdBy: { select: { id: true, employeeCode: true, firstName: true, lastName: true, role: true } },
+          },
+        });
+      }
+
+      // 4. Close any open ApprovalRequest for this lead as APPROVE, or log an APPROVE record
+      const openApprovalReqs = await tx.approvalRequest.findMany({
+        where: { leadId: request.leadId, decision: null },
+        select: { id: true },
+      });
+      const officerRemarks =
+        dto.officerNotes?.trim() ||
+        `Recovered & approved from Confirm Sheet by ${user.employeeCode} (Order ${confirmedOrder.orderNumber}, ₹${calc.grandTotal})`;
+
+      if (openApprovalReqs.length > 0) {
+        await tx.approvalRequest.updateMany({
+          where: { leadId: request.leadId, decision: null },
+          data: {
+            decision: ApprovalDecision.APPROVE,
+            decisionReason: 'CLINICAL_VERIFIED_PRICING_CLEARED',
+            officerNotes: officerRemarks,
+            officerId: user.id,
+            decidedAt: new Date(),
+          },
+        });
+      } else {
+        await tx.approvalRequest.create({
+          data: {
+            leadId: request.leadId,
+            officerId: user.id,
+            decision: ApprovalDecision.APPROVE,
+            decisionReason: 'CLINICAL_VERIFIED_PRICING_CLEARED',
+            officerNotes: officerRemarks,
+            followUpId: request.followUpId || undefined,
+            decidedAt: new Date(),
+          },
+        });
+      }
+
+      // 5. Mark linked FollowUp COMPLETED
+      if (request.followUpId && tx.followUp?.update) {
+        const tag = `[APPROVED FROM CONFIRM SHEET by ${user.employeeCode}: ${confirmedOrder.orderNumber}]`;
+        const baseNotes = (request.followUp?.reminderNotes || '').trim();
+        const maxBase = Math.max(0, 495 - tag.length);
+        const trimmedBase = baseNotes.length > maxBase ? `${baseNotes.slice(0, Math.max(0, maxBase - 1))}…` : baseNotes;
+        const merged = trimmedBase ? `${trimmedBase}\n${tag}` : tag;
+
+        await tx.followUp.update({
+          where: { id: request.followUpId },
+          data: {
+            status: FollowUpStatus.COMPLETED,
+            completedAt: new Date(),
+            reminderNotes: merged.slice(0, 500),
+          },
+        });
+      }
+
+      // 6. Log LeadStatusHistory & AuditLog
+      await tx.leadStatusHistory.create({
+        data: {
+          leadId: request.leadId,
+          fromStatus: request.lead.status,
+          toStatus: LeadStatus.APPROVED,
+          changedById: user.id,
+          reason: `Re-approved from Confirm Sheet by ${user.employeeCode} -> Order ${confirmedOrder.orderNumber} (₹${calc.grandTotal})`,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          userId: user.id,
+          action: 'APPROVAL_REAPPROVED_FROM_CONFIRM_SHEET',
+          entityType: 'ApprovalRequest',
+          entityId: request.id,
+          newState: {
+            leadCode: request.lead.leadCode,
+            orderId: confirmedOrder.id,
+            orderNumber: confirmedOrder.orderNumber,
+            totalAmount: confirmedOrder.totalAmount,
+            customerName: cleanName,
+            approvedBy: user.employeeCode,
+            bookingSalespersonId,
+          },
+        },
+      });
+
+      return {
+        success: true,
+        order: confirmedOrder,
+        leadStatus: LeadStatus.APPROVED,
+        bookingSalespersonId,
+      };
+    });
+
+    // Notify Billing Team and Booking Salesperson
+    try {
+      await this.notificationsService.dispatchToRole(
+        [RoleType.BILLING_EXECUTIVE, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT],
+        {
+          title: 'Order Approved from Confirm Sheet — Ready for GST Billing',
+          message: `Recovered Order ${result.order.orderNumber} for ${cleanName} (₹${Number(result.order.totalAmount).toFixed(2)}) approved by ${user.employeeCode} and released to Billing.`,
+          type: NotificationType.APPROVAL_GRANTED,
+          link: '/billing',
+        },
+      );
+      if (result.bookingSalespersonId && result.bookingSalespersonId !== user.id) {
+        await this.notificationsService.createNotification({
+          userId: result.bookingSalespersonId,
+          title: '✅ Recovered Deal Approved & Sent to Billing!',
+          message: `Lead ${request.lead.leadCode} (${cleanName}) was approved from Confirm Sheet (Order ${result.order.orderNumber}) and moved to Billing.`,
+          type: NotificationType.SUCCESS,
+          link: '/sales/orders',
+        });
+      }
+    } catch (notifErr) {
+      this.logger.warn(`Failed to dispatch confirm-sheet reapproval notifications: ${notifErr}`);
+    }
+
+    return result;
   }
 
   /**

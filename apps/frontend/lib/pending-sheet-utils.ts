@@ -489,8 +489,15 @@ export function resolvePendingSheetCellValue(
       : '—';
   }
   if (key.includes('agent') || key.includes('sales') || key.includes('consultant')) {
-    if (lead.assignedTo) {
-      return `${lead.assignedTo.firstName || ''} ${lead.assignedTo.lastName || ''}`.trim() || lead.assignedTo.employeeCode || '—';
+    const agent = lead.assignedTo || item?.followUp?.assignedTo || order?.createdBy;
+    if (agent) {
+      const first = String(agent.firstName || '').trim();
+      const last = String(agent.lastName || '').trim();
+      const fullName =
+        first && last && first.toLowerCase().endsWith(last.toLowerCase())
+          ? first
+          : [first, last].filter(Boolean).join(' ').trim();
+      return fullName || agent.employeeCode || '—';
     }
     return '—';
   }
@@ -501,7 +508,7 @@ export function resolvePendingSheetCellValue(
     key.includes('client') ||
     key.includes('fullname')
   ) {
-    return lead.customerName || cust.fullName || '—';
+    return cust.fullName || lead.customerName || '—';
   }
   if (key.includes('source') || key === 'channel') {
     return formatLeadSourceLabel(

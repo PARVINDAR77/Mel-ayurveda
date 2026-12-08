@@ -540,11 +540,21 @@ export class OrdersService {
               include: orderInclude,
             });
           } else {
+            const isAdminOrApprover =
+              user.role === RoleType.APPROVAL_OFFICER ||
+              user.role === RoleType.PENDING_REVIEWER ||
+              user.role === RoleType.SUPER_ADMIN ||
+              user.role === RoleType.MANAGEMENT;
+            const orderOwnerId =
+              isAdminOrApprover && leadRecord?.assignedToId
+                ? leadRecord.assignedToId
+                : user.id;
+
             order = await tx.order.create({
               data: {
                 orderNumber: generatedOrderNumber,
                 customerId: customer.id,
-                createdById: user.id,
+                createdById: orderOwnerId,
                 status: OrderStatus.DRAFT,
                 subtotal: Number(subtotal.toFixed(2)),
                 discountAmount: Number(discountAmount.toFixed(2)),
@@ -1402,40 +1412,80 @@ export class OrdersService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      // 1. If customer info or address updated
+      // 1. If customer info or address updated, persist to BOTH Customer and linked Lead
+      // so Billing Queue, GST Tax Invoice, Shipping Label, and Confirm Sheet all stay 100% synced!
+      const effectiveCustomerState = dto.state?.trim() || order.customer?.state || 'Gujarat';
       if (
-        dto.customerName ||
-        dto.phoneNumber ||
-        dto.shippingAddress ||
-        dto.city ||
-        dto.state ||
-        dto.pincode ||
-        dto.alternatePhone
+        dto.customerName !== undefined ||
+        dto.phoneNumber !== undefined ||
+        dto.shippingAddress !== undefined ||
+        dto.city !== undefined ||
+        dto.state !== undefined ||
+        dto.pincode !== undefined ||
+        dto.alternatePhone !== undefined
       ) {
         let safePhoneToUpdate: string | undefined = undefined;
         const trimmedPhone = dto.phoneNumber?.trim();
         if (trimmedPhone && trimmedPhone !== order.customer?.phoneNumber) {
           const conflicting = await tx.customer.findFirst({
             where: { phoneNumber: trimmedPhone, id: { not: order.customerId } },
-            select: { id: true },
+            select: { id: true, fullName: true },
           });
-          if (!conflicting) {
-            safePhoneToUpdate = trimmedPhone;
+          if (conflicting) {
+            throw new ConflictException(
+              `Mobile number ${trimmedPhone} is already registered to another customer (${conflicting.fullName || conflicting.id}).`,
+            );
           }
+          safePhoneToUpdate = trimmedPhone;
         }
+
+        const cleanName = dto.customerName?.trim() || undefined;
+        const cleanAlt =
+          dto.alternatePhone !== undefined
+            ? dto.alternatePhone.trim() || null
+            : undefined;
+        const cleanAddr = dto.shippingAddress?.trim() || undefined;
+        const cleanCity = dto.city?.trim() || undefined;
+        const cleanState = dto.state?.trim() || undefined;
+        const cleanPin =
+          dto.pincode !== undefined
+            ? dto.pincode.trim() || null
+            : undefined;
 
         await tx.customer.update({
           where: { id: order.customerId },
           data: {
-            fullName: dto.customerName?.trim() || undefined,
+            fullName: cleanName,
             phoneNumber: safePhoneToUpdate,
-            alternatePhone: dto.alternatePhone?.trim() || undefined,
-            address: dto.shippingAddress?.trim() || undefined,
-            city: dto.city?.trim() || undefined,
-            state: dto.state?.trim() || undefined,
-            pincode: dto.pincode?.trim() || undefined,
+            ...(cleanAlt !== undefined ? { alternatePhone: cleanAlt } : {}),
+            address: cleanAddr,
+            city: cleanCity,
+            state: cleanState,
+            ...(cleanPin !== undefined ? { pincode: cleanPin } : {}),
           },
         });
+
+        // Sync edited client details onto linked Lead as well so Approval/Billing never revert to stale lead data
+        const taggedLeadMatch = order.notes?.match(/\[LEAD:([0-9a-f-]{36})\]/i);
+        const linkedLeadId = taggedLeadMatch?.[1] || order.customer?.convertedFromId || null;
+        if (linkedLeadId && tx.lead?.update) {
+          const leadUpdateData: Record<string, any> = {};
+          if (cleanName) leadUpdateData.customerName = cleanName.slice(0, 150);
+          if (safePhoneToUpdate) leadUpdateData.phoneNumber = safePhoneToUpdate.slice(0, 20);
+          if (cleanAlt !== undefined) leadUpdateData.alternatePhone = cleanAlt ? cleanAlt.slice(0, 20) : null;
+          if (cleanAddr) leadUpdateData.address = cleanAddr.slice(0, 500);
+          if (cleanCity) leadUpdateData.city = cleanCity.slice(0, 100);
+          if (cleanState) leadUpdateData.state = cleanState.slice(0, 100);
+
+          if (Object.keys(leadUpdateData).length > 0) {
+            await tx.lead
+              .update({
+                where: { id: linkedLeadId },
+                data: leadUpdateData,
+              })
+              .catch(() => {});
+          }
+        }
       }
 
       // 2. If items updated, recalculate financial totals
@@ -1512,11 +1562,14 @@ export class OrdersService {
         discountAmount = Math.min(subtotal, discountAmount);
         const gstCfg = await this.getActiveGstConfig();
         const activeMode = ((order as any).gstMode as GstModeType | undefined) || (gstCfg.gstMode as GstModeType);
+        const isIntraState = effectiveCustomerState
+          .toLowerCase()
+          .includes((gstCfg.companyState || 'Gujarat').trim().toLowerCase());
         const calc = calculateMultiItemGstBreakdown(rawUpdateLines, {
           discountAmount,
           gstMode: activeMode,
           overrideGstRate: gstCfg.overrideProductGst ? gstCfg.defaultGstRate : undefined,
-          isIntraState: true,
+          isIntraState,
           roundOffEnabled: gstCfg.roundOffEnabled,
         });
 
@@ -1543,26 +1596,38 @@ export class OrdersService {
           (order as any).appliedGstRate !== undefined
             ? Number((order as any).appliedGstRate)
             : gstCfg.defaultGstRate;
+        const isIntraState = effectiveCustomerState
+          .toLowerCase()
+          .includes((gstCfg.companyState || 'Gujarat').trim().toLowerCase());
         const calc = calculateGstBreakdown({
           agreedSubtotal: subtotal,
           discountAmount,
           gstMode: activeMode,
           gstRate: activeRate,
-          isIntraState: true,
+          isIntraState,
           roundOffEnabled: gstCfg.roundOffEnabled,
         });
         taxAmount = calc.totalTax;
         totalAmount = calc.grandTotal;
       }
 
-      // 3. Format and append note if approverRemarks or notes provided
+      // 3. Format notes cleanly: sync [LEAD_CUSTOMER:...] tag if name changed, and retain both notes + approverRemarks
       let formattedNotes = order.notes || '';
+      if (dto.customerName?.trim() && formattedNotes.includes('[LEAD_CUSTOMER:')) {
+        formattedNotes = formattedNotes.replace(
+          /\[LEAD_CUSTOMER:[^\]]+\]/g,
+          `[LEAD_CUSTOMER:${dto.customerName.trim()}]`,
+        );
+      }
+      if (dto.notes !== undefined && dto.notes.trim()) {
+        // Keep internal [LEAD:...] / [LEAD_CUSTOMER:...] tags if present while updating human delivery notes
+        const internalTags = (formattedNotes.match(/\[(LEAD|LEAD_CUSTOMER|REFILL_ORDER|EXECUTIVE|FOLLOWUP|RESUBMITTED)[^\]]*\]/g) || []).join(' ');
+        formattedNotes = [dto.notes.trim(), internalTags].filter(Boolean).join(' | ');
+      }
       if (dto.approverRemarks?.trim()) {
         const timestamp = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
         const remarkEntry = `\n[AMENDMENT by ${user.employeeCode} (${user.role}) - ${timestamp}]: ${dto.approverRemarks.trim()}`;
         formattedNotes = formattedNotes ? `${formattedNotes}${remarkEntry}` : remarkEntry.trim();
-      } else if (dto.notes?.trim()) {
-        formattedNotes = dto.notes.trim();
       }
 
       // 4. Update order & lifecycle status transitions if specified

@@ -58,6 +58,7 @@ interface CreateOrderModalProps {
   onClose: () => void;
   lead?: any;
   approvalRequest?: any;
+  approvalMode?: 'PENDING_QUEUE' | 'CONFIRM_SHEET';
   existingOrder?: any;
   resubmitFollowUp?: ResubmitFollowUpContext | null;
   onOrderCreated?: (order: any) => void;
@@ -393,6 +394,7 @@ export function CreateOrderModal({
   onClose,
   lead,
   approvalRequest,
+  approvalMode = 'PENDING_QUEUE',
   existingOrder,
   resubmitFollowUp,
   onOrderCreated,
@@ -400,11 +402,17 @@ export function CreateOrderModal({
 }: CreateOrderModalProps) {
   const { user } = useAuth();
   const isApprovalMode = Boolean(approvalRequest);
+  const isConfirmSheetReapprove =
+    isApprovalMode &&
+    (approvalMode === 'CONFIRM_SHEET' ||
+      (approvalRequest?.decision !== null && approvalRequest?.decision !== undefined));
   const isResubmitMode = Boolean(resubmitFollowUp && !isApprovalMode);
   const effectiveLead = lead || approvalRequest?.lead || null;
   const effectiveExistingOrder = existingOrder || approvalRequest?.order || null;
   const approvalResubBanner = isApprovalMode
-    ? parseResubmissionBanner(approvalRequest?.officerNotes)
+    ? parseResubmissionBanner(
+        approvalRequest?.openApprovalRequest?.officerNotes || approvalRequest?.officerNotes,
+      )
     : null;
 
   // Booking Dossier State
@@ -543,12 +551,6 @@ export function CreateOrderModal({
       setResubmissionNotes('');
     }
 
-    if (user) {
-      const fullName = `${user.firstName || ''} ${user.lastName || ''}`.trim() || 'Sales Consultant';
-      const code = user.employeeCode || 'MEL-SAL-001';
-      setAgentName(`${fullName} (${code})`);
-    }
-
     const cust = effectiveExistingOrder?.customer || {};
     const srcLead = effectiveLead || {};
 
@@ -563,6 +565,39 @@ export function CreateOrderModal({
       }
       return '';
     };
+
+    // Resolve the actual Booking Salesperson (NEVER overwrite with the logged-in Approval Officer's name!)
+    const formatConsultantLabel = (person: any): string => {
+      if (!person) return '';
+      const first = (person.firstName || '').trim();
+      const last = (person.lastName || '').trim();
+      // Prevent repeated surname like "Vaishali Parmar Parmar"
+      const fullName =
+        first && last && first.toLowerCase().endsWith(last.toLowerCase())
+          ? first
+          : [first, last].filter(Boolean).join(' ').trim();
+      const code = (person.employeeCode || '').trim();
+      if (fullName && code) return `${fullName} (${code})`;
+      return fullName || code;
+    };
+
+    const orderCreator = effectiveExistingOrder?.createdBy;
+    const isOrderCreatorApprover =
+      orderCreator?.role === 'APPROVAL_OFFICER' || orderCreator?.role === 'PENDING_REVIEWER';
+    const leadAssignee = srcLead?.assignedTo;
+    const followUpAssignee = approvalRequest?.followUp?.assignedTo;
+    const sheetAgent = pickFromSheet(['agent', 'salesagent', 'salesperson', 'consultant']);
+
+    const resolvedAgentDisplay =
+      (!isOrderCreatorApprover ? formatConsultantLabel(orderCreator) : '') ||
+      formatConsultantLabel(leadAssignee) ||
+      formatConsultantLabel(followUpAssignee) ||
+      sheetAgent ||
+      formatConsultantLabel(orderCreator) ||
+      formatConsultantLabel(user) ||
+      'Sales Consultant';
+
+    setAgentName(resolvedAgentDisplay);
 
     if (effectiveLead || effectiveExistingOrder) {
       const rawPhone =
@@ -817,10 +852,11 @@ export function CreateOrderModal({
       let resData: any = null;
 
       if (isApprovalMode && approvalRequest?.id) {
-        // CONFIRMATION TEAM FLOW:
-        // 1. Update existing DRAFT order (or create if lead had no order yet) — ZERO duplicate orders!
-        if (effectiveExistingOrder?.id && effectiveExistingOrder.status === 'DRAFT') {
-          const updRes = await apiClient.patch(`/orders/${effectiveExistingOrder.id}`, {
+        if (isConfirmSheetReapprove) {
+          // CONFIRM SHEET RE-APPROVAL FLOW:
+          // Atomically saves all edited client/address/pincode/item/price details to Customer + Lead + CONFIRMED Order,
+          // preserves Booking Salesperson as createdById, closes FollowUp & any open ApprovalRequest, and sends to Billing!
+          const reappRes = await apiClient.post(`/approvals/${approvalRequest.id}/reapprove-followup`, {
             customerName: customerName.trim(),
             phoneNumber: cleanPhone,
             alternatePhone: alternatePhone.trim() || undefined,
@@ -829,49 +865,74 @@ export function CreateOrderModal({
             state: state.trim() || 'Gujarat',
             pincode: pincode.trim() || undefined,
             paymentMode,
-            approverRemarks: `Verified & approved by ${user?.employeeCode || 'Confirmation Team'}${
-              notes.trim() ? ` — ${notes.trim()}` : ''
-            }`,
+            discountAmount: 0,
+            notes: notes.trim() || undefined,
+            officerNotes:
+              notes.trim() ||
+              `Verified & approved from Confirm Sheet by ${user?.employeeCode || 'Confirmation Team'}.`,
             items: mappedItems,
           });
-          resData = updRes.data?.data || updRes.data || effectiveExistingOrder;
-        } else if (!effectiveExistingOrder?.id) {
-          const draftRes = await apiClient.post('/orders/draft', {
-            leadId: effectiveLead?.id || undefined,
-            customerName: customerName.trim(),
-            phoneNumber: cleanPhone,
-            alternatePhone: alternatePhone.trim() || undefined,
-            shippingAddress: shippingAddress.trim(),
-            city: city.trim(),
-            state: state.trim() || 'Gujarat',
-            pincode: pincode.trim() || undefined,
-            paymentMode,
-            notes: [
-              notes.trim(),
-              `Booking Date: ${orderDate}`,
-              `Verified By: ${agentName}`,
-            ]
-              .filter(Boolean)
-              .join(' | '),
-            items: mappedItems,
-          });
-          resData = draftRes.data?.data || draftRes.data;
+          resData = reappRes.data?.order || reappRes.data || effectiveExistingOrder;
         } else {
-          resData = effectiveExistingOrder;
-        }
+          // PENDING SHEET CONFIRMATION TEAM FLOW:
+          // 1. Update existing DRAFT order (or create a fresh DRAFT order if missing / previously cancelled)
+          // Always sync edited client details + reset stale header discountAmount to 0 so Bill matches exact edited prices!
+          if (effectiveExistingOrder?.id && effectiveExistingOrder.status === 'DRAFT') {
+            const updRes = await apiClient.patch(`/orders/${effectiveExistingOrder.id}`, {
+              customerName: customerName.trim(),
+              phoneNumber: cleanPhone,
+              alternatePhone: alternatePhone.trim() || undefined,
+              shippingAddress: shippingAddress.trim(),
+              city: city.trim(),
+              state: state.trim() || 'Gujarat',
+              pincode: pincode.trim() || undefined,
+              paymentMode,
+              discountAmount: 0,
+              notes: notes.trim() || undefined,
+              approverRemarks: `Verified & approved by ${user?.employeeCode || 'Confirmation Team'}${
+                notes.trim() ? ` — ${notes.trim()}` : ''
+              }`,
+              items: mappedItems,
+            });
+            resData = updRes.data?.data || updRes.data || effectiveExistingOrder;
+          } else {
+            const draftRes = await apiClient.post('/orders/draft', {
+              leadId: effectiveLead?.id || undefined,
+              customerName: customerName.trim(),
+              phoneNumber: cleanPhone,
+              alternatePhone: alternatePhone.trim() || undefined,
+              shippingAddress: shippingAddress.trim(),
+              city: city.trim(),
+              state: state.trim() || 'Gujarat',
+              pincode: pincode.trim() || undefined,
+              paymentMode,
+              discountAmount: 0,
+              notes: [
+                notes.trim(),
+                `Booking Date: ${orderDate}`,
+                `Booking Agent: ${agentName}`,
+                `Verified By: ${user?.employeeCode || 'Confirmation Team'}`,
+              ]
+                .filter(Boolean)
+                .join(' | '),
+              items: mappedItems,
+            });
+            resData = draftRes.data?.data || draftRes.data;
+          }
 
-        // 2. Claim if unclaimed, then execute APPROVE decision (promotes DRAFT -> CONFIRMED in Billing Queue)
-        if (!approvalRequest.officerId) {
-          await apiClient.patch(`/approvals/${approvalRequest.id}/claim`, {}).catch(() => {});
-        }
+          // 2. Claim if unclaimed, then execute APPROVE decision (promotes DRAFT -> CONFIRMED in Billing Queue)
+          if (!approvalRequest.officerId) {
+            await apiClient.patch(`/approvals/${approvalRequest.id}/claim`, {}).catch(() => {});
+          }
 
-        await apiClient.post(`/approvals/${approvalRequest.id}/decide`, {
-          decision: 'APPROVE',
-          decisionReason: 'CLINICAL_VERIFIED_PRICING_CLEARED',
-          officerNotes:
-            notes.trim() ||
-            `Order verified and commercially approved for billing by ${user?.employeeCode || 'Confirmation Team'}.`,
-        });
+          await apiClient.post(`/approvals/${approvalRequest.id}/decide`, {
+            decision: 'APPROVE',
+            decisionReason: 'CLINICAL_VERIFIED_PRICING_CLEARED',
+            officerNotes:
+              notes.trim() ||
+              `Order verified and commercially approved for billing by ${user?.employeeCode || 'Confirmation Team'}.`,
+          });
+        }
       } else {
         // SALESPERSON FLOW: Create DRAFT order & send to Panel 03 Confirmation Team FIRST
         const payload: any = {
@@ -1057,10 +1118,10 @@ export function CreateOrderModal({
           </div>
 
           <div className="flex items-center gap-3">
-            {/* Agent Badge in Header */}
+            {/* Agent Badge in Header (Displays the actual Booking Salesperson, NOT the logged-in Approval Officer) */}
             <div className="hidden md:flex items-center gap-2 bg-emerald-800/80 px-3 py-1.5 rounded-xl border border-emerald-700 shadow-xs">
               <div className="w-6 h-6 rounded-full bg-emerald-600 text-[10px] font-bold flex items-center justify-center text-white ring-1 ring-emerald-400">
-                {user?.firstName?.[0] || 'A'}
+                {(agentName?.trim()?.[0] || user?.firstName?.[0] || 'S').toUpperCase()}
               </div>
               <div className="text-right">
                 <span className="text-[9px] text-emerald-300 block leading-none uppercase font-semibold">Booking Consultant</span>

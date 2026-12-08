@@ -541,4 +541,149 @@ describe('OrdersService Unit Tests', () => {
       expect(prisma.inventoryTransaction.create).toHaveBeenCalled();
     });
   });
+
+  describe('updateOrder — Approval Officer Client Edit Sync to Customer + Lead', () => {
+    it('syncs edited customerName, address, city, state, and pincode to BOTH Customer and linked Lead', async () => {
+      const leadUuid = '33333333-3333-4333-8333-333333333333';
+      const mockApprover = {
+        id: 'user-apr-1',
+        employeeCode: 'MEL-APR-001',
+        email: 'aakash@melayurveda.com',
+        firstName: 'Aakash',
+        lastName: 'Panchal',
+        role: RoleType.APPROVAL_OFFICER,
+        isActive: true,
+      };
+      prisma.order.findUnique.mockResolvedValue({
+        id: 'ord-edit-1',
+        orderNumber: 'MEL-ORD-2026-000149',
+        status: OrderStatus.DRAFT,
+        customerId: 'cust-149',
+        subtotal: 1500,
+        discountAmount: 0,
+        taxAmount: 160.71,
+        totalAmount: 1500,
+        notes: `[LEAD:${leadUuid}] [LEAD_CUSTOMER:rajabhai]`,
+        customer: {
+          id: 'cust-149',
+          fullName: 'rajabhai',
+          phoneNumber: '8780203152',
+          state: 'Gujarat',
+          convertedFromId: leadUuid,
+        },
+        items: [],
+      });
+      prisma.customer.findFirst.mockResolvedValue(null);
+      prisma.lead.update.mockResolvedValue({});
+      prisma.order.update.mockResolvedValue({
+        id: 'ord-edit-1',
+        orderNumber: 'MEL-ORD-2026-000149',
+        status: OrderStatus.DRAFT,
+        totalAmount: 1500,
+        customer: { id: 'cust-149', fullName: 'Rajabhai Patel' },
+      });
+
+      await service.updateOrder(
+        'ord-edit-1',
+        {
+          customerName: 'Rajabhai Patel',
+          shippingAddress: 'Derdi Janbai, Lathi Main Road',
+          city: 'Amreli',
+          state: 'Maharashtra',
+          pincode: '365435',
+          approverRemarks: 'Verified corrected client name and shipping address',
+        },
+        mockApprover,
+      );
+
+      expect(prisma.customer.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'cust-149' },
+          data: expect.objectContaining({
+            fullName: 'Rajabhai Patel',
+            address: 'Derdi Janbai, Lathi Main Road',
+            city: 'Amreli',
+            state: 'Maharashtra',
+            pincode: '365435',
+          }),
+        }),
+      );
+      expect(prisma.lead.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: leadUuid },
+          data: expect.objectContaining({
+            customerName: 'Rajabhai Patel',
+            address: 'Derdi Janbai, Lathi Main Road',
+            city: 'Amreli',
+            state: 'Maharashtra',
+          }),
+        }),
+      );
+      expect(prisma.order.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            notes: expect.stringContaining('[LEAD_CUSTOMER:Rajabhai Patel]'),
+          }),
+        }),
+      );
+    });
+
+    it('preserves Lead assigned Salesperson as createdById when Approval Officer creates a draft order', async () => {
+      const mockApprover = {
+        id: 'user-apr-1',
+        employeeCode: 'MEL-APR-001',
+        email: 'aakash@melayurveda.com',
+        firstName: 'Aakash',
+        lastName: 'Panchal',
+        role: RoleType.APPROVAL_OFFICER,
+        isActive: true,
+      };
+      prisma.lead.findUnique.mockResolvedValue({
+        id: 'lead-149',
+        leadCode: 'MEL-LEAD-000149',
+        customerName: 'Rajabhai Patel',
+        phoneNumber: '8780203152',
+        assignedToId: 'sales-vaishali',
+        status: LeadStatus.APPROVAL_REQUESTED,
+      });
+      prisma.customer.findFirst.mockResolvedValue({
+        ...mockCustomer,
+        id: 'cust-149',
+        convertedFromId: 'lead-149',
+      });
+      prisma.customer.update.mockResolvedValue({
+        ...mockCustomer,
+        id: 'cust-149',
+        convertedFromId: 'lead-149',
+      });
+      prisma.product.findMany.mockResolvedValue([mockProduct]);
+      prisma.order.findMany.mockResolvedValue([]);
+      prisma.order.findFirst.mockResolvedValue(null);
+      prisma.order.create.mockResolvedValue({
+        id: 'ord-owned-by-sales',
+        orderNumber: 'MEL-ORD-2026-000900',
+        status: OrderStatus.DRAFT,
+        subtotal: 999,
+        totalAmount: 999,
+      });
+
+      await service.createDraftOrder(
+        {
+          leadId: 'lead-149',
+          customerName: 'Rajabhai Patel',
+          phoneNumber: '8780203152',
+          items: [{ productId: 'prod-1', quantity: 1 }],
+        },
+        mockApprover,
+      );
+
+      expect(prisma.order.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            createdById: 'sales-vaishali',
+          }),
+        }),
+      );
+    });
+  });
 });

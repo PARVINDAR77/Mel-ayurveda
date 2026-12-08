@@ -14,6 +14,7 @@ import { ApprovalQueueQueryDto, ApprovalQueueFilter } from './dto/approval-queue
 import { SubmitApprovalDto } from './dto/submit-approval.dto';
 import { ClientCancelFollowupDto } from './dto/client-cancel-followup.dto';
 import { ImportPendingSheetDto } from './dto/import-pending-sheet.dto';
+import { ReapproveFollowupDto } from './dto/reapprove-followup.dto';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { RoleType } from '@prisma/client';
@@ -166,6 +167,21 @@ export class ApprovalsController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.approvalsService.clientCancelFollowup(id, dto, user);
+  }
+
+  @Post(':id/reapprove-followup')
+  @Roles(RoleType.APPROVAL_OFFICER, RoleType.PENDING_REVIEWER, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({
+    summary:
+      'Re-approve a verification-cancelled/follow-up deal directly from Confirm Sheet, syncing all edited client/order details to Billing',
+  })
+  @ApiResponse({ status: 200, description: 'Order re-approved and released to Billing Queue' })
+  async reapproveFromFollowUp(
+    @Param('id') id: string,
+    @Body() dto: ReapproveFollowupDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.approvalsService.reapproveFromFollowUp(id, dto, user);
   }
 
   @Post(':id/dismiss')

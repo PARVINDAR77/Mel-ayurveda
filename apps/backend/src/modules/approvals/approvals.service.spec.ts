@@ -2,7 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ApprovalsService } from './approvals.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { ApprovalDecision, LeadStatus, RoleType } from '@prisma/client';
+import { ApprovalDecision, FollowUpStatus, LeadStatus, OrderStatus, RoleType } from '@prisma/client';
 import {
   BadRequestException,
   ConflictException,
@@ -53,10 +53,18 @@ describe('ApprovalsService Unit Tests', () => {
       },
       product: {
         findMany: jest.fn().mockResolvedValue([]),
+        findUnique: jest.fn(),
+        findFirst: jest.fn(),
       },
       order: {
         findMany: jest.fn().mockResolvedValue([]),
         create: jest.fn().mockResolvedValue({}),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      orderItem: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      followUp: {
         update: jest.fn().mockResolvedValue({}),
       },
       approvalRequest: {
@@ -628,6 +636,210 @@ describe('ApprovalsService Unit Tests', () => {
           mockOfficer,
         ),
       ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('Approval Client Edit Preservation & Confirm Sheet Re-Approval', () => {
+    it('decideApproval(APPROVE) does NOT revert edited Customer.fullName back to stale Lead.customerName', async () => {
+      prisma.approvalRequest.findUnique.mockResolvedValue({
+        id: 'apr-edit-keep-1',
+        leadId: 'lead-149',
+        officerId: mockOfficer.id,
+        decision: null,
+        lead: {
+          id: 'lead-149',
+          leadCode: 'MEL-LEAD-000149',
+          customerName: 'rajabhai',
+          phoneNumber: '8780203152',
+          status: LeadStatus.APPROVAL_REQUESTED,
+        },
+      });
+      prisma.approvalRequest.update.mockResolvedValue({
+        id: 'apr-edit-keep-1',
+        decision: ApprovalDecision.APPROVE,
+      });
+      prisma.order.findMany.mockResolvedValue([
+        {
+          id: 'ord-draft-149',
+          orderNumber: 'MEL-ORD-2026-000149',
+          status: OrderStatus.DRAFT,
+          customerId: 'cust-149',
+          customer: {
+            id: 'cust-149',
+            fullName: 'Rajabhai Patel', // Edited by Approval Officer right before APPROVE!
+            convertedFromId: 'lead-149',
+          },
+        },
+      ]);
+
+      await service.decideApproval(
+        'apr-edit-keep-1',
+        {
+          decision: ApprovalDecision.APPROVE,
+          officerNotes: 'Verified edited details',
+        },
+        mockOfficer,
+      );
+
+      // Must NOT revert customer.fullName back to 'rajabhai'!
+      expect(prisma.customer.update).not.toHaveBeenCalled();
+      // Should instead sync Lead.customerName forward to 'Rajabhai Patel'
+      expect(prisma.lead.update).toHaveBeenCalledWith({
+        where: { id: 'lead-149' },
+        data: { customerName: 'Rajabhai Patel' },
+      });
+    });
+
+    it('reapproveFromFollowUp saves edits to Customer + Lead, creates CONFIRMED order credited to Salesperson, and completes FollowUp', async () => {
+      const reqUuid = '44444444-4444-4444-8444-444444444444';
+      const leadUuid = '55555555-5555-4555-8555-555555555555';
+      const fuUuid = '66666666-6666-4666-8666-666666666666';
+
+      prisma.approvalRequest.findUnique.mockResolvedValue({
+        id: reqUuid,
+        leadId: leadUuid,
+        followUpId: fuUuid,
+        decision: ApprovalDecision.CANCELLED_FOLLOWUP,
+        lead: {
+          id: leadUuid,
+          leadCode: 'MEL-LEAD-000149',
+          customerName: 'rajabhai',
+          phoneNumber: '8780203152',
+          assignedToId: 'sales-vaishali',
+          status: LeadStatus.FOLLOW_UP_REQUIRED,
+        },
+        followUp: {
+          id: fuUuid,
+          assignedToId: 'sales-vaishali',
+          reminderNotes: '[Approval Officer Cancellation Feedback: OTHER] busy2',
+        },
+      });
+      prisma.order.findMany
+        .mockResolvedValueOnce([
+          {
+            id: 'ord-old-cancel',
+            orderNumber: 'MEL-ORD-2026-000149',
+            status: OrderStatus.CANCELLED,
+            createdById: 'sales-vaishali',
+            customerId: 'cust-149',
+            customer: {
+              id: 'cust-149',
+              fullName: 'rajabhai',
+              phoneNumber: '8780203152',
+              convertedFromId: leadUuid,
+            },
+          },
+        ])
+        .mockResolvedValueOnce([{ orderNumber: 'MEL-ORD-2026-000150' }]);
+      prisma.customer.findFirst.mockResolvedValue(null);
+      prisma.customer.update.mockResolvedValue({
+        id: 'cust-149',
+        fullName: 'Rajabhai Patel',
+        phoneNumber: '8780203152',
+      });
+      prisma.product.findFirst.mockResolvedValue({
+        id: 'prod-sor-1',
+        sku: 'MEL-SKN-SORCR-03',
+        name: 'Sorsiz Cream',
+        mrpPrice: 750,
+        sellingPrice: 580,
+        gstRate: 12,
+      });
+      prisma.order.create.mockResolvedValue({
+        id: 'ord-confirmed-151',
+        orderNumber: 'MEL-ORD-2026-000151',
+        status: OrderStatus.CONFIRMED,
+        totalAmount: 1400,
+      });
+      prisma.approvalRequest.findMany.mockResolvedValue([]);
+
+      const res = await service.reapproveFromFollowUp(
+        reqUuid,
+        {
+          customerName: 'Rajabhai Patel',
+          phoneNumber: '8780203152',
+          shippingAddress: 'Derdi Janbai, Lathi',
+          city: 'Dhasa',
+          state: 'Gujarat',
+          pincode: '365435',
+          items: [{ productId: 'MEL-SKN-SORCR-03', quantity: 2, unitPrice: 700 }],
+        },
+        mockOfficer,
+      );
+
+      expect(res.success).toBe(true);
+      expect(res.order.status).toBe(OrderStatus.CONFIRMED);
+      expect(prisma.customer.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'cust-149' },
+          data: expect.objectContaining({ fullName: 'Rajabhai Patel', pincode: '365435' }),
+        }),
+      );
+      expect(prisma.lead.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: leadUuid },
+          data: expect.objectContaining({
+            customerName: 'Rajabhai Patel',
+            status: LeadStatus.APPROVED,
+          }),
+        }),
+      );
+      // Booking Salesperson preserved as createdById (NOT mockOfficer!)
+      expect(prisma.order.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            createdById: 'sales-vaishali',
+            status: OrderStatus.CONFIRMED,
+          }),
+        }),
+      );
+      expect(prisma.followUp.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: fuUuid },
+          data: expect.objectContaining({ status: FollowUpStatus.COMPLETED }),
+        }),
+      );
+    });
+
+    it('reapproveFromFollowUp blocks double-approval when lead already has a CONFIRMED order', async () => {
+      const reqUuid = '44444444-4444-4444-8444-444444444445';
+      const leadUuid = '55555555-5555-4555-8555-555555555556';
+
+      prisma.approvalRequest.findUnique.mockResolvedValue({
+        id: reqUuid,
+        leadId: leadUuid,
+        decision: ApprovalDecision.CANCELLED_FOLLOWUP,
+        lead: {
+          id: leadUuid,
+          leadCode: 'MEL-LEAD-000149',
+          customerName: 'Rajabhai Patel',
+          phoneNumber: '8780203152',
+          status: LeadStatus.APPROVED,
+        },
+      });
+      prisma.order.findMany.mockResolvedValue([
+        {
+          id: 'ord-already-confirmed',
+          orderNumber: 'MEL-ORD-2026-000151',
+          status: OrderStatus.CONFIRMED,
+          notes: `[LEAD:${leadUuid}]`,
+          customer: { convertedFromId: leadUuid },
+        },
+      ]);
+
+      await expect(
+        service.reapproveFromFollowUp(
+          reqUuid,
+          {
+            customerName: 'Rajabhai Patel',
+            phoneNumber: '8780203152',
+            shippingAddress: 'Derdi Janbai',
+            city: 'Dhasa',
+            items: [{ productId: 'MEL-SKN-SORCR-03', quantity: 1, unitPrice: 700 }],
+          },
+          mockOfficer,
+        ),
+      ).rejects.toThrow(ConflictException);
     });
   });
 });
