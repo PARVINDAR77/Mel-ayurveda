@@ -579,6 +579,7 @@ export class PendingReviewsService {
         ? (() => {
             const {
               sourceType: _st,
+              customSourceName: _csn,
               sourceId: _sid,
               campaignName: _cn,
               adSetName: _asn,

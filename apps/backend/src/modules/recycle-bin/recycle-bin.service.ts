@@ -380,6 +380,7 @@ export class RecycleBinService implements OnModuleInit, OnModuleDestroy {
             notes: snapshot.notes ?? undefined,
             customerRequirements: snapshot.customerRequirements ?? undefined,
             sourceType: snapshot.sourceType ?? undefined,
+            customSourceName: snapshot.customSourceName ?? undefined,
             campaignId: snapshot.campaignId ?? undefined,
             campaignName: snapshot.campaignName ?? undefined,
             adSetId: snapshot.adSetId ?? undefined,

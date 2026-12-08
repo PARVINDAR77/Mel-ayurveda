@@ -1,4 +1,5 @@
 import { ExcelColumnDef } from './export-excel';
+import { formatLeadSourceLabel } from './lead-source';
 import { getPaymentModeShortLabel } from './payment-mode';
 
 /**
@@ -36,15 +37,14 @@ export const OFFICIAL_SALES_ORDERS_EXPORT_COLUMNS: ExcelColumnDef[] = [
   {
     header: 'Source Of Lead',
     width: 18,
-    accessor: (o: any) => {
-      const src =
-        o.customer?.convertedFrom?.sourceType ||
-        o.customer?.sourceType ||
-        o.customer?.source ||
-        o.sourceType ||
-        'Tele-Sales';
-      return typeof src === 'string' ? src.replace(/_/g, ' ') : 'Tele-Sales';
-    },
+    accessor: (o: any) =>
+      formatLeadSourceLabel(
+        o.customer?.convertedFrom?.sourceType || o.customer?.sourceType || o.sourceType,
+        o.customer?.convertedFrom?.customSourceName || o.customSourceName,
+        o.customer?.convertedFrom?.source?.name ||
+          (typeof o.customer?.source === 'string' ? o.customer.source : o.customer?.source?.name),
+        { fallback: 'Tele-Sales' },
+      ),
   },
   {
     header: 'PAYMENT MODE',
@@ -215,10 +215,10 @@ export const OFFICIAL_SALES_LEADS_EXPORT_COLUMNS: ExcelColumnDef[] = [
   {
     header: 'Source Of Lead',
     width: 18,
-    accessor: (l: any) => {
-      const src = l.source?.name || l.sourceType || 'Inbound Direct';
-      return typeof src === 'string' ? src.replace(/_/g, ' ') : 'Inbound Direct';
-    },
+    accessor: (l: any) =>
+      formatLeadSourceLabel(l.sourceType, l.customSourceName, l.source?.name, {
+        fallback: 'Inbound Direct',
+      }),
   },
   {
     header: 'PAYMENT MODE',

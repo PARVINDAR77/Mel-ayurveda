@@ -168,24 +168,60 @@ export class LeadsService {
       initialStatus = LeadStatus.ASSIGNED;
     }
 
-    // Resolve source type and source ID for Super Admin transparency
+    // Resolve source type, optional custom "Other" source label, and source ID for all creators
+    // (Salespersons can tag the lead's intake channel when creating a lead, while read responses remain strictly sanitized.)
     let resolvedSourceType: LeadSourceType = LeadSourceType.MANUAL;
+    let resolvedCustomSourceName: string | null = null;
     let sourceId: string | null = null;
 
-    if (dto.sourceType && !isSalespersonCreator) {
-      const upperSource = dto.sourceType.toUpperCase();
-      if (upperSource.includes('FACEBOOK')) resolvedSourceType = LeadSourceType.FACEBOOK_ADS;
-      else if (upperSource.includes('INSTAGRAM')) resolvedSourceType = LeadSourceType.INSTAGRAM_ADS;
-      else if (upperSource.includes('GOOGLE')) resolvedSourceType = LeadSourceType.GOOGLE_ADS;
-      else if (upperSource.includes('WHATSAPP')) resolvedSourceType = LeadSourceType.WHATSAPP;
-      else if (upperSource.includes('WEBSITE')) resolvedSourceType = LeadSourceType.WEBSITE;
-      else resolvedSourceType = LeadSourceType.MANUAL;
+    if (dto.sourceType && dto.sourceType.trim()) {
+      const upperSource = dto.sourceType.trim().toUpperCase();
+      if (upperSource.includes('FACEBOOK') || upperSource === 'FB') {
+        resolvedSourceType = LeadSourceType.FACEBOOK_ADS;
+      } else if (upperSource === 'RTO' || upperSource.includes('RTO')) {
+        resolvedSourceType = LeadSourceType.RTO;
+      } else if (upperSource.includes('REFERENCE') || upperSource.includes('REFERRAL')) {
+        resolvedSourceType = LeadSourceType.REFERENCE;
+      } else if (upperSource.includes('RESELL') || upperSource.includes('RECELL')) {
+        resolvedSourceType = LeadSourceType.RESELL;
+      } else if (upperSource.includes('INCOMING')) {
+        resolvedSourceType = LeadSourceType.INCOMING;
+      } else if (upperSource.includes('WHATSAPP') || upperSource === 'WA') {
+        resolvedSourceType = LeadSourceType.WHATSAPP;
+      } else if (upperSource.includes('INSTAGRAM') || upperSource === 'IG') {
+        resolvedSourceType = LeadSourceType.INSTAGRAM_ADS;
+      } else if (upperSource.includes('GOOGLE')) {
+        resolvedSourceType = LeadSourceType.GOOGLE_ADS;
+      } else if (upperSource.includes('WEBSITE') || upperSource === 'WEB') {
+        resolvedSourceType = LeadSourceType.WEBSITE;
+      } else if (upperSource === 'OTHER') {
+        resolvedSourceType = LeadSourceType.OTHER;
+      } else if (upperSource === 'MANUAL') {
+        resolvedSourceType = LeadSourceType.MANUAL;
+      } else {
+        resolvedSourceType = LeadSourceType.OTHER;
+        resolvedCustomSourceName = dto.sourceType.trim().slice(0, 150);
+      }
 
-      const matchedSource = await this.prisma.leadSource.findFirst({
-        where: { sourceType: resolvedSourceType },
-      });
-      if (matchedSource) {
-        sourceId = matchedSource.id;
+      if (resolvedSourceType === LeadSourceType.OTHER) {
+        const trimmedCustom = dto.customSourceName?.trim();
+        if (trimmedCustom) {
+          resolvedCustomSourceName = trimmedCustom.slice(0, 150);
+        }
+        if (!resolvedCustomSourceName) {
+          throw new BadRequestException(
+            'Please specify a custom lead source name when selecting Other',
+          );
+        }
+      }
+
+      if (this.prisma.leadSource?.findFirst) {
+        const matchedSource = await this.prisma.leadSource.findFirst({
+          where: { sourceType: resolvedSourceType },
+        });
+        if (matchedSource) {
+          sourceId = matchedSource.id;
+        }
       }
     }
 
@@ -217,6 +253,14 @@ export class LeadsService {
       }
     }
 
+    const rawPayloadData: Record<string, string> = {};
+    if (dto.inquiryDate && dto.inquiryDate.trim()) {
+      rawPayloadData.inquiryDate = dto.inquiryDate.trim();
+    }
+    if (resolvedCustomSourceName) {
+      rawPayloadData.customSourceName = resolvedCustomSourceName;
+    }
+
     // Database transaction with P2002 retry on leadCode race
     let newLead: any = null;
     for (let attempt = 0; attempt < 4; attempt++) {
@@ -239,12 +283,13 @@ export class LeadsService {
               priority: dto.priority || LeadPriority.NORMAL,
               status: initialStatus,
               sourceType: resolvedSourceType,
+              customSourceName: resolvedCustomSourceName,
               sourceId,
               createdById: creatorId, // Guaranteed authenticated creator!
               assignedToId,
               assignedAt,
               ...(createdAtOverride ? { createdAt: createdAtOverride } : {}),
-              ...(dto.inquiryDate ? { rawPayload: { inquiryDate: dto.inquiryDate.trim() } } : {}),
+              ...(Object.keys(rawPayloadData).length > 0 ? { rawPayload: rawPayloadData } : {}),
             },
             include: {
               assignedTo: {
@@ -735,13 +780,29 @@ export class LeadsService {
 
         // Resolve Source Type
         let sourceType: LeadSourceType = LeadSourceType.MANUAL;
-        const srcStr = String(row.sourceOfLead || '').toUpperCase();
-        if (srcStr.includes('FACEBOOK')) sourceType = LeadSourceType.FACEBOOK_ADS;
-        else if (srcStr.includes('INSTAGRAM')) sourceType = LeadSourceType.INSTAGRAM_ADS;
+        let customSourceName: string | null = null;
+        const rawSourceText = String(row.sourceOfLead || '').trim();
+        const srcStr = rawSourceText.toUpperCase();
+        if (srcStr.includes('FACEBOOK') || srcStr === 'FB') sourceType = LeadSourceType.FACEBOOK_ADS;
+        else if (srcStr === 'RTO' || srcStr.includes('RTO')) sourceType = LeadSourceType.RTO;
+        else if (srcStr.includes('REFERENCE') || srcStr.includes('REFERRAL')) sourceType = LeadSourceType.REFERENCE;
+        else if (srcStr.includes('RESELL') || srcStr.includes('RECELL')) sourceType = LeadSourceType.RESELL;
+        else if (srcStr.includes('INCOMING')) sourceType = LeadSourceType.INCOMING;
+        else if (srcStr.includes('WHATSAPP') || srcStr === 'WA') sourceType = LeadSourceType.WHATSAPP;
+        else if (srcStr.includes('INSTAGRAM') || srcStr === 'IG') sourceType = LeadSourceType.INSTAGRAM_ADS;
         else if (srcStr.includes('GOOGLE')) sourceType = LeadSourceType.GOOGLE_ADS;
-        else if (srcStr.includes('WHATSAPP')) sourceType = LeadSourceType.WHATSAPP;
-        else if (srcStr.includes('WEBSITE') || srcStr.includes('WEB')) sourceType = LeadSourceType.WEBSITE;
-        else if (srcStr.includes('REFERRAL') || srcStr.includes('OTHER')) sourceType = LeadSourceType.OTHER;
+        else if (srcStr.includes('WEBSITE') || srcStr === 'WEB') sourceType = LeadSourceType.WEBSITE;
+        else if (srcStr === 'MANUAL') sourceType = LeadSourceType.MANUAL;
+        else if (rawSourceText) {
+          sourceType = LeadSourceType.OTHER;
+          if (srcStr !== 'OTHER') {
+            const cleanedOther = rawSourceText
+              .replace(/^other\s*[:(-]\s*/i, '')
+              .replace(/\)\s*$/, '')
+              .trim();
+            customSourceName = (cleanedOther || rawSourceText).slice(0, 150);
+          }
+        }
 
         // Resolve Status (check negative NOT / REJECT / LOST BEFORE positive INTEREST!)
         let status: LeadStatus = LeadStatus.NEW;
@@ -774,6 +835,7 @@ export class LeadsService {
             productInterest: row.productInterest || row.disease || 'General Wellness',
             customerRequirements: row.disease ? `Target condition: ${row.disease}` : null,
             sourceType,
+            customSourceName,
             status,
             assignedToId,
             createdAt,

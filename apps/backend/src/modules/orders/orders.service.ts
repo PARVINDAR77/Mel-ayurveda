@@ -412,7 +412,7 @@ export class OrdersService {
           pincode: true,
           convertedFrom: {
             select: {
-              ...(isSalesperson ? {} : { sourceType: true }),
+              ...(isSalesperson ? {} : { sourceType: true, customSourceName: true }),
               productInterest: true,
               alternatePhone: true,
               address: true,
@@ -963,7 +963,7 @@ export class OrdersService {
               pincode: true,
               convertedFrom: {
                 select: {
-                  ...(isSalesperson ? {} : { sourceType: true }),
+                  ...(isSalesperson ? {} : { sourceType: true, customSourceName: true }),
                   productInterest: true,
                   alternatePhone: true,
                   address: true,

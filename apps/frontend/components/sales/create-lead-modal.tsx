@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { apiClient, getErrorMessage } from '../../lib/api-client';
+import { CREATE_LEAD_SOURCE_OPTIONS } from '../../lib/lead-source';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import {
@@ -22,15 +23,6 @@ interface CreateLeadModalProps {
   onLeadCreated: (newLead: any) => void;
 }
 
-const LEAD_SOURCES = [
-  { id: 'FACEBOOK_ADS', label: 'Facebook Ads', icon: '📘', color: 'border-blue-500 bg-blue-50/50 text-blue-900' },
-  { id: 'INSTAGRAM_ADS', label: 'Instagram Ads', icon: '📸', color: 'border-pink-500 bg-pink-50/50 text-pink-900' },
-  { id: 'GOOGLE_ADS', label: 'Google Ads', icon: '🔍', color: 'border-amber-500 bg-amber-50/50 text-amber-900' },
-  { id: 'WHATSAPP', label: 'WhatsApp', icon: '💬', color: 'border-emerald-500 bg-emerald-50/50 text-emerald-900' },
-  { id: 'WEBSITE', label: 'Website Inquiry', icon: '🌐', color: 'border-purple-500 bg-purple-50/50 text-purple-900' },
-  { id: 'MANUAL', label: 'Referral / Direct', icon: '👥', color: 'border-slate-400 bg-slate-50 text-slate-800' },
-];
-
 export function CreateLeadModal({ isOpen, onClose, onLeadCreated }: CreateLeadModalProps) {
   const getIstToday = () =>
     new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
@@ -41,6 +33,7 @@ export function CreateLeadModal({ isOpen, onClose, onLeadCreated }: CreateLeadMo
   const [alternatePhone, setAlternatePhone] = useState('');
   const [reason, setReason] = useState('');
   const [sourceType, setSourceType] = useState('FACEBOOK_ADS');
+  const [customSourceName, setCustomSourceName] = useState('');
   const [city, setCity] = useState('');
   const [state, setState] = useState('Gujarat');
   const [address, setAddress] = useState('');
@@ -56,6 +49,7 @@ export function CreateLeadModal({ isOpen, onClose, onLeadCreated }: CreateLeadMo
       setAlternatePhone('');
       setReason('');
       setSourceType('FACEBOOK_ADS');
+      setCustomSourceName('');
       setCity('');
       setState('Gujarat');
       setAddress('');
@@ -85,6 +79,11 @@ export function CreateLeadModal({ isOpen, onClose, onLeadCreated }: CreateLeadMo
       }
     }
 
+    if (sourceType === 'OTHER' && !customSourceName.trim()) {
+      setError('Please specify a custom lead source name when selecting Other.');
+      return;
+    }
+
     try {
       setIsLoading(true);
       const payload = {
@@ -94,6 +93,7 @@ export function CreateLeadModal({ isOpen, onClose, onLeadCreated }: CreateLeadMo
         notes: reason.trim(),
         customerRequirements: reason.trim(),
         sourceType,
+        customSourceName: sourceType === 'OTHER' ? customSourceName.trim() : undefined,
         inquiryDate,
         city: city.trim() || undefined,
         state: state.trim() || undefined,
@@ -236,31 +236,65 @@ export function CreateLeadModal({ isOpen, onClose, onLeadCreated }: CreateLeadMo
             <p className="text-[11px] text-slate-500 mt-0.5">Captures the clinical reason to assist doctors and closing agents during consultation.</p>
           </div>
 
-          {/* 6. Source of Lead (Selectable Chips) */}
+          {/* 6. Source of Lead (Selectable Chips + Manual "Other" Input) */}
           <div>
             <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">
               Source of Lead <span className="text-red-500">*</span>
             </label>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {LEAD_SOURCES.map((src) => {
+              {CREATE_LEAD_SOURCE_OPTIONS.map((src) => {
                 const isSelected = sourceType === src.id;
+                const isOther = src.id === 'OTHER';
                 return (
                   <button
                     key={src.id}
                     type="button"
-                    onClick={() => setSourceType(src.id)}
+                    onClick={() => {
+                      setSourceType(src.id);
+                      if (src.id !== 'OTHER') {
+                        setCustomSourceName('');
+                      }
+                    }}
                     className={`flex items-center gap-2 p-2.5 rounded-xl border text-xs font-semibold transition-all text-left ${
+                      isOther ? 'col-span-2 sm:col-span-3' : ''
+                    } ${
                       isSelected
                         ? 'border-emerald-700 bg-emerald-50 text-emerald-950 ring-2 ring-emerald-600 shadow-sm'
-                        : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                        : isOther
+                          ? 'border-dashed border-slate-300 bg-slate-50/70 hover:bg-slate-100/80 text-slate-700'
+                          : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
                     }`}
                   >
                     <span className="text-base">{src.icon}</span>
-                    <span className="truncate">{src.label}</span>
+                    <span className="truncate">
+                      {isOther ? 'Other (Add Custom Source Manually)' : src.label}
+                    </span>
                   </button>
                 );
               })}
             </div>
+
+            {sourceType === 'OTHER' && (
+              <div className="mt-2.5 p-3 rounded-xl border border-emerald-200 bg-emerald-50/60 space-y-1.5">
+                <label className="block text-[11px] font-bold text-emerald-950 uppercase tracking-wider">
+                  Specify Custom Lead Source <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={150}
+                  autoFocus
+                  value={customSourceName}
+                  onChange={(e) => setCustomSourceName(e.target.value)}
+                  placeholder="e.g. YouTube, Walk-in Clinic, Newspaper, Exhibition..."
+                  style={{ color: '#0f172a', backgroundColor: '#ffffff' }}
+                  className="w-full px-3 py-2 text-xs bg-white text-slate-900 placeholder:text-slate-400 border border-emerald-300 rounded-lg focus:ring-2 focus:ring-emerald-700 focus:border-emerald-700 font-semibold shadow-2xs"
+                />
+                <p className="text-[11px] text-emerald-800/80">
+                  Saved accurately for Admin reports, Pending Sheet, and Excel exports.
+                </p>
+              </div>
+            )}
           </div>
 
           {/* Location fields */}

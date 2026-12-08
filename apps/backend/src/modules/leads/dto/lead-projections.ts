@@ -5,6 +5,7 @@ import { LeadPriority, LeadStatus, LeadSourceType } from '@prisma/client';
  * STRICT SECURITY INVARIANT: Under no circumstances does this DTO expose:
  * - sourceId
  * - sourceType
+ * - customSourceName
  * - campaignId
  * - campaignName
  * - adSetId
@@ -55,6 +56,7 @@ export function formatLeadForAdmin(lead: any) {
     ...sanitizeLeadForSalesperson(lead),
     sourceId: lead.sourceId,
     sourceType: lead.sourceType,
+    customSourceName: lead.customSourceName || null,
     source: lead.source ? { id: lead.source.id, name: lead.source.name } : null,
     campaignId: lead.campaignId,
     campaignName: lead.campaignName,

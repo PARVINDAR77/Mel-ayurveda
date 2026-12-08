@@ -71,6 +71,15 @@ export class CreateManualLeadDto {
   @IsString()
   sourceType?: string;
 
+  @ApiPropertyOptional({
+    example: 'YouTube Seminar',
+    description: 'Manual custom lead source label when sourceType is OTHER',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  customSourceName?: string;
+
   @ApiPropertyOptional({ example: '2026-11-23', description: 'Date of customer inquiry' })
   @IsOptional()
   @IsString()

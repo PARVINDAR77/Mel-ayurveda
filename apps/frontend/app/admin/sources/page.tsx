@@ -165,6 +165,36 @@ export default function LeadSourcesAdminPage() {
             <MessageCircle className="h-3 w-3" /> WhatsApp Business
           </span>
         );
+      case 'RTO':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-rose-50 text-rose-700 border border-rose-200">
+            <RefreshCw className="h-3 w-3" /> RTO
+          </span>
+        );
+      case 'REFERENCE':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-50 text-amber-800 border border-amber-200">
+            <Share2 className="h-3 w-3" /> Reference
+          </span>
+        );
+      case 'RESELL':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-teal-50 text-teal-700 border border-teal-200">
+            <TrendingUp className="h-3 w-3" /> Resell
+          </span>
+        );
+      case 'INCOMING':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-purple-50 text-purple-700 border border-purple-200">
+            <Radio className="h-3 w-3" /> Incoming
+          </span>
+        );
+      case 'OTHER':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-slate-100 text-slate-800 border border-slate-300">
+            <Layers className="h-3 w-3" /> Other (Custom)
+          </span>
+        );
       case 'MANUAL':
         return (
           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-purple-50 text-purple-700 border border-purple-200">
@@ -440,11 +470,16 @@ export default function LeadSourcesAdminPage() {
               onChange={(e) => setFormData({ ...formData, sourceType: e.target.value })}
               className="block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
             >
-              <option value="FACEBOOK_ADS">Meta / Facebook Ads</option>
-              <option value="INSTAGRAM_ADS">Instagram Ads</option>
-              <option value="GOOGLE_ADS">Google Search & YouTube Ads</option>
-              <option value="WEBSITE">Melayurveda Direct Web Portal</option>
-              <option value="WHATSAPP">WhatsApp Business API Webhook</option>
+              <option value="FACEBOOK_ADS">Facebook Ads</option>
+              <option value="RTO">RTO</option>
+              <option value="REFERENCE">Reference</option>
+              <option value="WHATSAPP">WhatsApp</option>
+              <option value="INCOMING">Incoming</option>
+              <option value="RESELL">Resell</option>
+              <option value="OTHER">Other (Custom Manual Source)</option>
+              <option value="INSTAGRAM_ADS">Instagram Ads (Legacy)</option>
+              <option value="GOOGLE_ADS">Google Ads (Legacy)</option>
+              <option value="WEBSITE">Website Portal (Legacy)</option>
               <option value="MANUAL">Direct Manual Super Admin Intake</option>
             </select>
           </div>

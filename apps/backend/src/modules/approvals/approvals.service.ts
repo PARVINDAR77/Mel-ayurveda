@@ -209,6 +209,7 @@ export class ApprovalsService {
               priority: true,
               status: true,
               sourceType: true,
+              customSourceName: true,
               source: {
                 select: { id: true, name: true },
               },
@@ -356,7 +357,13 @@ export class ApprovalsService {
       const sanitizedLead =
         isSalesperson && r.lead
           ? (() => {
-              const { sourceType: _st, source: _src, rawPayload: _rp, ...leadRest } = r.lead as any;
+              const {
+                sourceType: _st,
+                customSourceName: _csn,
+                source: _src,
+                rawPayload: _rp,
+                ...leadRest
+              } = r.lead as any;
               return leadRest;
             })()
           : r.lead;
@@ -954,6 +961,7 @@ export class ApprovalsService {
         ? (() => {
             const {
               sourceType: _st,
+              customSourceName: _csn,
               sourceId: _sid,
               campaignName: _cn,
               adSetName: _asn,
@@ -1668,14 +1676,35 @@ export class ApprovalsService {
       return new Date();
     };
 
-    const parseSourceType = (raw: string): LeadSourceType => {
-      const s = raw.toLowerCase();
-      if (s.includes('whatsapp') || /\bwa\b/.test(s)) return LeadSourceType.WHATSAPP;
-      if (s.includes('facebook') || /\bfb\b/.test(s)) return LeadSourceType.FACEBOOK_ADS;
-      if (s.includes('insta') || /\big\b/.test(s)) return LeadSourceType.INSTAGRAM_ADS;
-      if (s.includes('google') || /\bgads\b/.test(s)) return LeadSourceType.GOOGLE_ADS;
-      if (s.includes('web') || s.includes('site') || s.includes('shopify')) return LeadSourceType.WEBSITE;
-      return LeadSourceType.MANUAL;
+    const parseSourceMeta = (
+      raw: string,
+    ): { sourceType: LeadSourceType; customSourceName: string | null } => {
+      const trimmed = raw.trim();
+      const s = trimmed.toLowerCase();
+      if (!trimmed) return { sourceType: LeadSourceType.MANUAL, customSourceName: null };
+      if (s.includes('whatsapp') || /\bwa\b/.test(s)) return { sourceType: LeadSourceType.WHATSAPP, customSourceName: null };
+      if (s.includes('facebook') || /\bfb\b/.test(s)) return { sourceType: LeadSourceType.FACEBOOK_ADS, customSourceName: null };
+      if (s === 'rto' || /\brto\b/.test(s)) return { sourceType: LeadSourceType.RTO, customSourceName: null };
+      if (s.includes('reference') || s.includes('referral') || /\bref\b/.test(s)) {
+        return { sourceType: LeadSourceType.REFERENCE, customSourceName: null };
+      }
+      if (s.includes('resell') || s.includes('recell')) return { sourceType: LeadSourceType.RESELL, customSourceName: null };
+      if (s.includes('incoming')) return { sourceType: LeadSourceType.INCOMING, customSourceName: null };
+      if (s.includes('insta') || /\big\b/.test(s)) return { sourceType: LeadSourceType.INSTAGRAM_ADS, customSourceName: null };
+      if (s.includes('google') || /\bgads\b/.test(s)) return { sourceType: LeadSourceType.GOOGLE_ADS, customSourceName: null };
+      if (s.includes('web') || s.includes('site') || s.includes('shopify')) {
+        return { sourceType: LeadSourceType.WEBSITE, customSourceName: null };
+      }
+      if (s === 'manual') return { sourceType: LeadSourceType.MANUAL, customSourceName: null };
+      if (s === 'other') return { sourceType: LeadSourceType.OTHER, customSourceName: null };
+      const cleanedOther = trimmed
+        .replace(/^other\s*[:(-]\s*/i, '')
+        .replace(/\)\s*$/, '')
+        .trim();
+      return {
+        sourceType: LeadSourceType.OTHER,
+        customSourceName: (cleanedOther || trimmed).slice(0, 150),
+      };
     };
 
     const parsePaymentMode = (raw: string): PaymentMode => {
@@ -1831,7 +1860,9 @@ export class ApprovalsService {
       const displayPhone = phoneDigits.length >= 7 ? phoneDigits : rawPhone.slice(0, 20) || 'N/A';
 
       const sourceRaw = pickCell(normalizedCells, ['sourceoflead', 'leadsource', 'source', 'channel']);
-      const sourceType = sourceRaw ? parseSourceType(sourceRaw) : LeadSourceType.MANUAL;
+      const { sourceType, customSourceName } = sourceRaw
+        ? parseSourceMeta(sourceRaw)
+        : { sourceType: LeadSourceType.MANUAL, customSourceName: null };
       const matchedSource = (leadSources || []).find(
         (ls: any) =>
           ls.sourceType === sourceType ||
@@ -1948,6 +1979,7 @@ export class ApprovalsService {
             state: state.slice(0, 100),
             productInterest: diseaseOrProduct.slice(0, 255),
             sourceType,
+            ...(customSourceName ? { customSourceName } : {}),
             ...(matchedSource?.id ? { sourceId: matchedSource.id } : {}),
             notes: `Imported from Excel Sheet: ${fileName} (Row ${rowIdx + 1})${statusRaw ? ` | Excel Status: ${statusRaw}` : ''}`,
             status: finalLeadStatus,

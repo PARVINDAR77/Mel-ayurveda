@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs';
 import { parseCSVToGrid } from './spreadsheet-parser';
 import { getPaymentModeShortLabel } from './payment-mode';
+import { formatLeadSourceLabel } from './lead-source';
 
 export interface ParsedPendingSheet {
   headers: string[];
@@ -503,16 +504,12 @@ export function resolvePendingSheetCellValue(
     return lead.customerName || cust.fullName || '—';
   }
   if (key.includes('source') || key === 'channel') {
-    const rawSrc = lead.source?.name || lead.sourceType || '';
-    if (!rawSrc) return 'Direct / Manual';
-    const upper = String(rawSrc).toUpperCase();
-    if (upper === 'WHATSAPP') return 'WhatsApp';
-    if (upper === 'FACEBOOK_ADS') return 'Facebook Ads';
-    if (upper === 'INSTAGRAM_ADS') return 'Instagram Ads';
-    if (upper === 'GOOGLE_ADS') return 'Google Ads';
-    if (upper === 'WEBSITE') return 'Website';
-    if (upper === 'MANUAL') return 'Direct / Manual';
-    return String(rawSrc).replace(/_/g, ' ');
+    return formatLeadSourceLabel(
+      lead.sourceType,
+      lead.customSourceName || lead.rawPayload?.customSourceName,
+      lead.source?.name,
+      { fallback: 'Direct / Manual' },
+    );
   }
   if (key.includes('almobile') || key.includes('altmobile') || key.includes('alternate')) {
     return lead.alternatePhone || cust.alternatePhone || '—';

@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { Drawer } from '../../../components/ui/drawer';
 import { Badge } from '../../../components/ui/badge';
 import { apiClient, getErrorMessage } from '../../../lib/api-client';
+import { formatLeadSourceLabel } from '../../../lib/lead-source';
 import {
   Phone,
   Mail,
@@ -724,7 +725,9 @@ export function EmployeeActivityDrawer({
                             </div>
                             <span className="text-[11px] text-slate-500 mt-0.5 block">
                               Interest: {lead.productInterest || 'General Consultation'} • Source:{' '}
-                              {lead.sourceType}
+                              {formatLeadSourceLabel(lead.sourceType, lead.customSourceName, lead.source?.name, {
+                                prefixOther: true,
+                              })}
                             </span>
                           </div>
                           <Badge variant="leadStatus">{lead.status}</Badge>

@@ -9,6 +9,7 @@ import { Input } from '../../../components/ui/input';
 import { Modal } from '../../../components/ui/modal';
 import { ExportButton } from '../../../components/ui/export-button';
 import { ExcelColumnDef } from '../../../lib/export-excel';
+import { CREATE_LEAD_SOURCE_OPTIONS, formatLeadSourceLabel } from '../../../lib/lead-source';
 import {
   UserCheck,
   RefreshCw,
@@ -50,6 +51,8 @@ export default function LeadAssignmentsAdminPage() {
     state: 'Gujarat',
     productInterest: 'Artho-Care Ayurvedic Joint Therapy',
     priority: 'NORMAL',
+    sourceType: 'FACEBOOK_ADS',
+    customSourceName: '',
     notes: '',
   });
 
@@ -150,10 +153,18 @@ export default function LeadAssignmentsAdminPage() {
 
   const handleCreateManualLead = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (leadForm.sourceType === 'OTHER' && !leadForm.customSourceName.trim()) {
+      setError('Please specify a custom lead source name when selecting Other.');
+      return;
+    }
     try {
       setIsSubmittingLead(true);
       setError(null);
-      const res = await apiClient.post('/leads/manual', leadForm);
+      const res = await apiClient.post('/leads/manual', {
+        ...leadForm,
+        customSourceName:
+          leadForm.sourceType === 'OTHER' ? leadForm.customSourceName.trim() : undefined,
+      });
       setSuccessMsg(`Customer Lead ${res.data.leadCode} (${res.data.customerName}) created successfully!`);
       setIsAddLeadModalOpen(false);
       setLeadForm({
@@ -163,6 +174,8 @@ export default function LeadAssignmentsAdminPage() {
         state: 'Gujarat',
         productInterest: 'Artho-Care Ayurvedic Joint Therapy',
         priority: 'NORMAL',
+        sourceType: 'FACEBOOK_ADS',
+        customSourceName: '',
         notes: '',
       });
       fetchData();
@@ -248,7 +261,13 @@ export default function LeadAssignmentsAdminPage() {
     { header: 'Phone Number', accessor: 'phoneNumber' },
     { header: 'Location', accessor: (it: any) => [it.city, it.state].filter(Boolean).join(', ') || 'N/A' },
     { header: 'Ailment / Concern', accessor: 'productInterest' },
-    { header: 'Lead Source', accessor: (it: any) => it.source?.name || 'Inbound Direct' },
+    {
+      header: 'Lead Source',
+      accessor: (it: any) =>
+        formatLeadSourceLabel(it.sourceType, it.customSourceName, it.source?.name, {
+          fallback: 'Inbound Direct',
+        }),
+    },
     { header: 'Priority', accessor: 'priority' },
     { header: 'Ingestion Date', accessor: (it: any) => it.createdAt ? new Date(it.createdAt).toLocaleDateString('en-IN') : '' },
   ];
@@ -544,6 +563,61 @@ export default function LeadAssignmentsAdminPage() {
               <option value="URGENT">Urgent (Immediate Purchase Intent)</option>
               <option value="LOW">Low Priority</option>
             </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700">
+              Source of Lead <span className="text-red-500">*</span>
+            </label>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+              {CREATE_LEAD_SOURCE_OPTIONS.map((src) => {
+                const isSelected = leadForm.sourceType === src.id;
+                const isOther = src.id === 'OTHER';
+                return (
+                  <button
+                    key={src.id}
+                    type="button"
+                    onClick={() =>
+                      setLeadForm({
+                        ...leadForm,
+                        sourceType: src.id,
+                        customSourceName: src.id === 'OTHER' ? leadForm.customSourceName : '',
+                      })
+                    }
+                    className={`flex items-center gap-1.5 px-2.5 py-2 rounded-lg border text-xs font-semibold transition-all text-left ${
+                      isOther ? 'col-span-2 sm:col-span-3' : ''
+                    } ${
+                      isSelected
+                        ? 'border-emerald-700 bg-emerald-50 text-emerald-950 ring-1 ring-emerald-600'
+                        : isOther
+                          ? 'border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700'
+                          : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                    }`}
+                  >
+                    <span>{src.icon}</span>
+                    <span className="truncate">
+                      {isOther ? 'Other (Add Custom Source Manually)' : src.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {leadForm.sourceType === 'OTHER' && (
+              <div className="mt-2 p-2.5 rounded-lg border border-emerald-200 bg-emerald-50/60 space-y-1">
+                <label className="block text-[11px] font-bold text-emerald-950 uppercase tracking-wider">
+                  Specify Custom Lead Source <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={150}
+                  value={leadForm.customSourceName}
+                  onChange={(e) => setLeadForm({ ...leadForm, customSourceName: e.target.value })}
+                  placeholder="e.g. YouTube, Walk-in Clinic, Newspaper..."
+                  className="block w-full rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-700"
+                />
+              </div>
+            )}
           </div>
 
           <div className="space-y-1">

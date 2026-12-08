@@ -23,6 +23,9 @@ describe('LeadsService (Bundle 05 Verification)', () => {
               update: jest.fn(),
               count: jest.fn(),
             },
+            leadSource: {
+              findFirst: jest.fn().mockResolvedValue(null),
+            },
             leadAssignment: {
               create: jest.fn(),
             },
@@ -104,6 +107,7 @@ describe('LeadsService (Bundle 05 Verification)', () => {
       // SENSITIVE MARKETING ATTRIBUTES
       sourceId: 'src-meta-1',
       sourceType: LeadSourceType.FACEBOOK_ADS,
+      customSourceName: 'YouTube Seminar',
       campaignId: 'fb_cmp_987654321',
       campaignName: 'JointCare_Ahmedabad_Lookalike_25-55',
       adSetId: 'adset_123',
@@ -122,6 +126,7 @@ describe('LeadsService (Bundle 05 Verification)', () => {
       // CRITICAL ASSERTIONS: Must be completely omitted!
       expect((sanitized as any).sourceId).toBeUndefined();
       expect((sanitized as any).sourceType).toBeUndefined();
+      expect((sanitized as any).customSourceName).toBeUndefined();
       expect((sanitized as any).campaignId).toBeUndefined();
       expect((sanitized as any).campaignName).toBeUndefined();
       expect((sanitized as any).adSetId).toBeUndefined();
@@ -134,6 +139,7 @@ describe('LeadsService (Bundle 05 Verification)', () => {
     it('admin projection should retain full marketing source intelligence', () => {
       const adminDto = formatLeadForAdmin(rawLead);
       expect(adminDto).toHaveProperty('sourceType', LeadSourceType.FACEBOOK_ADS);
+      expect(adminDto).toHaveProperty('customSourceName', 'YouTube Seminar');
       expect(adminDto).toHaveProperty('campaignName', 'JointCare_Ahmedabad_Lookalike_25-55');
       expect(adminDto).toHaveProperty('costPerLead', 245.5);
     });
@@ -229,6 +235,101 @@ describe('LeadsService (Bundle 05 Verification)', () => {
       const createCallArg = (prisma.lead.create as jest.Mock).mock.calls[0][0];
       expect(createCallArg.data.createdAt).toBeUndefined();
       expect(createCallArg.data.rawPayload).toEqual({ inquiryDate: todayIst });
+    });
+  });
+
+  describe('Updated Lead Sources (RTO, Reference, Resell, Incoming) & Manual Other Input', () => {
+    beforeEach(() => {
+      jest.spyOn(prisma.lead, 'findFirst').mockResolvedValue(null);
+      jest.spyOn(prisma.lead, 'findMany').mockResolvedValue([]);
+      jest.spyOn(prisma.lead, 'findUnique').mockResolvedValue(null);
+      (prisma as any).leadSource.findFirst.mockResolvedValue({ id: 'src-matched-1' });
+    });
+
+    it.each([
+      ['RTO', LeadSourceType.RTO],
+      ['REFERENCE', LeadSourceType.REFERENCE],
+      ['RESELL', LeadSourceType.RESELL],
+      ['RECELL', LeadSourceType.RESELL],
+      ['INCOMING', LeadSourceType.INCOMING],
+    ])(
+      'persists %s as %s even when created by a Salesperson while keeping response sanitized',
+      async (inputSource, expectedEnum) => {
+        jest.spyOn(prisma.lead, 'create').mockResolvedValue({
+          id: 'lead-src-1',
+          leadCode: 'MEL-LEAD-000105',
+          customerName: 'Source Test Patient',
+          phoneNumber: '9876540001',
+          status: LeadStatus.ASSIGNED,
+          sourceType: expectedEnum,
+          customSourceName: null,
+          createdAt: new Date(),
+        } as any);
+
+        const created = await service.createManualLead(
+          {
+            customerName: 'Source Test Patient',
+            phoneNumber: '9876540001',
+            sourceType: inputSource,
+          } as any,
+          'rep-1',
+          RoleType.SALESPERSON,
+        );
+
+        const createArg = (prisma.lead.create as jest.Mock).mock.calls[0][0];
+        expect(createArg.data.sourceType).toBe(expectedEnum);
+        expect(createArg.data.customSourceName).toBeNull();
+        expect(createArg.data.sourceId).toBe('src-matched-1');
+        // Privacy invariant preserved on salesperson response
+        expect((created as any).sourceType).toBeUndefined();
+        expect((created as any).customSourceName).toBeUndefined();
+      },
+    );
+
+    it('persists manual customSourceName when sourceType is OTHER', async () => {
+      jest.spyOn(prisma.lead, 'create').mockResolvedValue({
+        id: 'lead-other-1',
+        leadCode: 'MEL-LEAD-000106',
+        customerName: 'Custom Source Patient',
+        phoneNumber: '9876540002',
+        status: LeadStatus.NEW,
+        sourceType: LeadSourceType.OTHER,
+        customSourceName: 'YouTube Seminar',
+        createdAt: new Date(),
+      } as any);
+
+      const created = await service.createManualLead(
+        {
+          customerName: 'Custom Source Patient',
+          phoneNumber: '9876540002',
+          sourceType: 'OTHER',
+          customSourceName: '  YouTube Seminar  ',
+        } as any,
+        'admin-1',
+        RoleType.SUPER_ADMIN,
+      );
+
+      const createArg = (prisma.lead.create as jest.Mock).mock.calls[0][0];
+      expect(createArg.data.sourceType).toBe(LeadSourceType.OTHER);
+      expect(createArg.data.customSourceName).toBe('YouTube Seminar');
+      expect(createArg.data.rawPayload).toEqual({ customSourceName: 'YouTube Seminar' });
+      expect((created as any).sourceType).toBe(LeadSourceType.OTHER);
+      expect((created as any).customSourceName).toBe('YouTube Seminar');
+    });
+
+    it('rejects sourceType OTHER when customSourceName is blank', async () => {
+      await expect(
+        service.createManualLead(
+          {
+            customerName: 'Missing Custom Source',
+            phoneNumber: '9876540003',
+            sourceType: 'OTHER',
+            customSourceName: '   ',
+          } as any,
+          'rep-1',
+          RoleType.SALESPERSON,
+        ),
+      ).rejects.toThrow('Please specify a custom lead source name when selecting Other');
     });
   });
 });

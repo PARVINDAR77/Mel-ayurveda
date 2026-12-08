@@ -110,6 +110,10 @@ enum LeadSourceType {
   GOOGLE_ADS
   WEBSITE
   WHATSAPP
+  RTO
+  REFERENCE
+  RESELL
+  INCOMING
   MANUAL
   OTHER
 }
@@ -175,6 +179,7 @@ model Lead {
   
   sourceId             String?          @db.Uuid
   sourceType           LeadSourceType   @default(MANUAL)
+  customSourceName     String?          @db.VarChar(150)
   campaignId           String?          @db.VarChar(150)
   campaignName         String?          @db.VarChar(255)
   adSetId              String?          @db.VarChar(150)

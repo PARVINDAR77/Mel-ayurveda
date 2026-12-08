@@ -796,6 +796,7 @@ export class UsersService {
             productInterest: true,
             status: true,
             sourceType: true,
+            customSourceName: true,
             priority: true,
             createdAt: true,
           },

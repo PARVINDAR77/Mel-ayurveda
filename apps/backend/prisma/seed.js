@@ -535,6 +535,11 @@ async function main() {
     { name: 'Google Ads', sourceType: 'GOOGLE_ADS', description: 'Google Search & PMax Inquiries' },
     { name: 'Website Portal', sourceType: 'WEBSITE', description: 'Official Melayurveda Consultation Forms' },
     { name: 'WhatsApp Business', sourceType: 'WHATSAPP', description: 'Direct Inbound WhatsApp Consultations' },
+    { name: 'RTO', sourceType: 'RTO', description: 'Return-to-Origin recovery & follow-up leads' },
+    { name: 'Reference', sourceType: 'REFERENCE', description: 'Customer, doctor, or family reference leads' },
+    { name: 'Resell', sourceType: 'RESELL', description: 'Repeat customer resell & course continuation leads' },
+    { name: 'Incoming', sourceType: 'INCOMING', description: 'Direct incoming phone & helpline inquiries' },
+    { name: 'Other', sourceType: 'OTHER', description: 'Custom manually entered lead sources' },
     { name: 'Manual Entry', sourceType: 'MANUAL', description: 'In-clinic and offline executive entries' },
   ];
 
