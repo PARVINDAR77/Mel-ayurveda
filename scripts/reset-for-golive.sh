@@ -15,6 +15,8 @@
 #   - Warehouse Stock Quantities (inventory + RESTOCK/ADJUSTMENT history)
 #   - Delhivery Live API Token & Warehouse Config (delhivery_configs)
 #   - GST Billing Tax Config (billing_tax_configs)
+#   - Location-Based Login Geofence Config (login_geofence_configs)
+#   - Trusted Office IP Whitelist (SECURITY_FIREWALL whitelist records)
 #   - Lead Sources (lead_sources)
 #
 # Automatically saves a full compressed PostgreSQL backup BEFORE deleting any row!
@@ -119,10 +121,15 @@ DELETE FROM "customers";
 DELETE FROM "leads";
 
 -- 6. Notifications, Recycle Bin, Test Pickup Logs & Test Audit Logs
+--    (Strictly preserve persisted Trusted Office IP Whitelist records!)
 DELETE FROM "notifications";
 DELETE FROM "recycle_bin_items";
 DELETE FROM "delhivery_pickup_requests";
-DELETE FROM "audit_logs";
+DELETE FROM "audit_logs"
+WHERE NOT (
+  "entityType" = 'SECURITY_FIREWALL'
+  AND "action" IN ('WAF_IP_WHITELISTED', 'WAF_IP_UNWHITELISTED')
+);
 
 -- 7. Clean consumed test waybills (keep unused pool waybills)
 DELETE FROM "delhivery_waybill_pool" WHERE "isConsumed" = true;
@@ -153,6 +160,8 @@ UNION ALL SELECT 'PRESERVED - Warehouse Stock Rows',   COUNT(*) FROM \"inventory
 UNION ALL SELECT 'PRESERVED - Delhivery Config',       COUNT(*) FROM \"delhivery_configs\"
 UNION ALL SELECT 'PRESERVED - GST Tax Config',         COUNT(*) FROM \"billing_tax_configs\"
 UNION ALL SELECT 'PRESERVED - Lead Sources',           COUNT(*) FROM \"lead_sources\"
+UNION ALL SELECT 'PRESERVED - Location Geofence Cfg',  COUNT(*) FROM \"login_geofence_configs\"
+UNION ALL SELECT 'PRESERVED - Office IP Whitelist',    COUNT(*) FROM \"audit_logs\" WHERE \"entityType\" = 'SECURITY_FIREWALL' AND \"action\" = 'WAF_IP_WHITELISTED'
 UNION ALL SELECT 'CLEARED   - Orders',                 COUNT(*) FROM \"orders\"
 UNION ALL SELECT 'CLEARED   - GST Bills (invoices)',   COUNT(*) FROM \"invoices\"
 UNION ALL SELECT 'CLEARED   - Shipments (AWBs)',       COUNT(*) FROM \"shipments\"
@@ -170,5 +179,5 @@ echo ""
 echo "=========================================================="
 echo "🎉 GO-LIVE RESET COMPLETE!"
 echo "💾 Rollback Backup: ${BACKUP_FILE}"
-echo "👉 Staff, Products, Stock, GST & Delhivery API are 100% preserved."
+echo "👉 Staff, Products, Stock, GST, Delhivery, Location & Office IP Whitelist are 100% preserved."
 echo "=========================================================="
