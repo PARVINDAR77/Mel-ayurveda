@@ -174,7 +174,6 @@ function SidebarContent({ onClose }: SidebarProps) {
             items: [
               { href: '/approval', label: 'Pending Sheet', icon: LayoutDashboard },
               { href: '/approval/follow-ups', label: 'Confirm Sheet', icon: HeartHandshake },
-              { href: '/approval/orders', label: 'Formulation Orders', icon: Package },
             ],
           },
         ];

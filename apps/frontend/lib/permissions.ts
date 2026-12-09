@@ -111,8 +111,8 @@ export const STAFF_PERMISSIONS: StaffPermissionMeta[] = [
     label: 'Confirmation Team Queue',
     category: 'Clinical & Orders',
     description: 'Approve/reject clinical prescriptions and verification follow-ups',
-    href: '/approval/queue',
-    routes: ['/approval', '/approval/queue', '/approval/follow-ups', '/approval/orders', '/approval/history'],
+    href: '/approval',
+    routes: ['/approval', '/approval/queue', '/approval/follow-ups', '/approval/history'],
   },
   {
     key: 'ORDERS_MANAGEMENT',

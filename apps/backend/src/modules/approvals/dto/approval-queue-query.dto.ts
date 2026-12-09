@@ -6,6 +6,7 @@ export enum ApprovalQueueFilter {
   PENDING = 'PENDING',
   CLAIMED = 'CLAIMED',
   DECIDED = 'DECIDED',
+  APPROVED = 'APPROVED',
 }
 
 export class ApprovalQueueQueryDto {

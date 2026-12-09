@@ -3,6 +3,7 @@ import { ApprovalsService } from './approvals.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ApprovalDecision, FollowUpStatus, LeadStatus, OrderStatus, RoleType } from '@prisma/client';
+import { ApprovalQueueFilter } from './dto/approval-queue-query.dto';
 import {
   BadRequestException,
   ConflictException,
@@ -977,6 +978,116 @@ describe('ApprovalsService Unit Tests', () => {
           }),
         }),
       );
+    });
+
+    it('getQueue with filter=APPROVED returns ONLY APPROVE decisions sorted newest-decided first and prioritizes CONFIRMED orders', async () => {
+      prisma.approvalRequest.count.mockResolvedValue(1);
+      prisma.approvalRequest.findMany.mockResolvedValue([
+        {
+          id: 'apr-approved-1',
+          leadId: 'lead-approved-1',
+          decision: ApprovalDecision.APPROVE,
+          decidedAt: new Date('2026-12-09T07:00:00.000Z'),
+          createdAt: new Date('2026-12-09T06:00:00.000Z'),
+          lead: {
+            id: 'lead-approved-1',
+            leadCode: 'MEL-LEAD-000201',
+            customerName: 'Approved Patient',
+            phoneNumber: '9876500111',
+            status: LeadStatus.APPROVED,
+            rawPayload: null,
+          },
+        },
+      ]);
+      prisma.order.findMany.mockResolvedValue([
+        {
+          id: 'ord-old-cancel',
+          orderNumber: 'MEL-ORD-2026-00010',
+          status: OrderStatus.CANCELLED,
+          createdAt: new Date('2026-12-08T10:00:00.000Z'),
+          customer: { convertedFromId: 'lead-approved-1', phoneNumber: '9876500111' },
+          shipment: null,
+          invoice: null,
+        },
+        {
+          id: 'ord-confirmed-201',
+          orderNumber: 'MEL-ORD-2026-00201',
+          status: OrderStatus.CONFIRMED,
+          createdAt: new Date('2026-12-09T06:00:00.000Z'),
+          customer: { convertedFromId: 'lead-approved-1', phoneNumber: '9876500111' },
+          shipment: null,
+          invoice: { id: 'inv-1', invoiceNumber: 'MEL-INV-201', grandTotal: 1500 },
+        },
+      ]);
+
+      const res = await service.getQueue({ filter: ApprovalQueueFilter.APPROVED, page: 1, limit: 100 });
+
+      expect(prisma.approvalRequest.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ decision: ApprovalDecision.APPROVE }),
+          orderBy: [{ decidedAt: 'desc' }, { updatedAt: 'desc' }, { createdAt: 'desc' }],
+        }),
+      );
+      expect(res.data).toHaveLength(1);
+      expect(res.data[0].order?.orderNumber).toBe('MEL-ORD-2026-00201');
+    });
+
+    it('getQueue with ALL_ACTIVE exposes accurate markedPendingCount and newArrivalsCount', async () => {
+      prisma.approvalRequest.count.mockResolvedValue(2);
+      prisma.approvalRequest.findMany.mockResolvedValue([
+        {
+          id: 'apr-new-1',
+          leadId: 'lead-new-1',
+          decision: null,
+          officerNotes: 'Formulations: Arthex Oil (×1)',
+          createdAt: new Date('2026-12-09T07:00:00.000Z'),
+          lead: {
+            id: 'lead-new-1',
+            leadCode: 'MEL-LEAD-000301',
+            customerName: 'New Arrival',
+            phoneNumber: '9876500301',
+            status: LeadStatus.APPROVAL_REQUESTED,
+            rawPayload: null,
+          },
+        },
+        {
+          id: 'apr-pend-2',
+          leadId: 'lead-pend-2',
+          decision: null,
+          officerNotes: '[APPROVAL PENDING: CALL_NOT_ANSWERED | Callback: 2026-12-09T11:00:00.000Z | By: MEL-APR-001] Ringing',
+          createdAt: new Date('2026-12-09T06:00:00.000Z'),
+          lead: {
+            id: 'lead-pend-2',
+            leadCode: 'MEL-LEAD-000302',
+            customerName: 'Marked Pending',
+            phoneNumber: '9876500302',
+            status: LeadStatus.APPROVAL_REQUESTED,
+            rawPayload: null,
+          },
+        },
+      ]);
+      prisma.order.findMany.mockResolvedValue([
+        {
+          id: 'ord-301',
+          status: OrderStatus.DRAFT,
+          createdAt: new Date('2026-12-09T07:00:00.000Z'),
+          customer: { convertedFromId: 'lead-new-1', phoneNumber: '9876500301' },
+          shipment: null,
+        },
+        {
+          id: 'ord-302',
+          status: OrderStatus.DRAFT,
+          createdAt: new Date('2026-12-09T06:00:00.000Z'),
+          customer: { convertedFromId: 'lead-pend-2', phoneNumber: '9876500302' },
+          shipment: null,
+        },
+      ]);
+
+      const res = await service.getQueue({ filter: ApprovalQueueFilter.ALL_ACTIVE, page: 1, limit: 100 });
+
+      expect(res.meta.pendingApprovalCount).toBe(2);
+      expect(res.meta.markedPendingCount).toBe(1);
+      expect(res.meta.newArrivalsCount).toBe(1);
     });
   });
 });

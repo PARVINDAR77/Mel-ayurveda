@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, Suspense } from 'react';
+import Link from 'next/link';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { apiClient, getErrorMessage } from '../../lib/api-client';
 import { StatCard } from '../../components/ui/stat-card';
@@ -20,6 +21,14 @@ import {
   evaluatePendingSheetRowAction,
 } from '../../lib/pending-sheet-utils';
 import { parseApprovalPendingMeta } from '../../lib/approval-pending';
+import { parseResubmissionBanner } from '../../lib/resubmission-reasons';
+import {
+  DateFilterPreset,
+  DEFAULT_OFFICIAL_SHEET_HEADERS,
+  filterRowsByIstDate,
+  formatIstTime,
+  groupRowsByIstDate,
+} from '../../lib/date-group-utils';
 import {
   CheckCircle2,
   RefreshCw,
@@ -35,7 +44,27 @@ import {
   RotateCcw,
   Trash2,
   Clock,
+  Calendar,
+  ArrowRight,
+  Phone,
 } from 'lucide-react';
+
+function formatCleanPersonName(person: any): string {
+  if (!person) return 'Unassigned';
+  const first = String(person.firstName || '').trim();
+  const last = String(person.lastName || '').trim();
+  if (first && last && first.toLowerCase().endsWith(last.toLowerCase())) {
+    return first;
+  }
+  return [first, last].filter(Boolean).join(' ').trim() || person.employeeCode || 'Unassigned';
+}
+
+const DATE_PRESET_OPTIONS: { key: DateFilterPreset; label: string }[] = [
+  { key: 'ALL', label: 'All Dates' },
+  { key: 'TODAY', label: 'Today' },
+  { key: 'YESTERDAY', label: 'Yesterday' },
+  { key: 'LAST_7_DAYS', label: 'Last 7 Days' },
+];
 
 function ApprovalDashboardContent() {
   const searchParams = useSearchParams();
@@ -45,7 +74,11 @@ function ApprovalDashboardContent() {
   const [activeSheetHeaders, setActiveSheetHeaders] = useState<string[]>([]);
   const [activeSheetFileName, setActiveSheetFileName] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'SHEET' | 'STANDARD'>('SHEET');
-  const [rowFilter, setRowFilter] = useState<'ALL' | 'PENDING_APPROVAL' | 'PREVIOUS_DATA'>('ALL');
+  const [rowFilter, setRowFilter] = useState<
+    'ALL_PENDING' | 'NEW_ARRIVALS' | 'MARKED_PENDING' | 'PREVIOUS_DATA'
+  >('ALL_PENDING');
+  const [datePreset, setDatePreset] = useState<DateFilterPreset>('ALL');
+  const [customDate, setCustomDate] = useState<string>('');
   const [sheetSearch, setSheetSearch] = useState('');
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [cancellingItem, setCancellingItem] = useState<any | null>(null);
@@ -64,7 +97,7 @@ function ApprovalDashboardContent() {
       setError(null);
       const [analyticsRes, queueRes] = await Promise.all([
         apiClient.get('/analytics/dashboard/approval'),
-        apiClient.get('/approvals/queue?limit=150'),
+        apiClient.get('/approvals/queue?limit=300'),
       ]);
 
       setData(analyticsRes.data);
@@ -111,7 +144,12 @@ function ApprovalDashboardContent() {
     return () => window.removeEventListener('melayurveda:open-approval-lead', onOpenLead);
   }, [queue]);
 
-  const useExcelSheetView = activeSheetHeaders.length > 0 && viewMode === 'SHEET';
+  const sheetHeaders = useMemo(
+    () => (activeSheetHeaders.length > 0 ? activeSheetHeaders : DEFAULT_OFFICIAL_SHEET_HEADERS),
+    [activeSheetHeaders],
+  );
+
+  const useExcelSheetView = viewMode === 'SHEET';
 
   const rowActionStates = useMemo(() => {
     const map = new Map<string, ReturnType<typeof evaluatePendingSheetRowAction>>();
@@ -121,45 +159,124 @@ function ApprovalDashboardContent() {
     return map;
   }, [queue]);
 
-  const pendingApprovalRowsCount = useMemo(
-    () =>
-      queue.filter((req) => rowActionStates.get(req.id)?.canApproveOrCancel === true).length,
-    [queue, rowActionStates],
-  );
+  const rowPendingMetaMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof parseApprovalPendingMeta>>();
+    for (const req of queue) {
+      map.set(req.id, parseApprovalPendingMeta(req.officerNotes || req.order?.notes));
+    }
+    return map;
+  }, [queue]);
 
-  const previousDataRowsCount = queue.length - pendingApprovalRowsCount;
+  const {
+    pendingApprovalRowsCount,
+    newArrivalsCount,
+    markedPendingCount,
+    previousDataRowsCount,
+  } = useMemo(() => {
+    let activeCount = 0;
+    let markedCount = 0;
+    let prevCount = 0;
+    for (const req of queue) {
+      const canApprove = rowActionStates.get(req.id)?.canApproveOrCancel === true;
+      if (!canApprove) {
+        prevCount += 1;
+      } else {
+        activeCount += 1;
+        if (rowPendingMetaMap.get(req.id)) {
+          markedCount += 1;
+        }
+      }
+    }
+    return {
+      pendingApprovalRowsCount: activeCount,
+      newArrivalsCount: activeCount - markedCount,
+      markedPendingCount: markedCount,
+      previousDataRowsCount: prevCount,
+    };
+  }, [queue, rowActionStates, rowPendingMetaMap]);
 
   const filteredQueue = useMemo(() => {
+    // 1. Sub-filter (All Pending = New Arrivals + Marked Pending; or narrower tabs)
     const statusFiltered = queue.filter((req: any) => {
-      if (rowFilter === 'ALL') return true;
       const canApprove = rowActionStates.get(req.id)?.canApproveOrCancel === true;
-      return rowFilter === 'PENDING_APPROVAL' ? canApprove : !canApprove;
+      const isMarked = Boolean(rowPendingMetaMap.get(req.id));
+      if (rowFilter === 'ALL_PENDING') return canApprove;
+      if (rowFilter === 'NEW_ARRIVALS') return canApprove && !isMarked;
+      if (rowFilter === 'MARKED_PENDING') return canApprove && isMarked;
+      if (rowFilter === 'PREVIOUS_DATA') return !canApprove;
+      return true;
     });
 
-    if (!sheetSearch.trim()) return statusFiltered;
+    // 2. IST Date filter
+    const dateFiltered = filterRowsByIstDate(
+      statusFiltered,
+      (req: any) => req.createdAt || req.order?.createdAt,
+      datePreset,
+      customDate,
+    );
+
+    // 3. Text Search across CRM fields + all Excel columns
+    if (!sheetSearch.trim()) return dateFiltered;
     const q = sheetSearch.trim().toLowerCase();
-    return statusFiltered.filter((req: any, idx: number) => {
+    return dateFiltered.filter((req: any, idx: number) => {
+      const agentName = formatCleanPersonName(
+        req.lead?.assignedTo || req.order?.createdBy,
+      ).toLowerCase();
       if (
         (req.lead?.leadCode || '').toLowerCase().includes(q) ||
         (req.order?.orderNumber || '').toLowerCase().includes(q) ||
         (req.lead?.customerName || '').toLowerCase().includes(q) ||
+        (req.order?.customer?.fullName || '').toLowerCase().includes(q) ||
         (req.lead?.phoneNumber || '').toLowerCase().includes(q) ||
         (req.lead?.city || '').toLowerCase().includes(q) ||
         (req.lead?.state || '').toLowerCase().includes(q) ||
-        (req.lead?.productInterest || '').toLowerCase().includes(q)
+        (req.lead?.productInterest || '').toLowerCase().includes(q) ||
+        agentName.includes(q)
       ) {
         return true;
       }
       if (useExcelSheetView) {
-        return activeSheetHeaders.some((header, colIdx) =>
-          resolvePendingSheetCellValue(req, header, colIdx, activeSheetHeaders, idx)
+        return sheetHeaders.some((header, colIdx) =>
+          resolvePendingSheetCellValue(req, header, colIdx, sheetHeaders, idx)
             .toLowerCase()
             .includes(q),
         );
       }
       return false;
     });
-  }, [queue, rowFilter, rowActionStates, sheetSearch, useExcelSheetView, activeSheetHeaders]);
+  }, [
+    queue,
+    rowFilter,
+    rowActionStates,
+    rowPendingMetaMap,
+    datePreset,
+    customDate,
+    sheetSearch,
+    useExcelSheetView,
+    sheetHeaders,
+  ]);
+
+  // Date-wise grouped sections (newest IST date first — Today at top, Yesterday next, etc.)
+  const dateGroups = useMemo(
+    () =>
+      groupRowsByIstDate(
+        filteredQueue,
+        (req: any) => req.createdAt || req.order?.createdAt,
+        (req: any) => Number(req.order?.totalAmount || 0),
+      ),
+    [filteredQueue],
+  );
+
+  // Ordered flat list matching the rendered date-wise order so bulk selection & Excel Sr.No stay aligned
+  const orderedRows = useMemo(() => dateGroups.flatMap((g) => g.rows), [dateGroups]);
+
+  const flatRowIndexMap = useMemo(() => {
+    const map = new Map<string, number>();
+    orderedRows.forEach((row, index) => {
+      map.set(row.id, index);
+    });
+    return map;
+  }, [orderedRows]);
 
   const {
     selectedIds,
@@ -170,7 +287,7 @@ function ApprovalDashboardContent() {
     toggleAll,
     selectAll,
     clearSelection,
-  } = useBulkSelection(filteredQueue);
+  } = useBulkSelection(orderedRows);
 
   const pendingSelectedItems = useMemo(
     () =>
@@ -210,7 +327,7 @@ function ApprovalDashboardContent() {
         setError(`Bulk approve failed: ${res.errors[0] || 'No rows could be approved.'}`);
       } else {
         setSuccessMsg(
-          `Bulk approved ${res.succeeded} row(s) into Billing Queue${res.failed ? ` (${res.failed} failed)` : ''}.`,
+          `Bulk approved ${res.succeeded} row(s) into Billing Queue & Confirm Sheet${res.failed ? ` (${res.failed} failed)` : ''}.`,
         );
         if (res.failed > 0 && res.errors[0]) setError(`Partial failure: ${res.errors[0]}`);
       }
@@ -254,34 +371,42 @@ function ApprovalDashboardContent() {
 
   const exportColumns: ExcelColumnDef[] = useMemo(() => {
     if (useExcelSheetView) {
-      return activeSheetHeaders.map((header, colIdx) => ({
+      return sheetHeaders.map((header, colIdx) => ({
         header,
         accessor: (req: any) => {
-          const rowIdx = filteredQueue.indexOf(req);
-          const val = resolvePendingSheetCellValue(
-            req,
-            header,
-            colIdx,
-            activeSheetHeaders,
-            rowIdx >= 0 ? rowIdx : 0,
-          );
+          const rowIdx = flatRowIndexMap.get(req.id) ?? 0;
+          const val = resolvePendingSheetCellValue(req, header, colIdx, sheetHeaders, rowIdx);
           return val === '—' ? '' : val;
         },
       }));
     }
     return [
+      { header: 'Order ID', accessor: (req: any) => req.order?.orderNumber || '' },
       { header: 'Lead Code', accessor: (req: any) => req.lead?.leadCode || '' },
-      { header: 'Customer Name', accessor: (req: any) => req.lead?.customerName || '' },
-      { header: 'Mobile', accessor: (req: any) => req.lead?.phoneNumber || '' },
-      { header: 'Medicine / Product Inquiry', accessor: (req: any) => req.lead?.productInterest || '' },
-      { header: 'Priority', accessor: (req: any) => req.lead?.priority || 'NORMAL' },
       {
-        header: 'Forwarded',
+        header: 'Customer Name',
+        accessor: (req: any) => req.order?.customer?.fullName || req.lead?.customerName || '',
+      },
+      { header: 'Mobile', accessor: (req: any) => req.lead?.phoneNumber || '' },
+      {
+        header: 'Booking Agent',
+        accessor: (req: any) => formatCleanPersonName(req.lead?.assignedTo || req.order?.createdBy),
+      },
+      { header: 'Medicine / Product Inquiry', accessor: (req: any) => req.lead?.productInterest || '' },
+      { header: 'Amount (INR)', accessor: (req: any) => Number(req.order?.totalAmount || 0) },
+      {
+        header: 'Queue State',
+        accessor: (req: any) => (rowPendingMetaMap.get(req.id) ? 'Marked Pending' : 'New Arrival'),
+      },
+      {
+        header: 'Arrived At (IST)',
         accessor: (req: any) =>
           req.createdAt ? new Date(req.createdAt).toLocaleString('en-IN') : '',
       },
     ];
-  }, [useExcelSheetView, activeSheetHeaders, filteredQueue]);
+  }, [useExcelSheetView, sheetHeaders, flatRowIndexMap, rowPendingMetaMap]);
+
+  const totalColSpan = useExcelSheetView ? sheetHeaders.length + 2 : 8;
 
   return (
     <div className="space-y-6">
@@ -298,11 +423,22 @@ function ApprovalDashboardContent() {
             Pending Sheet
           </h2>
           <p className="text-xs text-slate-500">
-            Final medical authorization, formulation prescription verification, and customer conversion unlocking.
+            All new arrivals and marked-pending verification leads grouped date-wise in one unified sheet.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Link href="/approval/follow-ups">
+            <Button
+              variant="outline"
+              size="sm"
+              className="border-emerald-300 bg-emerald-50/70 text-emerald-900 hover:bg-emerald-100 font-bold"
+              icon={<CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" />}
+            >
+              Confirm Sheet
+              <ArrowRight className="h-3.5 w-3.5 ml-1" />
+            </Button>
+          </Link>
           <Button
             variant="outline"
             size="sm"
@@ -337,7 +473,10 @@ function ApprovalDashboardContent() {
             <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
             <span className="font-semibold">{successMsg}</span>
           </div>
-          <button onClick={() => setSuccessMsg(null)} className="font-bold text-emerald-700 hover:text-emerald-900">
+          <button
+            onClick={() => setSuccessMsg(null)}
+            className="font-bold text-emerald-700 hover:text-emerald-900 cursor-pointer"
+          >
             ✕
           </button>
         </div>
@@ -348,7 +487,7 @@ function ApprovalDashboardContent() {
         <StatCard
           title="Pending Approvals"
           value={isLoading ? (data?.queue?.totalPendingApproval ?? 0) : pendingApprovalRowsCount}
-          subtitle="Awaiting final medical sign-off"
+          subtitle={`${newArrivalsCount} new arrival${newArrivalsCount === 1 ? '' : 's'} • ${markedPendingCount} marked pending`}
           icon={FileCheck}
           colorTheme="amber"
         />
@@ -370,36 +509,102 @@ function ApprovalDashboardContent() {
         />
       </div>
 
-      {/* Main Screen Search Bar */}
-      <div className="rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center gap-3">
-        <div className="relative flex-1">
-          <Search className="h-4 w-4 text-emerald-700 absolute left-3.5 top-2.5 pointer-events-none" />
-          <input
-            type="text"
-            value={sheetSearch}
-            onChange={(e) => setSheetSearch(e.target.value)}
-            placeholder="Search by customer name, mobile number, order ID, lead code, product, city, or any Excel sheet column..."
-            className="w-full pl-10 pr-9 py-2 text-xs font-medium rounded-xl border border-slate-300 bg-slate-50/60 text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700 focus:border-emerald-700 transition"
-          />
-          {sheetSearch && (
-            <button
-              type="button"
-              onClick={() => setSheetSearch('')}
-              className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-              title="Clear search"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          )}
+      {/* Unified Search + Date Filter Strip */}
+      <div className="rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-sm space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+          <div className="relative flex-1">
+            <Search className="h-4 w-4 text-emerald-700 absolute left-3.5 top-2.5 pointer-events-none" />
+            <input
+              type="text"
+              value={sheetSearch}
+              onChange={(e) => setSheetSearch(e.target.value)}
+              placeholder="Search by customer name, mobile number, order ID, lead code, agent, product, city, or any Excel column..."
+              className="w-full pl-10 pr-9 py-2 text-xs font-medium rounded-xl border border-slate-300 bg-slate-50/60 text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-700 focus:border-emerald-700 transition"
+            />
+            {sheetSearch && (
+              <button
+                type="button"
+                onClick={() => setSheetSearch('')}
+                className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                title="Clear search"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-2 shrink-0 text-xs">
+            <span className="font-mono font-bold text-slate-700 bg-slate-100 border border-slate-200 px-3 py-1.5 rounded-xl whitespace-nowrap">
+              Showing {orderedRows.length} of {pendingApprovalRowsCount}
+            </span>
+          </div>
         </div>
-        <div className="flex items-center gap-2 shrink-0 text-xs">
-          <span className="font-mono font-bold text-slate-700 bg-slate-100 border border-slate-200 px-3 py-1.5 rounded-xl whitespace-nowrap">
-            Showing {filteredQueue.length} of {queue.length}
+
+        {/* Date Filter Pills + Exact Calendar Picker */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 mr-1">
+              <Calendar className="h-3.5 w-3.5 text-emerald-700" />
+              Date View:
+            </span>
+            {DATE_PRESET_OPTIONS.map((opt) => {
+              const active = datePreset === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => {
+                    setDatePreset(opt.key);
+                    if (opt.key !== 'CUSTOM') setCustomDate('');
+                  }}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition cursor-pointer border ${
+                    active
+                      ? 'bg-emerald-800 text-white border-emerald-900 shadow-2xs'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+            <div className="inline-flex items-center gap-1 ml-1">
+              <input
+                type="date"
+                value={customDate}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setCustomDate(val);
+                  setDatePreset(val ? 'CUSTOM' : 'ALL');
+                }}
+                aria-label="Filter by exact date"
+                className={`rounded-lg border px-2 py-1 text-[11px] font-semibold transition focus:outline-none focus:ring-2 focus:ring-emerald-700 ${
+                  datePreset === 'CUSTOM' && customDate
+                    ? 'border-emerald-700 bg-emerald-50 text-emerald-950'
+                    : 'border-slate-200 bg-white text-slate-700'
+                }`}
+              />
+              {datePreset === 'CUSTOM' && customDate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomDate('');
+                    setDatePreset('ALL');
+                  }}
+                  className="rounded-md p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  title="Clear custom date"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <span className="text-[11px] font-semibold text-slate-500">
+            {dateGroups.length} date group{dateGroups.length === 1 ? '' : 's'} (IST)
           </span>
         </div>
       </div>
 
-      {/* Pending Sheet Table (ACTION Pinned First + Dynamic Excel Sheet Headers) */}
+      {/* Single Unified Pending Sheet Box (Date-Wise Centered Headers + Leads Directly Below) */}
       <Card>
         <CardHeader className="space-y-3">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -412,37 +617,48 @@ function ApprovalDashboardContent() {
                   <span className="text-teal-600">&bull; {activeSheetHeaders.length} cols</span>
                 </span>
               )}
-              <span className="rounded-full bg-slate-100 border border-slate-200 px-2 py-0.5 text-[11px] font-mono font-bold text-slate-700">
-                {filteredQueue.length} row{filteredQueue.length === 1 ? '' : 's'}
-              </span>
-              {previousDataRowsCount > 0 && (
-                <div className="flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setRowFilter('ALL')}
-                    className={`rounded-md px-2 py-0.5 font-bold transition cursor-pointer ${
-                      rowFilter === 'ALL'
-                        ? 'bg-white text-slate-900 shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    All ({queue.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRowFilter('PENDING_APPROVAL')}
-                    className={`rounded-md px-2 py-0.5 font-bold transition cursor-pointer ${
-                      rowFilter === 'PENDING_APPROVAL'
-                        ? 'bg-emerald-700 text-white shadow-2xs'
-                        : 'text-emerald-800 hover:text-emerald-950'
-                    }`}
-                  >
-                    Pending Approval ({pendingApprovalRowsCount})
-                  </button>
+
+              {/* Pending Sub-Filter Pills: All Pending | New Arrivals | Marked Pending */}
+              <div className="flex flex-wrap items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setRowFilter('ALL_PENDING')}
+                  className={`rounded-md px-2.5 py-1 font-bold transition cursor-pointer ${
+                    rowFilter === 'ALL_PENDING'
+                      ? 'bg-emerald-800 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  All Pending ({pendingApprovalRowsCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRowFilter('NEW_ARRIVALS')}
+                  className={`rounded-md px-2.5 py-1 font-bold transition cursor-pointer ${
+                    rowFilter === 'NEW_ARRIVALS'
+                      ? 'bg-teal-700 text-white shadow-2xs'
+                      : 'text-teal-900 hover:text-teal-950'
+                  }`}
+                >
+                  New Arrivals ({newArrivalsCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRowFilter('MARKED_PENDING')}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-bold transition cursor-pointer ${
+                    rowFilter === 'MARKED_PENDING'
+                      ? 'bg-amber-600 text-white shadow-2xs'
+                      : 'text-amber-900 hover:text-amber-950'
+                  }`}
+                >
+                  <Clock className="h-3 w-3" />
+                  Marked Pending ({markedPendingCount})
+                </button>
+                {previousDataRowsCount > 0 && (
                   <button
                     type="button"
                     onClick={() => setRowFilter('PREVIOUS_DATA')}
-                    className={`rounded-md px-2 py-0.5 font-bold transition cursor-pointer ${
+                    className={`rounded-md px-2.5 py-1 font-bold transition cursor-pointer ${
                       rowFilter === 'PREVIOUS_DATA'
                         ? 'bg-slate-700 text-white shadow-2xs'
                         : 'text-slate-600 hover:text-slate-900'
@@ -450,40 +666,38 @@ function ApprovalDashboardContent() {
                   >
                     Previous Data ({previousDataRowsCount})
                   </button>
-                </div>
-              )}
+                )}
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {/* View Mode Toggle when Excel headers exist */}
-              {activeSheetHeaders.length > 0 && (
-                <div className="flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('SHEET')}
-                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-bold transition cursor-pointer ${
-                      viewMode === 'SHEET'
-                        ? 'bg-emerald-800 text-white shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <Table2 className="h-3 w-3" />
-                    Excel Columns
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('STANDARD')}
-                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-bold transition cursor-pointer ${
-                      viewMode === 'STANDARD'
-                        ? 'bg-emerald-800 text-white shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <List className="h-3 w-3" />
-                    Standard
-                  </button>
-                </div>
-              )}
+              {/* View Mode Toggle (Excel Columns / Standard) */}
+              <div className="flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('SHEET')}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-bold transition cursor-pointer ${
+                    viewMode === 'SHEET'
+                      ? 'bg-emerald-800 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Table2 className="h-3 w-3" />
+                  Excel Columns
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('STANDARD')}
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-bold transition cursor-pointer ${
+                    viewMode === 'STANDARD'
+                      ? 'bg-emerald-800 text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <List className="h-3 w-3" />
+                  Standard
+                </button>
+              </div>
 
               <Button
                 variant="outline"
@@ -496,7 +710,7 @@ function ApprovalDashboardContent() {
               </Button>
 
               <ExportButton
-                data={selectedItems.length > 0 ? selectedItems : filteredQueue}
+                data={selectedItems.length > 0 ? selectedItems : orderedRows}
                 columns={exportColumns}
                 fileName={
                   selectedItems.length > 0
@@ -504,7 +718,7 @@ function ApprovalDashboardContent() {
                     : 'Melayurveda_Pending_Sheet'
                 }
                 sheetName="Pending Sheet"
-                label={selectedItems.length > 0 ? `Export Selected` : 'Export Excel'}
+                label={selectedItems.length > 0 ? 'Export Selected' : 'Export Excel'}
               />
             </div>
           </div>
@@ -512,7 +726,7 @@ function ApprovalDashboardContent() {
           {selectedIds.length > 0 && (
             <BulkActionBar
               selectedCount={selectedIds.length}
-              totalSelectableCount={filteredQueue.length}
+              totalSelectableCount={orderedRows.length}
               onSelectAll={selectAll}
               itemLabel="row"
               onClear={clearSelection}
@@ -573,18 +787,19 @@ function ApprovalDashboardContent() {
                   </th>
 
                   {useExcelSheetView ? (
-                    activeSheetHeaders.map((header, idx) => (
+                    sheetHeaders.map((header, idx) => (
                       <th key={`${header}-${idx}`} className="px-3 py-3 whitespace-nowrap">
                         {header}
                       </th>
                     ))
                   ) : (
                     <>
-                      <th className="px-3 py-3 whitespace-nowrap">Lead Code</th>
+                      <th className="px-3 py-3 whitespace-nowrap">Order &amp; Lead</th>
                       <th className="px-3 py-3 whitespace-nowrap">Customer Name</th>
-                      <th className="px-3 py-3 whitespace-nowrap">Medicine / Product Inquiry</th>
-                      <th className="px-3 py-3 whitespace-nowrap">Priority</th>
-                      <th className="px-3 py-3 whitespace-nowrap">Forwarded</th>
+                      <th className="px-3 py-3 whitespace-nowrap">Booking Agent</th>
+                      <th className="px-3 py-3 whitespace-nowrap">Formulations &amp; Concern</th>
+                      <th className="px-3 py-3 whitespace-nowrap">Amount</th>
+                      <th className="px-3 py-3 whitespace-nowrap">Arrived (IST)</th>
                     </>
                   )}
                 </tr>
@@ -593,162 +808,264 @@ function ApprovalDashboardContent() {
               <tbody className="divide-y divide-slate-100 text-slate-700">
                 {isLoading ? (
                   <tr>
-                    <td
-                      colSpan={useExcelSheetView ? activeSheetHeaders.length + 2 : 7}
-                      className="py-10 text-center text-slate-400"
-                    >
+                    <td colSpan={totalColSpan} className="py-10 text-center text-slate-400">
                       Loading pending sheet...
                     </td>
                   </tr>
-                ) : filteredQueue.length === 0 ? (
+                ) : dateGroups.length === 0 ? (
                   <tr>
-                    <td
-                      colSpan={useExcelSheetView ? activeSheetHeaders.length + 2 : 7}
-                      className="py-10 text-center text-slate-400"
-                    >
-                      {sheetSearch
-                        ? 'No matching rows found in Pending Sheet.'
-                        : 'Zero pending rows! Click "Import Excel" to upload an Excel sheet or wait for new Sales deals.'}
+                    <td colSpan={totalColSpan} className="py-10 text-center text-slate-400">
+                      {sheetSearch || datePreset !== 'ALL' || rowFilter !== 'ALL_PENDING'
+                        ? 'No matching pending rows found for the selected filter/date.'
+                        : 'Zero pending rows! New Sales deals and marked-pending callbacks will appear here grouped by date.'}
                     </td>
                   </tr>
                 ) : (
-                  filteredQueue.map((req: any, rowIdx: number) => {
-                    const isChecked = selectedIds.includes(req.id);
-                    const actionState =
-                      rowActionStates.get(req.id) || evaluatePendingSheetRowAction(req);
-                    return (
+                  dateGroups.map((group) => (
+                    <React.Fragment key={group.dateKey}>
+                      {/* Centered Date Divider Row inside the single unified box */}
                       <tr
-                        key={req.id}
-                        className={`transition ${
-                          isChecked
-                            ? 'bg-emerald-50/60'
-                            : !actionState.canApproveOrCancel
-                            ? 'bg-slate-50/40 hover:bg-slate-50/80'
-                            : 'hover:bg-slate-50/70'
+                        className={`border-y ${
+                          group.isToday
+                            ? 'border-emerald-200 bg-gradient-to-r from-emerald-50/90 via-teal-50/90 to-emerald-50/90'
+                            : group.isYesterday
+                            ? 'border-amber-200/80 bg-gradient-to-r from-amber-50/70 via-orange-50/60 to-amber-50/70'
+                            : 'border-slate-200 bg-slate-50/90'
                         }`}
                       >
-                        {/* Checkbox (Sticky Far Left) */}
-                        <td
-                          className={`px-3 py-2.5 text-center sticky left-0 z-10 ${
-                            isChecked ? 'bg-emerald-50' : 'bg-white'
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => toggleOne(req.id)}
-                            className="h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 cursor-pointer"
-                          />
-                        </td>
-
-                        {/* ACTION Column FIRST (Sticky Next to Checkbox) — Approve & Cancel Deal ONLY for Pending Approval rows */}
-                        <td
-                          className={`px-3 py-2.5 sticky left-10 z-10 border-r border-slate-200 whitespace-nowrap ${
-                            isChecked ? 'bg-emerald-50' : 'bg-white'
-                          }`}
-                        >
-                          {actionState.canApproveOrCancel ? (() => {
-                            const pendingMeta = parseApprovalPendingMeta(
-                              req.officerNotes || req.order?.notes,
-                            );
-                            return (
-                              <div className="space-y-1">
-                                <div className="flex items-center gap-1.5">
-                                  <Button
-                                    variant="primary"
-                                    size="sm"
-                                    onClick={() => setApprovingItem(req)}
-                                    className="bg-emerald-700 hover:bg-emerald-800 text-white font-medium text-xs px-2 py-1 h-7"
-                                    icon={<CheckCircle2 className="h-3 w-3" />}
-                                    title="Open Order Box to review/edit details and approve for Billing"
-                                  >
-                                    Approve
-                                  </Button>
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={() => setCancellingItem(req)}
-                                    icon={<RotateCcw className="h-3 w-3 text-amber-600" />}
-                                    className="text-xs px-2 py-1 h-7 border-amber-300 text-amber-800 hover:bg-amber-50 font-medium"
-                                    title="Client cancelled during verification - route follow-up to sales"
-                                  >
-                                    Cancel Deal
-                                  </Button>
-                                </div>
-                                {pendingMeta && (
-                                  <div
-                                    className="inline-flex items-center gap-1 rounded-md bg-amber-50 border border-amber-300 px-1.5 py-0.5 text-[10px] font-bold text-amber-950"
-                                    title={`${pendingMeta.reasonLabel}${pendingMeta.remarks ? ` — "${pendingMeta.remarks}"` : ''}`}
-                                  >
-                                    <Clock className="h-2.5 w-2.5 text-amber-600 shrink-0" />
-                                    <span>
-                                      Pending{pendingMeta.callbackDisplay ? ` • ${pendingMeta.callbackDisplay}` : ''}
-                                    </span>
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })() : (
-                            <span
-                              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold ${
-                                actionState.category === 'INCOMPLETE'
-                                  ? 'border-amber-200 bg-amber-50 text-amber-800'
-                                  : 'border-slate-200 bg-slate-100 text-slate-700'
+                        <td colSpan={totalColSpan} className="p-0">
+                          <div className="sticky left-0 z-10 w-[min(calc(100vw-3rem),100%)] lg:w-[min(calc(100vw-22rem),100%)] flex items-center justify-center py-2.5 px-4">
+                            <div
+                              className={`inline-flex items-center gap-2 rounded-full px-4 py-1 text-xs font-extrabold shadow-2xs border ${
+                                group.isToday
+                                  ? 'bg-emerald-800 text-white border-emerald-900'
+                                  : group.isYesterday
+                                  ? 'bg-amber-100 text-amber-950 border-amber-300'
+                                  : 'bg-white text-slate-800 border-slate-300'
                               }`}
-                              title="Previous / historical data — Approve & Cancel actions are disabled and only shown for Pending Approval rows"
                             >
-                              {actionState.category === 'INCOMPLETE'
-                                ? actionState.statusLabel
-                                : `Previous Data • ${actionState.statusLabel}`}
-                            </span>
-                          )}
+                              <Calendar
+                                className={`h-3.5 w-3.5 ${
+                                  group.isToday
+                                    ? 'text-emerald-200'
+                                    : group.isYesterday
+                                    ? 'text-amber-700'
+                                    : 'text-emerald-700'
+                                }`}
+                              />
+                              <span>{group.label}</span>
+                              <span className={group.isToday ? 'text-emerald-300' : 'text-slate-300'}>
+                                &bull;
+                              </span>
+                              <span className="font-mono">
+                                {group.rows.length} Pending Lead{group.rows.length === 1 ? '' : 's'}
+                              </span>
+                              {group.totalAmount > 0 && (
+                                <>
+                                  <span
+                                    className={
+                                      group.isToday ? 'text-emerald-300' : 'text-slate-300'
+                                    }
+                                  >
+                                    &bull;
+                                  </span>
+                                  <span className="font-mono">
+                                    ₹{Math.round(group.totalAmount).toLocaleString('en-IN')}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
                         </td>
-
-                        {/* Dynamic Excel Columns OR Default CRM Columns */}
-                        {useExcelSheetView ? (
-                          activeSheetHeaders.map((header, colIdx) => {
-                            const cellVal = resolvePendingSheetCellValue(
-                              req,
-                              header,
-                              colIdx,
-                              activeSheetHeaders,
-                              rowIdx,
-                            );
-                            return (
-                              <td
-                                key={`${req.id}-${colIdx}`}
-                                className="px-3 py-2.5 whitespace-nowrap max-w-[260px] truncate text-slate-800"
-                                title={cellVal}
-                              >
-                                {cellVal}
-                              </td>
-                            );
-                          })
-                        ) : (
-                          <>
-                            <td className="px-3 py-2.5 font-mono font-bold text-slate-900 whitespace-nowrap">
-                              {req.lead?.leadCode || req.leadId?.slice(0, 8)}
-                            </td>
-                            <td className="px-3 py-2.5 font-semibold text-slate-900 whitespace-nowrap">
-                              {req.lead?.customerName || 'Customer'}
-                            </td>
-                            <td className="px-3 py-2.5 text-slate-600">
-                              {req.lead?.productInterest || 'Ayurvedic Product'}
-                            </td>
-                            <td className="px-3 py-2.5 whitespace-nowrap">
-                              <Badge variant="priority">{req.lead?.priority || 'NORMAL'}</Badge>
-                            </td>
-                            <td className="px-3 py-2.5 font-mono text-[11px] text-slate-500 whitespace-nowrap">
-                              {new Date(req.createdAt).toLocaleTimeString([], {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
-                            </td>
-                          </>
-                        )}
                       </tr>
-                    );
-                  })
+
+                      {/* Rows belonging to this date group directly below the centered date header */}
+                      {group.rows.map((req: any) => {
+                        const rowIdx = flatRowIndexMap.get(req.id) ?? 0;
+                        const isChecked = selectedIds.includes(req.id);
+                        const actionState =
+                          rowActionStates.get(req.id) || evaluatePendingSheetRowAction(req);
+                        const pendingMeta = rowPendingMetaMap.get(req.id);
+                        const resubmission = parseResubmissionBanner(
+                          req.officerNotes || req.order?.notes,
+                        );
+                        const customerDisplay =
+                          req.order?.customer?.fullName || req.lead?.customerName || 'Customer';
+
+                        return (
+                          <tr
+                            key={req.id}
+                            className={`transition ${
+                              isChecked
+                                ? 'bg-emerald-50/60'
+                                : pendingMeta
+                                ? 'bg-amber-50/25 hover:bg-amber-50/50'
+                                : !actionState.canApproveOrCancel
+                                ? 'bg-slate-50/40 hover:bg-slate-50/80'
+                                : 'hover:bg-slate-50/70'
+                            }`}
+                          >
+                            {/* Checkbox (Sticky Far Left) */}
+                            <td
+                              className={`px-3 py-2.5 text-center sticky left-0 z-10 ${
+                                isChecked
+                                  ? 'bg-emerald-50'
+                                  : pendingMeta
+                                  ? 'bg-amber-50/40'
+                                  : 'bg-white'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => toggleOne(req.id)}
+                                className="h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 cursor-pointer"
+                              />
+                            </td>
+
+                            {/* ACTION Column FIRST (Sticky Next to Checkbox) */}
+                            <td
+                              className={`px-3 py-2.5 sticky left-10 z-10 border-r border-slate-200 whitespace-nowrap ${
+                                isChecked
+                                  ? 'bg-emerald-50'
+                                  : pendingMeta
+                                  ? 'bg-amber-50/40'
+                                  : 'bg-white'
+                              }`}
+                            >
+                              {actionState.canApproveOrCancel ? (
+                                <div className="space-y-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <Button
+                                      variant="primary"
+                                      size="sm"
+                                      onClick={() => setApprovingItem(req)}
+                                      className="bg-emerald-700 hover:bg-emerald-800 text-white font-medium text-xs px-2 py-1 h-7"
+                                      icon={<CheckCircle2 className="h-3 w-3" />}
+                                      title="Open Order Box to review/edit details, mark Pending, or approve for Billing"
+                                    >
+                                      Approve
+                                    </Button>
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      onClick={() => setCancellingItem(req)}
+                                      icon={<RotateCcw className="h-3 w-3 text-amber-600" />}
+                                      className="text-xs px-2 py-1 h-7 border-amber-300 text-amber-800 hover:bg-amber-50 font-medium"
+                                      title="Client cancelled during verification - route follow-up to sales"
+                                    >
+                                      Cancel Deal
+                                    </Button>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    {pendingMeta && (
+                                      <span
+                                        className="inline-flex items-center gap-1 rounded-md bg-amber-100 border border-amber-300 px-1.5 py-0.5 text-[10px] font-bold text-amber-950"
+                                        title={`${pendingMeta.reasonLabel}${pendingMeta.remarks ? ` — "${pendingMeta.remarks}"` : ''}`}
+                                      >
+                                        <Clock className="h-2.5 w-2.5 text-amber-700 shrink-0" />
+                                        <span>
+                                          Pending
+                                          {pendingMeta.callbackDisplay
+                                            ? ` • ${pendingMeta.callbackDisplay}`
+                                            : ''}
+                                        </span>
+                                      </span>
+                                    )}
+                                    {resubmission && (
+                                      <span
+                                        className="inline-flex items-center gap-1 rounded-md bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[10px] font-bold text-indigo-900"
+                                        title={`Re-Submitted: ${resubmission.reasonLabel}${resubmission.remarks ? ` — "${resubmission.remarks}"` : ''}`}
+                                      >
+                                        <RotateCcw className="h-2.5 w-2.5 text-indigo-600 shrink-0" />
+                                        <span>Re-Submitted</span>
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              ) : (
+                                <span
+                                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold ${
+                                    actionState.category === 'INCOMPLETE'
+                                      ? 'border-amber-200 bg-amber-50 text-amber-800'
+                                      : 'border-slate-200 bg-slate-100 text-slate-700'
+                                  }`}
+                                  title="Previous / historical data — Approve & Cancel actions are disabled and only shown for Pending Approval rows"
+                                >
+                                  {actionState.category === 'INCOMPLETE'
+                                    ? actionState.statusLabel
+                                    : `Previous Data • ${actionState.statusLabel}`}
+                                </span>
+                              )}
+                            </td>
+
+                            {/* Dynamic Excel Columns OR Standard CRM Columns */}
+                            {useExcelSheetView ? (
+                              sheetHeaders.map((header, colIdx) => {
+                                const cellVal = resolvePendingSheetCellValue(
+                                  req,
+                                  header,
+                                  colIdx,
+                                  sheetHeaders,
+                                  rowIdx,
+                                );
+                                return (
+                                  <td
+                                    key={`${req.id}-${colIdx}`}
+                                    className="px-3 py-2.5 whitespace-nowrap max-w-[260px] truncate text-slate-800"
+                                    title={cellVal}
+                                  >
+                                    {cellVal}
+                                  </td>
+                                );
+                              })
+                            ) : (
+                              <>
+                                <td className="px-3 py-2.5 whitespace-nowrap">
+                                  <div className="font-mono font-bold text-slate-900">
+                                    {req.order?.orderNumber || req.lead?.leadCode || req.leadId?.slice(0, 8)}
+                                  </div>
+                                  {req.lead?.leadCode && (
+                                    <div className="font-mono text-[10px] text-slate-500">
+                                      {req.lead.leadCode}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="px-3 py-2.5 whitespace-nowrap">
+                                  <div className="font-semibold text-slate-900">{customerDisplay}</div>
+                                  {req.lead?.phoneNumber && (
+                                    <div className="flex items-center gap-1 text-[11px] font-mono text-emerald-700">
+                                      <Phone className="h-2.5 w-2.5" />
+                                      {req.lead.phoneNumber}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="px-3 py-2.5 whitespace-nowrap font-medium text-slate-800">
+                                  {formatCleanPersonName(req.lead?.assignedTo || req.order?.createdBy)}
+                                </td>
+                                <td className="px-3 py-2.5 text-slate-700 max-w-[260px] truncate">
+                                  {req.order?.items?.length > 0
+                                    ? req.order.items
+                                        .map((it: any) => `${it.product?.name || 'Item'} ×${it.quantity}`)
+                                        .join(', ')
+                                    : req.lead?.productInterest || 'Ayurvedic Product'}
+                                </td>
+                                <td className="px-3 py-2.5 font-mono font-bold text-emerald-800 whitespace-nowrap">
+                                  {req.order?.totalAmount
+                                    ? `₹${Number(req.order.totalAmount).toLocaleString('en-IN')}`
+                                    : '—'}
+                                </td>
+                                <td className="px-3 py-2.5 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                                  {formatIstTime(req.createdAt || req.order?.createdAt)}
+                                </td>
+                              </>
+                            )}
+                          </tr>
+                        );
+                      })}
+                    </React.Fragment>
+                  ))
                 )}
               </tbody>
             </table>
@@ -828,7 +1145,7 @@ function ApprovalDashboardContent() {
         }}
         onOrderCreated={(order) => {
           setSuccessMsg(
-            `Order ${order?.orderNumber || approvingItem?.lead?.leadCode || ''} verified, approved & released to Billing Queue!`,
+            `Order ${order?.orderNumber || approvingItem?.lead?.leadCode || ''} verified, approved & moved to Confirm Sheet + Billing Queue!`,
           );
           fetchDashboard();
         }}

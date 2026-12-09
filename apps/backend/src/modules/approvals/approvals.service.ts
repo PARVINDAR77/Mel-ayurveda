@@ -159,7 +159,7 @@ export class ApprovalsService {
    */
   async getQueue(query: ApprovalQueueQueryDto, user?: AuthenticatedUser) {
     const page = Math.max(1, Number(query.page) || 1);
-    const limit = Math.max(1, Math.min(200, Number(query.limit) || 20));
+    const limit = Math.max(1, Math.min(300, Number(query.limit) || 20));
     const skip = (page - 1) * limit;
     const isSalesperson = user?.role === RoleType.SALESPERSON;
 
@@ -174,6 +174,8 @@ export class ApprovalsService {
     } else if (filter === ApprovalQueueFilter.CLAIMED) {
       where.decision = null;
       where.officerId = { not: null };
+    } else if (filter === ApprovalQueueFilter.APPROVED) {
+      where.decision = ApprovalDecision.APPROVE;
     } else if (filter === ApprovalQueueFilter.DECIDED) {
       where.decision = { not: null };
     }
@@ -200,7 +202,10 @@ export class ApprovalsService {
         where,
         skip,
         take: limit,
-        orderBy: [{ createdAt: 'desc' }, { updatedAt: 'desc' }], // Newest forwarded to approval strictly on top
+        orderBy:
+          filter === ApprovalQueueFilter.APPROVED || filter === ApprovalQueueFilter.DECIDED
+            ? [{ decidedAt: 'desc' }, { updatedAt: 'desc' }, { createdAt: 'desc' }]
+            : [{ createdAt: 'desc' }, { updatedAt: 'desc' }], // Newest strictly on top
         include: {
           lead: {
             select: {
@@ -324,11 +329,34 @@ export class ApprovalsService {
               trackingAwb: true,
             },
           },
+          invoice: {
+            select: {
+              id: true,
+              invoiceNumber: true,
+              grandTotal: true,
+            },
+          },
         },
       });
 
-      // Prioritize DRAFT orders awaiting approval ahead of older historical orders (e.g. repeat clients)
+      // Prioritize orders cleanly:
+      // - For APPROVED (Confirm Sheet): CONFIRMED/PROCESSING/SHIPPED/DELIVERED orders first
+      // - For Active Pending Sheet: DRAFT orders awaiting approval first
       const prioritizedOrders = [...orders].sort((a, b) => {
+        if (filter === ApprovalQueueFilter.APPROVED) {
+          const rank = (st: OrderStatus) =>
+            st === OrderStatus.CONFIRMED ||
+            st === OrderStatus.PROCESSING ||
+            st === OrderStatus.SHIPPED ||
+            st === OrderStatus.DELIVERED
+              ? 0
+              : st === OrderStatus.DRAFT
+                ? 1
+                : 2;
+          const diff = rank(a.status) - rank(b.status);
+          if (diff !== 0) return diff;
+          return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        }
         const aDraft = a.status === OrderStatus.DRAFT ? 0 : 1;
         const bDraft = b.status === OrderStatus.DRAFT ? 0 : 1;
         if (aDraft !== bDraft) return aDraft - bDraft;
@@ -472,6 +500,13 @@ export class ApprovalsService {
 
     const pendingApprovalCount = enriched.filter((item) => item.isPendingApproval).length;
     const previousDataCount = enriched.length - pendingApprovalCount;
+    const markedPendingCount = enriched.filter(
+      (item) =>
+        item.isPendingApproval &&
+        (String(item.officerNotes || '').includes('[APPROVAL PENDING:') ||
+          String(item.order?.notes || '').includes('[APPROVAL PENDING:')),
+    ).length;
+    const newArrivalsCount = Math.max(0, pendingApprovalCount - markedPendingCount);
 
     const effectiveTotal = Math.max(total, enriched.length);
 
@@ -484,6 +519,8 @@ export class ApprovalsService {
         totalPages: Math.ceil(effectiveTotal / limit),
         pendingApprovalCount,
         previousDataCount,
+        markedPendingCount,
+        newArrivalsCount,
         activeSheetHeaders,
         activeSheetFileName,
       },
