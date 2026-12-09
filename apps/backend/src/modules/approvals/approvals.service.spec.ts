@@ -1089,5 +1089,118 @@ describe('ApprovalsService Unit Tests', () => {
       expect(res.meta.markedPendingCount).toBe(1);
       expect(res.meta.newArrivalsCount).toBe(1);
     });
+
+    it('reconciles orphaned DRAFT orders (preserving [APPROVAL PENDING] banner & createdAt) into open ApprovalRequests on getQueue(ALL_ACTIVE)', async () => {
+      const origDate = new Date('2026-12-09T04:00:00.000Z');
+      prisma.lead.findMany = jest.fn().mockResolvedValue([]);
+      prisma.lead.findUnique = jest.fn().mockResolvedValue({
+        id: 'lead-orphan-1',
+        status: LeadStatus.FOLLOW_UP_REQUIRED,
+      });
+      prisma.approvalRequest.findFirst = jest.fn().mockResolvedValue(null);
+      prisma.approvalRequest.findMany
+        .mockResolvedValueOnce([]) // existing open requests inside reconcileOrphanedPendingItems
+        .mockResolvedValueOnce([
+          {
+            id: 'apr-reconciled-1',
+            leadId: 'lead-orphan-1',
+            decision: null,
+            officerNotes:
+              '[APPROVAL PENDING: BUSY_CALL_LATER | Callback: 2026-12-09T11:00:00.000Z | By: MEL-APR-001] Call at 4pm | Formulations: Arthex Oil (×1) | Order MEL-ORD-2026-00901 (₹999)',
+            createdAt: origDate,
+            lead: {
+              id: 'lead-orphan-1',
+              leadCode: 'MEL-LEAD-000901',
+              customerName: 'Orphaned Draft Patient',
+              phoneNumber: '9876500901',
+              status: LeadStatus.APPROVAL_REQUESTED,
+              rawPayload: null,
+            },
+          },
+        ]);
+      prisma.approvalRequest.count.mockResolvedValue(1);
+      prisma.order.findMany
+        .mockResolvedValueOnce([
+          {
+            id: 'ord-draft-901',
+            orderNumber: 'MEL-ORD-2026-00901',
+            status: OrderStatus.DRAFT,
+            totalAmount: 999,
+            notes:
+              '[LEAD:lead-orphan-1]\n[APPROVAL PENDING: BUSY_CALL_LATER | Callback: 2026-12-09T11:00:00.000Z | By: MEL-APR-001] Call at 4pm',
+            createdAt: origDate,
+            customer: {
+              id: 'cust-901',
+              fullName: 'Orphaned Draft Patient',
+              phoneNumber: '9876500901',
+              convertedFromId: 'lead-orphan-1',
+            },
+            items: [{ quantity: 1, product: { name: 'Arthex Oil' } }],
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: 'ord-draft-901',
+            orderNumber: 'MEL-ORD-2026-00901',
+            status: OrderStatus.DRAFT,
+            totalAmount: 999,
+            createdAt: origDate,
+            customer: { convertedFromId: 'lead-orphan-1', phoneNumber: '9876500901' },
+            shipment: null,
+          },
+        ]);
+
+      const res = await service.getQueue({ filter: ApprovalQueueFilter.ALL_ACTIVE, page: 1, limit: 100 });
+
+      expect(prisma.approvalRequest.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            leadId: 'lead-orphan-1',
+            createdAt: origDate,
+            officerNotes: expect.stringContaining('[APPROVAL PENDING: BUSY_CALL_LATER'),
+          }),
+        }),
+      );
+      expect(res.data).toHaveLength(1);
+      expect(res.meta.pendingApprovalCount).toBe(1);
+      expect(res.meta.markedPendingCount).toBe(1);
+    });
+
+    it('does not misclassify a brand-new Pending Sheet request as Previous Data due to a repeat customer older DELIVERED order', async () => {
+      prisma.approvalRequest.count.mockResolvedValue(1);
+      prisma.approvalRequest.findMany.mockResolvedValue([
+        {
+          id: 'apr-repeat-new',
+          leadId: 'lead-repeat-new',
+          decision: null,
+          officerNotes: 'New repeat inquiry',
+          createdAt: new Date('2026-12-09T07:00:00.000Z'),
+          lead: {
+            id: 'lead-repeat-new',
+            leadCode: 'MEL-LEAD-000950',
+            customerName: 'Repeat Patient',
+            phoneNumber: '9876500950',
+            status: LeadStatus.APPROVAL_REQUESTED,
+            rawPayload: null,
+          },
+        },
+      ]);
+      prisma.order.findMany.mockResolvedValue([
+        {
+          id: 'ord-old-delivered',
+          orderNumber: 'MEL-ORD-2026-00001',
+          status: OrderStatus.DELIVERED,
+          createdAt: new Date('2026-11-01T10:00:00.000Z'),
+          customer: { convertedFromId: 'lead-old-other', phoneNumber: '9876500950' },
+          shipment: { status: 'DELIVERED' },
+        },
+      ]);
+
+      const res = await service.getQueue({ filter: ApprovalQueueFilter.ALL_ACTIVE, page: 1, limit: 100 });
+
+      expect(res.data).toHaveLength(1);
+      expect(res.data[0].isPendingApproval).toBe(true);
+      expect(res.data[0].order).toBeNull();
+    });
   });
 });

@@ -155,6 +155,299 @@ export class ApprovalsService {
   }
 
   /**
+   * Self-healing reconciliation for active Pending Sheet queues:
+   * 1. Any active DRAFT Order (not cancelled, no cancelled shipment) without an open ApprovalRequest
+   *    (e.g., orders created without leadId, imported via Excel, or re-submitted via Fix & Re-submit)
+   *    is linked to its Lead (or gets a clean Lead record) and receives an open ApprovalRequest (decision: null)
+   *    preserving its original order creation date and any [APPROVAL PENDING: ...] remarks.
+   * 2. Any Lead in APPROVAL_REQUESTED / PENDING_REVIEW / UNDER_REVIEW that has no open ApprovalRequest
+   *    and no non-DRAFT terminal order receives an open ApprovalRequest so nothing is ever stranded invisible.
+   */
+  private async reconcileOrphanedPendingItems(): Promise<void> {
+    if (
+      typeof this.prisma.order?.findMany !== 'function' ||
+      typeof this.prisma.lead?.findMany !== 'function' ||
+      typeof this.prisma.approvalRequest?.findFirst !== 'function' ||
+      typeof this.prisma.approvalRequest?.create !== 'function'
+    ) {
+      return;
+    }
+
+    try {
+      const [openApprovals, draftOrders] = await Promise.all([
+        this.prisma.approvalRequest.findMany({
+          where: { decision: null },
+          select: { leadId: true },
+        }),
+        this.prisma.order.findMany({
+          where: {
+            status: OrderStatus.DRAFT,
+            OR: [{ shipment: null }, { shipment: { status: { not: 'CANCELLED' } } }],
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 200,
+          include: {
+            customer: {
+              select: {
+                id: true,
+                fullName: true,
+                phoneNumber: true,
+                alternatePhone: true,
+                address: true,
+                city: true,
+                state: true,
+                convertedFromId: true,
+              },
+            },
+            items: {
+              include: {
+                product: { select: { name: true } },
+              },
+            },
+          },
+        }),
+      ]);
+
+      const openLeadIds = new Set<string>(
+        (openApprovals || []).map((r: any) => r.leadId).filter(Boolean),
+      );
+
+      // Step A: Reconcile orphaned DRAFT Orders into open ApprovalRequests
+      for (const draftOrder of draftOrders || []) {
+        let targetLeadId: string | null = null;
+
+        // 1. Explicit [LEAD:<uuid>] tag in order notes
+        const leadTagMatch = String(draftOrder.notes || '').match(
+          /\[LEAD:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]/i,
+        );
+        if (leadTagMatch?.[1]) {
+          targetLeadId = leadTagMatch[1];
+        }
+
+        // 2. Customer convertedFromId
+        if (!targetLeadId && draftOrder.customer?.convertedFromId) {
+          targetLeadId = draftOrder.customer.convertedFromId;
+        }
+
+        // 3. Match latest Lead by customer phone number
+        if (!targetLeadId && draftOrder.customer?.phoneNumber && typeof this.prisma.lead?.findFirst === 'function') {
+          const rawPhone = String(draftOrder.customer.phoneNumber).trim();
+          const digits = rawPhone.replace(/\D/g, '').slice(-10);
+          const matchedLead = await this.prisma.lead.findFirst({
+            where: {
+              OR: [
+                { phoneNumber: rawPhone },
+                ...(digits.length === 10
+                  ? [{ phoneNumber: digits }, { phoneNumber: `+91${digits}` }]
+                  : []),
+              ],
+            },
+            orderBy: { createdAt: 'desc' },
+            select: { id: true },
+          });
+          if (matchedLead?.id) {
+            targetLeadId = matchedLead.id;
+          }
+        }
+
+        // Verify targetLeadId actually exists; otherwise create a clean Lead record for this DRAFT order
+        if (targetLeadId && typeof this.prisma.lead?.findUnique === 'function') {
+          const exists = await this.prisma.lead.findUnique({
+            where: { id: targetLeadId },
+            select: { id: true, status: true },
+          });
+          if (!exists) {
+            targetLeadId = null;
+          } else if (openLeadIds.has(exists.id)) {
+            continue;
+          }
+        } else if (targetLeadId && openLeadIds.has(targetLeadId)) {
+          continue;
+        }
+
+        if (!targetLeadId && typeof this.prisma.lead?.create === 'function') {
+          const rand = `${Date.now().toString().slice(-5)}${Math.floor(Math.random() * 100)
+            .toString()
+            .padStart(2, '0')}`;
+          const safeOrderSuffix = String(draftOrder.orderNumber || rand)
+            .replace(/[^A-Za-z0-9-]/g, '')
+            .slice(-12);
+          const productSummary = Array.isArray(draftOrder.items) && draftOrder.items.length > 0
+            ? draftOrder.items.map((it: any) => it.product?.name || 'Formulation').join(', ').slice(0, 250)
+            : 'Ayurvedic Formulation Order';
+
+          const createdLead = await this.prisma.lead.create({
+            data: {
+              leadCode: `MEL-LEAD-ORD-${safeOrderSuffix}-${rand}`.slice(0, 50),
+              customerName: draftOrder.customer?.fullName || 'Patient',
+              phoneNumber: draftOrder.customer?.phoneNumber || '0000000000',
+              alternatePhone: draftOrder.customer?.alternatePhone || null,
+              address: draftOrder.customer?.address || null,
+              city: draftOrder.customer?.city || null,
+              state: draftOrder.customer?.state || null,
+              productInterest: productSummary,
+              status: LeadStatus.APPROVAL_REQUESTED,
+              assignedToId: draftOrder.createdById || null,
+              createdById: draftOrder.createdById || null,
+              createdAt: draftOrder.createdAt || new Date(),
+            },
+          });
+          targetLeadId = createdLead.id;
+
+          if (draftOrder.customerId && !draftOrder.customer?.convertedFromId && typeof this.prisma.customer?.update === 'function') {
+            try {
+              await this.prisma.customer.update({
+                where: { id: draftOrder.customerId },
+                data: { convertedFromId: targetLeadId },
+              });
+            } catch {
+              // Non-blocking customer back-link
+            }
+          }
+        }
+
+        if (!targetLeadId || openLeadIds.has(targetLeadId)) {
+          continue;
+        }
+
+        // Guard against race condition duplicates
+        const existingOpen = await this.prisma.approvalRequest.findFirst({
+          where: { leadId: targetLeadId, decision: null },
+          select: { id: true },
+        });
+        if (existingOpen) {
+          openLeadIds.add(targetLeadId);
+          continue;
+        }
+
+        // Keep lead status aligned with Pending Sheet
+        if (typeof this.prisma.lead?.update === 'function') {
+          try {
+            await this.prisma.lead.update({
+              where: { id: targetLeadId },
+              data: { status: LeadStatus.APPROVAL_REQUESTED },
+            });
+          } catch {
+            // Non-blocking status sync
+          }
+        }
+
+        // Preserve any [APPROVAL PENDING: ...] banner from order.notes + formulations summary
+        const pendingBannerLine = String(draftOrder.notes || '')
+          .split('\n')
+          .map((l) => l.trim())
+          .find((l) => l.startsWith('[APPROVAL PENDING:'));
+        const formulationSummary =
+          Array.isArray(draftOrder.items) && draftOrder.items.length > 0
+            ? draftOrder.items
+                .map((it: any) => `${it.product?.name || 'Formulation'} (×${it.quantity || 1})`)
+                .join(', ')
+            : 'Ayurvedic Formulation';
+        const baseSummary = `Formulations: ${formulationSummary} | Order ${draftOrder.orderNumber} (₹${draftOrder.totalAmount})`;
+        const officerNotes = pendingBannerLine
+          ? `${pendingBannerLine} | ${baseSummary}`
+          : baseSummary;
+
+        await this.prisma.approvalRequest.create({
+          data: {
+            leadId: targetLeadId,
+            officerNotes,
+            createdAt: draftOrder.createdAt || new Date(),
+          },
+        });
+        openLeadIds.add(targetLeadId);
+        this.logger.log(
+          `Reconciled orphaned DRAFT order ${draftOrder.orderNumber} into Pending Sheet (leadId=${targetLeadId}).`,
+        );
+      }
+
+      // Step B: Reconcile orphaned APPROVAL_REQUESTED / PENDING_REVIEW / UNDER_REVIEW leads
+      const orphanedLeads = await this.prisma.lead.findMany({
+        where: {
+          status: {
+            in: [LeadStatus.APPROVAL_REQUESTED, LeadStatus.PENDING_REVIEW, LeadStatus.UNDER_REVIEW],
+          },
+          approvalRequests: { none: { decision: null } },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 200,
+        select: {
+          id: true,
+          leadCode: true,
+          status: true,
+          phoneNumber: true,
+          productInterest: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      });
+
+      for (const lead of orphanedLeads || []) {
+        if (openLeadIds.has(lead.id)) continue;
+
+        // Skip leads that already have a confirmed/billed/shipped/delivered order
+        const terminalOrder =
+          typeof this.prisma.order?.findFirst === 'function'
+            ? await this.prisma.order.findFirst({
+                where: {
+                  status: {
+                    in: [
+                      OrderStatus.CONFIRMED,
+                      OrderStatus.PROCESSING,
+                      OrderStatus.SHIPPED,
+                      OrderStatus.DELIVERED,
+                    ],
+                  },
+                  OR: [
+                    { customer: { convertedFromId: lead.id } },
+                    { notes: { contains: `[LEAD:${lead.id}]` } },
+                  ],
+                },
+                select: { id: true },
+              })
+            : null;
+        if (terminalOrder) continue;
+
+        const existingOpen = await this.prisma.approvalRequest.findFirst({
+          where: { leadId: lead.id, decision: null },
+          select: { id: true },
+        });
+        if (existingOpen) {
+          openLeadIds.add(lead.id);
+          continue;
+        }
+
+        if (lead.status !== LeadStatus.APPROVAL_REQUESTED && typeof this.prisma.lead?.update === 'function') {
+          try {
+            await this.prisma.lead.update({
+              where: { id: lead.id },
+              data: { status: LeadStatus.APPROVAL_REQUESTED },
+            });
+          } catch {
+            // Non-blocking status sync
+          }
+        }
+
+        await this.prisma.approvalRequest.create({
+          data: {
+            leadId: lead.id,
+            officerNotes: lead.productInterest
+              ? `Product Inquiry: ${lead.productInterest}`
+              : 'Awaiting Confirmation Team verification',
+            createdAt: lead.updatedAt || lead.createdAt || new Date(),
+          },
+        });
+        openLeadIds.add(lead.id);
+        this.logger.log(
+          `Reconciled orphaned ${lead.status} lead ${lead.leadCode} into Pending Sheet.`,
+        );
+      }
+    } catch (reconcileErr) {
+      this.logger.warn(`Pending Sheet orphan reconciliation skipped: ${reconcileErr}`);
+    }
+  }
+
+  /**
    * Retrieves the centralized Approval Queue for medical advisors & commercial heads.
    */
   async getQueue(query: ApprovalQueueQueryDto, user?: AuthenticatedUser) {
@@ -165,6 +458,15 @@ export class ApprovalsService {
 
     const where: any = {};
     const filter = query.filter || ApprovalQueueFilter.ALL_ACTIVE;
+
+    // Self-heal any orphaned DRAFT orders or APPROVAL_REQUESTED/PENDING_REVIEW leads before reading active Pending Sheet
+    if (
+      filter === ApprovalQueueFilter.ALL_ACTIVE ||
+      filter === ApprovalQueueFilter.PENDING ||
+      filter === ApprovalQueueFilter.CLAIMED
+    ) {
+      await this.reconcileOrphanedPendingItems();
+    }
 
     if (filter === ApprovalQueueFilter.ALL_ACTIVE) {
       where.decision = null;
@@ -375,13 +677,21 @@ export class ApprovalsService {
             ordersByLeadId.set(lid, order);
           }
         }
-        // 3. Customer phone match
+        // 3. Customer phone match (never attach an older historical non-DRAFT order onto a brand-new Pending Sheet request)
         for (const r of deduplicated) {
           if (r.leadId && !ordersByLeadId.has(r.leadId) && r.lead?.phoneNumber) {
             const cleanLeadPhone = r.lead.phoneNumber.replace(/\D/g, '').slice(-10);
             const cleanCustPhone = order.customer?.phoneNumber?.replace(/\D/g, '').slice(-10);
             if (cleanLeadPhone && cleanCustPhone && cleanLeadPhone === cleanCustPhone) {
-              ordersByLeadId.set(r.leadId, order);
+              const isStaleHistoricalOrder =
+                filter !== ApprovalQueueFilter.APPROVED &&
+                order.status !== OrderStatus.DRAFT &&
+                order.createdAt &&
+                r.createdAt &&
+                new Date(order.createdAt).getTime() < new Date(r.createdAt).getTime() - 5 * 60 * 1000;
+              if (!isStaleHistoricalOrder) {
+                ordersByLeadId.set(r.leadId, order);
+              }
             }
           }
         }

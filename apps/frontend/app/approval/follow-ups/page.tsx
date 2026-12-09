@@ -593,16 +593,20 @@ export default function ConfirmSheetPage() {
               <tbody className="divide-y divide-slate-100 text-slate-700">
                 {isLoading ? (
                   <tr>
-                    <td colSpan={totalColSpan} className="py-10 text-center text-slate-400">
-                      Loading confirmed orders...
+                    <td colSpan={totalColSpan} className="p-0">
+                      <div className="sticky left-0 w-[min(calc(100vw-3rem),100%)] lg:w-[min(calc(100vw-22rem),100%)] py-10 px-4 text-center text-slate-400">
+                        Loading confirmed orders...
+                      </div>
                     </td>
                   </tr>
                 ) : dateGroups.length === 0 ? (
                   <tr>
-                    <td colSpan={totalColSpan} className="py-10 text-center text-slate-400">
-                      {search || datePreset !== 'ALL'
-                        ? 'No approved leads match the selected search or date filter.'
-                        : 'No approved leads yet. Approve leads from Pending Sheet and they will appear here grouped by date.'}
+                    <td colSpan={totalColSpan} className="p-0">
+                      <div className="sticky left-0 w-[min(calc(100vw-3rem),100%)] lg:w-[min(calc(100vw-22rem),100%)] py-10 px-4 text-center text-slate-400">
+                        {search || datePreset !== 'ALL'
+                          ? 'No approved leads match the selected search or date filter.'
+                          : 'No approved leads yet. Approve leads from Pending Sheet and they will appear here grouped by date.'}
+                      </div>
                     </td>
                   </tr>
                 ) : (

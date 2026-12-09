@@ -618,6 +618,59 @@ export class OrdersService {
                 data: { convertedFromId: newLead.id },
               });
             }
+          } else if (!targetLeadId) {
+            // Ensure EVERY non-refill DRAFT order (even created without dto.leadId) also links to a Lead
+            // so it immediately gets an open ApprovalRequest and appears in Panel 03 Pending Sheet
+            if (customer.convertedFromId) {
+              targetLeadId = customer.convertedFromId;
+            } else if (typeof tx.lead?.findFirst === 'function' && customer.phoneNumber) {
+              const rawPhone = String(customer.phoneNumber).trim();
+              const digits = rawPhone.replace(/\D/g, '').slice(-10);
+              const existingLead = await tx.lead.findFirst({
+                where: {
+                  OR: [
+                    { phoneNumber: rawPhone },
+                    ...(digits.length === 10
+                      ? [{ phoneNumber: digits }, { phoneNumber: `+91${digits}` }]
+                      : []),
+                  ],
+                },
+                orderBy: { createdAt: 'desc' },
+                select: { id: true },
+              });
+              if (existingLead?.id) {
+                targetLeadId = existingLead.id;
+              }
+            }
+
+            if (!targetLeadId && typeof tx.lead?.create === 'function') {
+              const timestamp = Date.now().toString().slice(-5);
+              const formulationNames = orderItemsData
+                .map((it) => productMap.get(it.productId)?.name || 'Ayurvedic Medication')
+                .join(', ');
+              const directLead = await tx.lead.create({
+                data: {
+                  leadCode: `MEL-LEAD-ORD-${timestamp}-${Math.floor(Math.random() * 90 + 10)}`,
+                  customerName: customer.fullName || targetCustomerName,
+                  phoneNumber: customer.phoneNumber || '0000000000',
+                  alternatePhone: customer.alternatePhone,
+                  address: customer.address || undefined,
+                  city: customer.city || 'Gujarat',
+                  state: customer.state || 'Gujarat',
+                  productInterest: formulationNames.slice(0, 255) || 'Ayurvedic Formulation',
+                  status: LeadStatus.APPROVAL_REQUESTED,
+                  assignedToId: order.createdById || user.id,
+                  createdById: user.id,
+                },
+              });
+              targetLeadId = directLead.id;
+              await tx.customer
+                .update({
+                  where: { id: customer.id },
+                  data: { convertedFromId: directLead.id },
+                })
+                .catch(() => {});
+            }
           }
 
           if (targetLeadId) {
@@ -1764,6 +1817,44 @@ export class OrdersService {
         });
       }
 
+      // 4c. When a DRAFT order is edited / re-submitted by Sales (Fix & Re-submit) and remains DRAFT,
+      // guarantee an open ApprovalRequest exists so it immediately appears in Panel 03 Pending Sheet
+      if (
+        order.status === OrderStatus.DRAFT &&
+        (!targetStatus || targetStatus === OrderStatus.DRAFT) &&
+        user.role === RoleType.SALESPERSON &&
+        typeof tx.approvalRequest?.findFirst === 'function' &&
+        typeof tx.approvalRequest?.create === 'function'
+      ) {
+        const leadTagMatch = String(formattedNotes || order.notes || '').match(
+          /\[LEAD:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]/i,
+        );
+        const linkedLeadId = leadTagMatch?.[1] || order.customer?.convertedFromId || null;
+        if (linkedLeadId) {
+          const openReq = await tx.approvalRequest.findFirst({
+            where: { leadId: linkedLeadId, decision: null },
+            select: { id: true },
+          });
+          if (!openReq) {
+            const formulationSummary = (resOrder.items || [])
+              .map((it: any) => `${it.product?.name || 'Formulation'} (×${it.quantity})`)
+              .join(', ');
+            await tx.lead
+              .update({
+                where: { id: linkedLeadId },
+                data: { status: LeadStatus.APPROVAL_REQUESTED },
+              })
+              .catch(() => {});
+            await tx.approvalRequest.create({
+              data: {
+                leadId: linkedLeadId,
+                officerNotes: `Re-submitted via Fix & Re-submit by ${user.employeeCode} | Formulations: ${formulationSummary || 'Ayurvedic Formulation'} | Order ${order.orderNumber} (₹${totalAmount})`,
+              },
+            });
+          }
+        }
+      }
+
       // 5. Audit Log
       await tx.auditLog.create({
         data: {
@@ -2189,7 +2280,7 @@ export class OrdersService {
         const taxAmount = 0;
 
         // 8. Create Order in Database
-        await this.prisma.order.create({
+        const createdImportedOrder = await this.prisma.order.create({
           data: {
             orderNumber,
             customerId: customer.id,
@@ -2213,6 +2304,58 @@ export class OrdersService {
             },
           },
         });
+
+        // If imported as DRAFT (awaiting approval), also ensure Lead + open ApprovalRequest so it appears in Pending Sheet
+        if (
+          orderStatus === OrderStatus.DRAFT &&
+          typeof this.prisma.approvalRequest?.create === 'function'
+        ) {
+          let importLeadId = customer.convertedFromId || null;
+          if (!importLeadId && typeof this.prisma.lead?.create === 'function') {
+            const randSuffix = `${Date.now().toString().slice(-4)}${String(i).padStart(2, '0')}`;
+            const createdLead = await this.prisma.lead.create({
+              data: {
+                leadCode: `MEL-LEAD-IMP-${randSuffix}-${Math.floor(Math.random() * 90 + 10)}`,
+                customerName,
+                phoneNumber: formattedPhone,
+                alternatePhone: row.alternateMobile ? String(row.alternateMobile).trim() : null,
+                address: row.address ? String(row.address).trim() : null,
+                city: row.city ? String(row.city).trim() : null,
+                state: row.state ? String(row.state).trim() : null,
+                productInterest: row.disease || 'Ayurvedic Formulation',
+                status: LeadStatus.APPROVAL_REQUESTED,
+                assignedToId: creatorId,
+                createdById: user.id,
+                createdAt,
+              },
+            });
+            importLeadId = createdLead.id;
+            await this.prisma.customer
+              .update({
+                where: { id: customer.id },
+                data: { convertedFromId: importLeadId },
+              })
+              .catch(() => {});
+          }
+          if (importLeadId) {
+            const existingOpen =
+              typeof this.prisma.approvalRequest?.findFirst === 'function'
+                ? await this.prisma.approvalRequest.findFirst({
+                    where: { leadId: importLeadId, decision: null },
+                    select: { id: true },
+                  })
+                : null;
+            if (!existingOpen) {
+              await this.prisma.approvalRequest.create({
+                data: {
+                  leadId: importLeadId,
+                  officerNotes: `Imported Order ${createdImportedOrder.orderNumber} (₹${totalOrderAmount})`,
+                  createdAt,
+                },
+              });
+            }
+          }
+        }
 
         importedCount++;
       } catch (err: any) {
