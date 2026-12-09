@@ -103,6 +103,8 @@ export function cleanOrderHumanNotes(rawNotes?: string | null): string {
         !s.startsWith('[CANCELLED IN VERIFICATION:') &&
         !s.startsWith('[DOCTOR REJECTED:') &&
         !s.startsWith('[RESUBMITTED:') &&
+        !s.startsWith('[APPROVAL PENDING:') &&
+        !s.startsWith('[APPROVED FROM CONFIRM SHEET') &&
         !s.startsWith('[REFILL_ORDER]') &&
         !s.startsWith('[EXECUTIVE:') &&
         !s.startsWith('[FOLLOWUP:') &&

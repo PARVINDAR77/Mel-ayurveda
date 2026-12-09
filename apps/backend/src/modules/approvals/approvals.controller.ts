@@ -15,6 +15,7 @@ import { SubmitApprovalDto } from './dto/submit-approval.dto';
 import { ClientCancelFollowupDto } from './dto/client-cancel-followup.dto';
 import { ImportPendingSheetDto } from './dto/import-pending-sheet.dto';
 import { ReapproveFollowupDto } from './dto/reapprove-followup.dto';
+import { MarkApprovalPendingDto } from './dto/mark-approval-pending.dto';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { RoleType } from '@prisma/client';
@@ -153,6 +154,21 @@ export class ApprovalsController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.approvalsService.decideApproval(id, dto, user);
+  }
+
+  @Post(':id/mark-pending')
+  @Roles(RoleType.APPROVAL_OFFICER, RoleType.PENDING_REVIEWER, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
+  @ApiOperation({
+    summary:
+      'Keep lead & draft order inside Approval Pending Sheet, arm live callback reminder for Approval Officer, and notify particular Salesperson',
+  })
+  @ApiResponse({ status: 200, description: 'Approval marked pending and live callback scheduled' })
+  async markPendingFollowup(
+    @Param('id') id: string,
+    @Body() dto: MarkApprovalPendingDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.approvalsService.markPendingFollowup(id, dto, user);
   }
 
   @Post(':id/client-cancel-followup')

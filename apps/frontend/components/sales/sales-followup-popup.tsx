@@ -78,17 +78,23 @@ export function SalesFollowUpPopup() {
 
   const cleanPath = (pathname || '').split('?')[0];
   const isSalesSection = cleanPath === '/sales' || cleanPath.startsWith('/sales/');
+  const isApprovalSection = cleanPath === '/approval' || cleanPath.startsWith('/approval/');
   const isResellDeskRoute =
     cleanPath === '/sales/customer-care' ||
     cleanPath === '/sales/customer-care/calling' ||
     (cleanPath.startsWith('/sales/customer-care/') && user?.role === 'FOLLOWUP_EXECUTIVE');
 
-  // Strict route + role scope: Sales Panel gets ONLY SALES follow-ups; Resell Team gets ONLY RESELL follow-ups
-  const activeScope: 'SALES' | 'RESELL' | null = !isSalesSection
-    ? null
-    : user?.role === 'FOLLOWUP_EXECUTIVE' || isResellDeskRoute
-    ? 'RESELL'
-    : 'SALES';
+  // Strict route + role scope:
+  // - Panel 02 Sales gets ONLY SALES follow-ups
+  // - Panel 06 Resell gets ONLY RESELL follow-ups
+  // - Panel 03 Confirmation Team gets ONLY APPROVAL pending verification callbacks
+  const activeScope: 'SALES' | 'RESELL' | 'APPROVAL' | null = isApprovalSection
+    ? 'APPROVAL'
+    : !isSalesSection
+      ? null
+      : user?.role === 'FOLLOWUP_EXECUTIVE' || isResellDeskRoute
+        ? 'RESELL'
+        : 'SALES';
 
   const dismissedStorageKey =
     user?.id && activeScope ? `mel_followup_dismissed_${user.id}_${activeScope}` : '';
@@ -114,20 +120,31 @@ export function SalesFollowUpPopup() {
     Boolean(activeScope) &&
     isAuthenticated &&
     Boolean(user) &&
-    (activeScope === 'SALES'
-      ? user?.role === 'SALESPERSON' ||
+    (activeScope === 'APPROVAL'
+      ? user?.role === 'APPROVAL_OFFICER' ||
+        user?.role === 'PENDING_REVIEWER' ||
         user?.role === 'SUPER_ADMIN' ||
-        (Array.isArray(user?.extraPermissions) && user.extraPermissions.includes('SALES_LEADS'))
-      : user?.role === 'FOLLOWUP_EXECUTIVE' ||
-        user?.role === 'SUPER_ADMIN' ||
-        (Array.isArray(user?.extraPermissions) && user.extraPermissions.includes('FOLLOWUP_CARE')));
+        user?.role === 'MANAGEMENT' ||
+        (Array.isArray(user?.extraPermissions) && user.extraPermissions.includes('CLINICAL_APPROVAL'))
+      : activeScope === 'SALES'
+        ? user?.role === 'SALESPERSON' ||
+          user?.role === 'SUPER_ADMIN' ||
+          (Array.isArray(user?.extraPermissions) && user.extraPermissions.includes('SALES_LEADS'))
+        : user?.role === 'FOLLOWUP_EXECUTIVE' ||
+          user?.role === 'SUPER_ADMIN' ||
+          (Array.isArray(user?.extraPermissions) && user.extraPermissions.includes('FOLLOWUP_CARE')));
 
   const fetchDue = useCallback(async () => {
     if (!canPollFollowUps || !activeScope) return;
     try {
       const res = await apiClient.get(`/follow-ups/due?scope=${activeScope}`);
       const raw: any[] = Array.isArray(res.data) ? res.data : [];
-      const expectedKind = activeScope === 'RESELL' ? 'CUSTOMER_FOLLOWUP' : 'SALES_FOLLOWUP';
+      const expectedKind =
+        activeScope === 'APPROVAL'
+          ? 'APPROVAL_FOLLOWUP'
+          : activeScope === 'RESELL'
+            ? 'CUSTOMER_FOLLOWUP'
+            : 'SALES_FOLLOWUP';
       setDueItems(raw.filter((it) => it.kind === expectedKind));
     } catch {
       // Quiet fail on transient network issues
@@ -183,6 +200,7 @@ export function SalesFollowUpPopup() {
 
   const currentKey = `${current.kind}_${current.id}_${current.scheduledTime || ''}`;
   const isResell = current.kind === 'CUSTOMER_FOLLOWUP';
+  const isApproval = current.kind === 'APPROVAL_FOLLOWUP';
   const minsLate = current.scheduledTime
     ? Math.max(0, Math.floor((Date.now() - new Date(current.scheduledTime).getTime()) / 60000))
     : 0;
@@ -245,7 +263,11 @@ export function SalesFollowUpPopup() {
             </span>
             <BellRing className="w-4 h-4 shrink-0 text-amber-300 animate-bounce" />
             <span className="text-xs font-black uppercase tracking-wider truncate">
-              {isResell ? 'Resell Team Follow-Up' : 'Sales Follow-Up Callback'}
+              {isApproval
+                ? 'Approval Verification Callback'
+                : isResell
+                  ? 'Resell Team Follow-Up'
+                  : 'Sales Follow-Up Callback'}
             </span>
             {activeItems.length > 1 && (
               <span className="px-1.5 py-0.5 rounded-full bg-white/20 text-[10px] font-extrabold shrink-0">
@@ -332,11 +354,24 @@ export function SalesFollowUpPopup() {
               type="button"
               onClick={() => {
                 handleDismiss();
-                router.push(current.targetLink || '/sales/calling');
+                if (isApproval && current.leadId && typeof window !== 'undefined') {
+                  window.dispatchEvent(
+                    new CustomEvent('melayurveda:open-approval-lead', {
+                      detail: { leadId: current.leadId },
+                    }),
+                  );
+                }
+                router.push(current.targetLink || (isApproval ? '/approval' : '/sales/calling'));
               }}
               className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition cursor-pointer"
             >
-              <span>{isResell ? 'Open Resell Calling' : 'Open Calling'}</span>
+              <span>
+                {isApproval
+                  ? 'Open & Approve'
+                  : isResell
+                    ? 'Open Resell Calling'
+                    : 'Open Calling'}
+              </span>
               <ExternalLink className="w-3 h-3" />
             </button>
           </div>
@@ -379,11 +414,11 @@ export function SalesFollowUpPopup() {
                 type="button"
                 onClick={() => {
                   handleDismiss();
-                  router.push(current.agendaLink || '/sales/follow-ups');
+                  router.push(current.agendaLink || (isApproval ? '/approval' : '/sales/follow-ups'));
                 }}
                 className="font-bold text-slate-600 hover:text-slate-900 hover:underline cursor-pointer"
               >
-                All Agenda →
+                {isApproval ? 'Pending Sheet →' : 'All Agenda →'}
               </button>
             </div>
           </div>

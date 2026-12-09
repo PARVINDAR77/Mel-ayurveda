@@ -14,6 +14,7 @@ import { BulkActionBar } from '../../../components/ui/bulk-action-bar';
 import { useBulkSelection } from '../../../hooks/use-bulk-selection';
 import { ExcelColumnDef } from '../../../lib/export-excel';
 import { CreateOrderModal } from '../../../components/sales/create-order-modal';
+import { ApprovalPendingModal } from '../../../components/approval/approval-pending-modal';
 import { resolvePendingSheetCellValue } from '../../../lib/pending-sheet-utils';
 import { parseResubmissionBanner } from '../../../lib/resubmission-reasons';
 import {
@@ -97,8 +98,9 @@ export default function ConfirmSheetPage() {
   const [search, setSearch] = useState('');
   const [reasonFilter, setReasonFilter] = useState('ALL');
 
-  // Inspection Drawer & Re-Approve Order Modal
+  // Inspection Drawer, Pending Callback & Re-Approve Order Modal
   const [inspectingItem, setInspectingItem] = useState<any | null>(null);
+  const [pendingItem, setPendingItem] = useState<any | null>(null);
   const [approvingItem, setApprovingItem] = useState<any | null>(null);
 
   const sheetHeaders = useMemo(
@@ -1054,6 +1056,19 @@ export default function ConfirmSheetPage() {
         )}
       </Drawer>
 
+      {/* Approval Pending & Live Callback Scheduler Modal */}
+      <ApprovalPendingModal
+        isOpen={Boolean(pendingItem)}
+        onClose={() => setPendingItem(null)}
+        approvalItem={pendingItem}
+        onSuccess={() => {
+          setSuccessMsg(
+            'Lead returned to Pending Sheet with a live callback reminder! The booking salesperson has been notified.',
+          );
+          refreshAll();
+        }}
+      />
+
       {/* Pre-Filled Order Box for Confirm Sheet Re-Approval directly to Billing */}
       <CreateOrderModal
         isOpen={Boolean(approvingItem)}
@@ -1062,6 +1077,10 @@ export default function ConfirmSheetPage() {
         approvalMode="CONFIRM_SHEET"
         lead={approvingItem?.lead}
         existingOrder={approvingItem?.order}
+        onMarkPending={(reqItem) => {
+          setApprovingItem(null);
+          setPendingItem(reqItem);
+        }}
         onOrderCreated={(order) => {
           setSuccessMsg(
             `Order ${order?.orderNumber || approvingItem?.lead?.leadCode || ''} verified, approved from Confirm Sheet & released to Billing Queue!`,

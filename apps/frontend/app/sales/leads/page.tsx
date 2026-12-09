@@ -17,6 +17,7 @@ import { ImportButton } from '../../../components/ui/import-button';
 import { ExcelColumnDef } from '../../../lib/export-excel';
 import { OFFICIAL_SALES_LEADS_EXPORT_COLUMNS } from '../../../lib/official-sales-export';
 import { getPaymentModeShortLabel, isNonDelhiveryPaymentMode } from '../../../lib/payment-mode';
+import { parseApprovalPendingMeta } from '../../../lib/approval-pending';
 import {
   UserPlus,
   RefreshCw,
@@ -49,6 +50,26 @@ function getIstDateKey(input?: string | Date | null): string {
 function getIstMonthKey(input?: string | Date | null): string {
   const dateKey = getIstDateKey(input);
   return dateKey ? dateKey.slice(0, 7) : '';
+}
+
+function getLeadApprovalPendingInfo(lead: any, ordersList: any[]) {
+  if (!lead || lead.status !== 'APPROVAL_REQUESTED') return null;
+  if (lead.latestOrder?.status === 'DRAFT') {
+    const parsed = parseApprovalPendingMeta(lead.latestOrder.notes);
+    if (parsed) return parsed;
+  }
+  const leadPhoneDigits = String(lead?.phoneNumber || '').replace(/\D/g, '').slice(-10);
+  const draftOrder = (ordersList || []).find((o) => {
+    if (!o || o.status !== 'DRAFT') return false;
+    if (o.notes && String(o.notes).includes(`[LEAD:${lead.id}]`)) return true;
+    if (o.customer?.convertedFromId && o.customer.convertedFromId === lead.id) return true;
+    if (leadPhoneDigits.length === 10) {
+      const custDigits = String(o.customer?.phoneNumber || '').replace(/\D/g, '').slice(-10);
+      if (custDigits === leadPhoneDigits) return true;
+    }
+    return false;
+  });
+  return draftOrder ? parseApprovalPendingMeta(draftOrder.notes) : null;
 }
 
 function getLeadOrderRejectionInfo(lead: any, ordersList: any[]) {
@@ -498,6 +519,23 @@ function MyAssignedLeadsContent() {
             </div>
           );
         }
+        const pendingInfo = getLeadApprovalPendingInfo(item, orders);
+        if (pendingInfo) {
+          return (
+            <div className="space-y-0.5">
+              <Badge variant="warning" className="text-[10px] font-black">
+                ⏳ APPROVAL PENDING
+              </Badge>
+              <span
+                className="block text-[10px] text-amber-800 font-semibold max-w-[185px] truncate"
+                title={`${pendingInfo.reasonLabel}${pendingInfo.callbackDisplay ? ` • Callback: ${pendingInfo.callbackDisplay}` : ''}${pendingInfo.remarks ? ` — "${pendingInfo.remarks}"` : ''}`}
+              >
+                {pendingInfo.callbackDisplay ? `${pendingInfo.callbackDisplay} • ` : ''}
+                {pendingInfo.reasonLabel}
+              </span>
+            </div>
+          );
+        }
         return <Badge variant="leadStatus">{item.status}</Badge>;
       },
     },
@@ -547,11 +585,24 @@ function MyAssignedLeadsContent() {
                   Follow Up
                 </Button>
               </>
-            ) : (
-              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 bg-emerald-50 px-2 py-1 rounded border border-emerald-200 whitespace-nowrap shrink-0">
-                {item.status === 'APPROVAL_REQUESTED' ? 'In Approval Queue' : 'Deal Cleared'}
-              </span>
-            )}
+            ) : (() => {
+              const pendingInfo = getLeadApprovalPendingInfo(item, orders);
+              if (pendingInfo) {
+                return (
+                  <span
+                    className="text-[10px] font-bold uppercase tracking-wider text-amber-900 bg-amber-50 px-2 py-1 rounded border border-amber-300 whitespace-nowrap shrink-0"
+                    title={`${pendingInfo.reasonLabel}${pendingInfo.remarks ? ` — "${pendingInfo.remarks}"` : ''}`}
+                  >
+                    ⏳ Pending Callback
+                  </span>
+                );
+              }
+              return (
+                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 bg-emerald-50 px-2 py-1 rounded border border-emerald-200 whitespace-nowrap shrink-0">
+                  {item.status === 'APPROVAL_REQUESTED' ? 'In Approval Queue' : 'Deal Cleared'}
+                </span>
+              );
+            })()}
 
             <Link href={`/sales/calling?leadId=${item.id}`} className="shrink-0">
               <Button

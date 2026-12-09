@@ -55,11 +55,13 @@ export class FollowUpsController {
   @Roles(
     RoleType.SALESPERSON,
     RoleType.FOLLOWUP_EXECUTIVE,
+    RoleType.APPROVAL_OFFICER,
+    RoleType.PENDING_REVIEWER,
     RoleType.SUPER_ADMIN,
     RoleType.MANAGEMENT,
   )
   @ApiOperation({
-    summary: 'List currently due/overdue follow-up reminders owned by the current user, strictly filtered by panel scope (SALES or RESELL)',
+    summary: 'List currently due/overdue follow-up reminders owned by the current user, strictly filtered by panel scope (SALES, RESELL, or APPROVAL)',
   })
   @ApiResponse({ status: 200, description: 'Due follow-ups returned' })
   async getDueFollowUps(
@@ -97,7 +99,13 @@ export class FollowUpsController {
   }
 
   @Patch(':id/complete')
-  @Roles(RoleType.SUPER_ADMIN, RoleType.SALESPERSON, RoleType.MANAGEMENT)
+  @Roles(
+    RoleType.SUPER_ADMIN,
+    RoleType.SALESPERSON,
+    RoleType.APPROVAL_OFFICER,
+    RoleType.PENDING_REVIEWER,
+    RoleType.MANAGEMENT,
+  )
   @ApiOperation({ summary: 'Manually mark a scheduled follow-up as completed' })
   @ApiResponse({ status: 200, description: 'Follow-up marked completed' })
   async completeFollowUp(
@@ -120,7 +128,13 @@ export class FollowUpsController {
   }
 
   @Patch(':id/reschedule')
-  @Roles(RoleType.SUPER_ADMIN, RoleType.SALESPERSON, RoleType.MANAGEMENT)
+  @Roles(
+    RoleType.SUPER_ADMIN,
+    RoleType.SALESPERSON,
+    RoleType.APPROVAL_OFFICER,
+    RoleType.PENDING_REVIEWER,
+    RoleType.MANAGEMENT,
+  )
   @ApiOperation({ summary: 'Reschedule an existing callback to a new date and time' })
   @ApiResponse({ status: 200, description: 'Follow-up rescheduled' })
   async rescheduleFollowUp(
@@ -132,7 +146,13 @@ export class FollowUpsController {
   }
 
   @Patch(':id/snooze')
-  @Roles(RoleType.SUPER_ADMIN, RoleType.SALESPERSON, RoleType.MANAGEMENT)
+  @Roles(
+    RoleType.SUPER_ADMIN,
+    RoleType.SALESPERSON,
+    RoleType.APPROVAL_OFFICER,
+    RoleType.PENDING_REVIEWER,
+    RoleType.MANAGEMENT,
+  )
   @ApiOperation({ summary: 'Snooze a sales follow-up reminder by minutes or to an exact date/time' })
   @ApiResponse({ status: 200, description: 'Follow-up snoozed' })
   async snoozeFollowUp(

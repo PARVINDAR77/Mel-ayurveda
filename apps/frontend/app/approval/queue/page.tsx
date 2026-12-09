@@ -10,6 +10,7 @@ import { Drawer } from '../../../components/ui/drawer';
 import { EditOrderModal } from '../../../components/orders/edit-order-modal';
 import { DecideOrderModal } from '../../../components/orders/decide-order-modal';
 import { ApprovalCancellationModal } from '../../../components/approval/approval-cancellation-modal';
+import { ApprovalPendingModal } from '../../../components/approval/approval-pending-modal';
 import { PendingSheetImportModal } from '../../../components/approval/pending-sheet-import-modal';
 import { CreateOrderModal } from '../../../components/sales/create-order-modal';
 import {
@@ -20,6 +21,7 @@ import {
   parseResubmissionBanner,
   cleanOrderHumanNotes,
 } from '../../../lib/resubmission-reasons';
+import { parseApprovalPendingMeta } from '../../../lib/approval-pending';
 import { ExportButton } from '../../../components/ui/export-button';
 import { runBulkBatch } from '../../../hooks/use-bulk-selection';
 import { ExcelColumnDef } from '../../../lib/export-excel';
@@ -85,8 +87,9 @@ export default function ApprovalQueuePage() {
   const [decidingOrder, setDecidingOrder] = useState<any | null>(null);
   const [decidingOrderAction, setDecidingOrderAction] = useState<'CONFIRM' | 'REQUEST_RECTIFICATION' | 'REJECT'>('CONFIRM');
 
-  // Client Cancellation & Follow-Up Modal
+  // Client Cancellation, Pending Callback & Approve Order Modals
   const [cancellingItem, setCancellingItem] = useState<any | null>(null);
+  const [pendingItem, setPendingItem] = useState<any | null>(null);
   const [approvingItem, setApprovingItem] = useState<any | null>(null);
   const [isBulkRunning, setIsBulkRunning] = useState(false);
 
@@ -462,6 +465,7 @@ export default function ApprovalQueuePage() {
         const order = item.order;
         const hasOrderItems = order?.items && order.items.length > 0;
         const resubBanner = parseResubmissionBanner(item.officerNotes);
+        const pendingMeta = parseApprovalPendingMeta(item.officerNotes || order?.notes);
         const cleanCustomerNotes = cleanOrderHumanNotes(order?.notes);
 
         return (
@@ -532,8 +536,28 @@ export default function ApprovalQueuePage() {
               </div>
             )}
 
+            {/* Active Approval Pending Callback Callout */}
+            {pendingMeta && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50/90 px-2.5 py-1.5 text-[11px] text-amber-950 space-y-0.5">
+                <div className="font-extrabold flex items-center gap-1 flex-wrap">
+                  <Clock className="w-3 h-3 text-amber-600 shrink-0" />
+                  <span>Pending — {pendingMeta.reasonLabel}</span>
+                  {pendingMeta.callbackDisplay && (
+                    <span className="font-mono text-[10px] bg-white border border-amber-300 px-1.5 py-0.2 rounded">
+                      {pendingMeta.callbackDisplay}
+                    </span>
+                  )}
+                </div>
+                {pendingMeta.remarks && (
+                  <p className="text-[11px] text-amber-900 italic">
+                    &quot;{pendingMeta.remarks}&quot;
+                  </p>
+                )}
+              </div>
+            )}
+
             {/* Officer note or Review reason if set (and not duplicate) */}
-            {item.officerNotes && !resubBanner && !item.officerNotes.startsWith('Prescription Order') && (
+            {item.officerNotes && !resubBanner && !pendingMeta && !item.officerNotes.startsWith('Prescription Order') && (
               <span className="text-[11px] font-medium text-emerald-900 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 inline-block">
                 💬 {item.officerNotes}
               </span>
@@ -1466,6 +1490,20 @@ export default function ApprovalQueuePage() {
         }}
       />
 
+      {/* Approval Pending & Live Callback Scheduler Modal */}
+      <ApprovalPendingModal
+        isOpen={Boolean(pendingItem)}
+        onClose={() => setPendingItem(null)}
+        approvalItem={pendingItem}
+        onSuccess={() => {
+          setSuccessMsg(
+            'Order marked PENDING! Live callback reminder is armed and the booking salesperson has been notified.',
+          );
+          fetchQueue();
+          setTimeout(() => setSuccessMsg(null), 4000);
+        }}
+      />
+
       {/* Same Disease-First Order Box pre-filled for Confirmation Team Verification & Approval */}
       <CreateOrderModal
         isOpen={Boolean(approvingItem)}
@@ -1473,6 +1511,10 @@ export default function ApprovalQueuePage() {
         approvalRequest={approvingItem}
         lead={approvingItem?.lead}
         existingOrder={approvingItem?.order}
+        onMarkPending={(reqItem) => {
+          setApprovingItem(null);
+          setPendingItem(reqItem);
+        }}
         onCancelOrder={(reqItem) => {
           setApprovingItem(null);
           setCancellingItem(reqItem);

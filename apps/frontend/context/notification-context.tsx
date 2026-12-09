@@ -75,15 +75,18 @@ function playNotificationChime() {
 
 function detectFollowUpReminderPanel(
   notif: NotificationItem,
-): 'COURIER' | 'SALES' | 'RESELL' | null {
+): 'COURIER' | 'SALES' | 'RESELL' | 'APPROVAL' | null {
   if (notif.type !== 'URGENT') return null;
   const link = notif.link || '';
   const title = notif.title || '';
   if (link.startsWith('/management/follow-ups')) return 'COURIER';
+  if (link.startsWith('/approval')) return 'APPROVAL';
   if (link.startsWith('/sales/customer-care')) return 'RESELL';
   if (link.startsWith('/sales/calling') || link.startsWith('/sales/follow-ups')) return 'SALES';
   if (title.startsWith('⏰')) {
-    return title.toLowerCase().includes('resell') ? 'RESELL' : 'SALES';
+    const lower = title.toLowerCase();
+    if (lower.includes('approval')) return 'APPROVAL';
+    return lower.includes('resell') ? 'RESELL' : 'SALES';
   }
   return null;
 }

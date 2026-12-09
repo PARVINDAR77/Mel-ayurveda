@@ -65,7 +65,10 @@ describe('ApprovalsService Unit Tests', () => {
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
       followUp: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 'fu-pending-1' }),
         update: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       approvalRequest: {
         findUnique: jest.fn(),
@@ -840,6 +843,140 @@ describe('ApprovalsService Unit Tests', () => {
           mockOfficer,
         ),
       ).rejects.toThrow(ConflictException);
+    });
+
+    it('markPendingFollowup keeps ApprovalRequest open & Order DRAFT, creates Approval Officer callback, and notifies particular Salesperson', async () => {
+      const reqUuid = '77777777-7777-4777-8777-777777777777';
+      const leadUuid = '88888888-8888-4888-8888-888888888888';
+      const callbackIso = '2026-12-09T10:30:00.000Z';
+
+      prisma.approvalRequest.findUnique.mockResolvedValue({
+        id: reqUuid,
+        leadId: leadUuid,
+        decision: null,
+        officerNotes: 'Formulations: Darmacare Syrup (×1) | Order MEL-ORD-2026-00116 (₹1500)',
+        lead: {
+          id: leadUuid,
+          leadCode: 'MEL-LEAD-000184',
+          customerName: 'Fuleshbhai Desai',
+          phoneNumber: '6352740926',
+          assignedToId: 'sales-vaishali',
+          status: LeadStatus.APPROVAL_REQUESTED,
+        },
+      });
+      prisma.order.findMany.mockResolvedValue([
+        {
+          id: 'ord-draft-116',
+          orderNumber: 'MEL-ORD-2026-00116',
+          status: OrderStatus.DRAFT,
+          createdById: 'sales-vaishali',
+          notes: `[LEAD:${leadUuid}] | Deliver after 5pm`,
+        },
+      ]);
+      prisma.followUp.findFirst.mockResolvedValue(null);
+      prisma.followUp.create.mockResolvedValue({
+        id: 'fu-apr-pending-1',
+        leadId: leadUuid,
+        assignedToId: mockOfficer.id,
+        status: FollowUpStatus.SCHEDULED,
+      });
+      prisma.approvalRequest.update.mockResolvedValue({
+        id: reqUuid,
+        decision: null,
+        officerId: mockOfficer.id,
+      });
+
+      const res = await service.markPendingFollowup(
+        reqUuid,
+        {
+          pendingReason: 'CALL_NOT_ANSWERED',
+          scheduledTime: callbackIso,
+          pendingNotes: 'Phone ringing, customer asked to call back at 4 PM.',
+        },
+        mockOfficer,
+      );
+
+      expect(res.success).toBe(true);
+      expect(res.bookingSalespersonId).toBe('sales-vaishali');
+      // FollowUp owned strictly by Approval Officer with [APPROVAL PENDING CALLBACK] marker
+      expect(prisma.followUp.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            leadId: leadUuid,
+            assignedToId: mockOfficer.id,
+            status: FollowUpStatus.SCHEDULED,
+            reminderNotes: expect.stringContaining('[APPROVAL PENDING CALLBACK: CALL_NOT_ANSWERED]'),
+          }),
+        }),
+      );
+      // ApprovalRequest remains OPEN (no decision set!) with pending banner preserved
+      expect(prisma.approvalRequest.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: reqUuid },
+          data: expect.objectContaining({
+            officerId: mockOfficer.id,
+            followUpId: 'fu-apr-pending-1',
+            officerNotes: expect.stringContaining('[APPROVAL PENDING: CALL_NOT_ANSWERED'),
+          }),
+        }),
+      );
+      // DRAFT Order stays DRAFT and notes tagged for particular Salesperson visibility
+      expect(prisma.order.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'ord-draft-116' },
+          data: expect.objectContaining({
+            notes: expect.stringContaining('[APPROVAL PENDING: CALL_NOT_ANSWERED'),
+          }),
+        }),
+      );
+      // Real-time notification sent strictly to particular Salesperson
+      const notifSvc = (service as any).notificationsService;
+      expect(notifSvc.createNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'sales-vaishali',
+          link: '/sales/leads',
+          title: expect.stringContaining('Approval Pending'),
+        }),
+      );
+    });
+
+    it('decideApproval(APPROVE) auto-completes any open Approval Pending Callback FollowUp', async () => {
+      prisma.approvalRequest.findUnique.mockResolvedValue({
+        id: 'apr-auto-clear-1',
+        leadId: 'lead-auto-clear-1',
+        officerId: mockOfficer.id,
+        decision: null,
+        lead: {
+          id: 'lead-auto-clear-1',
+          leadCode: 'MEL-LEAD-000190',
+          customerName: 'Kalyanbhai',
+          phoneNumber: '9876543211',
+          status: LeadStatus.APPROVAL_REQUESTED,
+        },
+      });
+      prisma.approvalRequest.update.mockResolvedValue({
+        id: 'apr-auto-clear-1',
+        decision: ApprovalDecision.APPROVE,
+      });
+      prisma.order.findMany.mockResolvedValue([]);
+
+      await service.decideApproval(
+        'apr-auto-clear-1',
+        { decision: ApprovalDecision.APPROVE, officerNotes: 'Confirmed on callback' },
+        mockOfficer,
+      );
+
+      expect(prisma.followUp.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            leadId: 'lead-auto-clear-1',
+            reminderNotes: { contains: '[APPROVAL PENDING CALLBACK' },
+          }),
+          data: expect.objectContaining({
+            status: FollowUpStatus.COMPLETED,
+          }),
+        }),
+      );
     });
   });
 });

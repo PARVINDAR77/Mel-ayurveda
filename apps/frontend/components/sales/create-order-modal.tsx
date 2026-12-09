@@ -18,6 +18,7 @@ import {
   parseResubmissionBanner,
   getResubmissionReasonLabel,
 } from '../../lib/resubmission-reasons';
+import { parseApprovalPendingMeta } from '../../lib/approval-pending';
 import { Button } from '../ui/button';
 import {
   X,
@@ -33,6 +34,7 @@ import {
   XCircle,
   RotateCcw,
   AlertTriangle,
+  Clock,
 } from 'lucide-react';
 
 interface OrderItemLine {
@@ -62,6 +64,7 @@ interface CreateOrderModalProps {
   existingOrder?: any;
   resubmitFollowUp?: ResubmitFollowUpContext | null;
   onOrderCreated?: (order: any) => void;
+  onMarkPending?: (approvalRequest: any) => void;
   onCancelOrder?: (approvalRequest: any) => void;
 }
 
@@ -398,6 +401,7 @@ export function CreateOrderModal({
   existingOrder,
   resubmitFollowUp,
   onOrderCreated,
+  onMarkPending,
   onCancelOrder,
 }: CreateOrderModalProps) {
   const { user } = useAuth();
@@ -413,6 +417,9 @@ export function CreateOrderModal({
     ? parseResubmissionBanner(
         approvalRequest?.openApprovalRequest?.officerNotes || approvalRequest?.officerNotes,
       )
+    : null;
+  const approvalPendingBanner = isApprovalMode
+    ? parseApprovalPendingMeta(approvalRequest?.officerNotes || effectiveExistingOrder?.notes)
     : null;
 
   // Booking Dossier State
@@ -1194,6 +1201,28 @@ export function CreateOrderModal({
             </div>
           )}
 
+          {/* Active Pending Verification Callback Banner (Approval Officer Mode) */}
+          {isApprovalMode && approvalPendingBanner && (
+            <div className="rounded-2xl border border-amber-300 bg-amber-50/90 p-3.5 sm:p-4 shadow-2xs space-y-1">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="flex items-center gap-1.5 text-xs font-extrabold text-amber-950 uppercase tracking-wide">
+                  <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>Pending Verification — {approvalPendingBanner.reasonLabel}</span>
+                </span>
+                {approvalPendingBanner.callbackDisplay && (
+                  <span className="text-[11px] font-mono font-bold bg-white border border-amber-300 text-amber-950 px-2 py-0.5 rounded-full">
+                    Callback: {approvalPendingBanner.callbackDisplay}
+                  </span>
+                )}
+              </div>
+              {approvalPendingBanner.remarks && (
+                <p className="text-xs text-amber-950 font-semibold italic">
+                  &quot;{approvalPendingBanner.remarks}&quot;
+                </p>
+              )}
+            </div>
+          )}
+
           {/* ======================================================== */}
           {/* SECTION 1: BOOKING DOSSIER & DELIVERY DESTINATION */}
           {/* ======================================================== */}
@@ -1893,6 +1922,21 @@ export function CreateOrderModal({
                   </span>
                   <span>→</span>
                 </Button>
+
+                {isApprovalMode && onMarkPending && (
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => {
+                      onClose();
+                      onMarkPending(approvalRequest);
+                    }}
+                    className="w-full py-2.5 px-4 rounded-xl border border-amber-300/60 bg-amber-500/20 hover:bg-amber-500/35 text-amber-100 font-bold text-xs shadow-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Clock className="h-3.5 w-3.5 text-amber-300" />
+                    <span>Pending (Schedule Callback)</span>
+                  </button>
+                )}
 
                 {isApprovalMode && onCancelOrder && (
                   <button

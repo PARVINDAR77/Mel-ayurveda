@@ -452,7 +452,12 @@ export class FollowUpsService {
       throw new NotFoundException(`Follow-up with ID ${id} not found`);
     }
 
-    if (user.role === RoleType.SALESPERSON && followUp.assignedToId !== user.id) {
+    if (
+      (user.role === RoleType.SALESPERSON ||
+        user.role === RoleType.APPROVAL_OFFICER ||
+        user.role === RoleType.PENDING_REVIEWER) &&
+      followUp.assignedToId !== user.id
+    ) {
       throw new ForbiddenException(
         'Access denied: You can only complete your own scheduled follow-ups',
       );
@@ -530,7 +535,12 @@ export class FollowUpsService {
       throw new NotFoundException(`Follow-up with ID ${id} not found`);
     }
 
-    if (user.role === RoleType.SALESPERSON && followUp.assignedToId !== user.id) {
+    if (
+      (user.role === RoleType.SALESPERSON ||
+        user.role === RoleType.APPROVAL_OFFICER ||
+        user.role === RoleType.PENDING_REVIEWER) &&
+      followUp.assignedToId !== user.id
+    ) {
       throw new ForbiddenException(
         'Access denied: You can only reschedule your own follow-ups',
       );
@@ -577,7 +587,12 @@ export class FollowUpsService {
       throw new NotFoundException(`Follow-up with ID ${id} not found`);
     }
 
-    if (user.role === RoleType.SALESPERSON && followUp.assignedToId !== user.id) {
+    if (
+      (user.role === RoleType.SALESPERSON ||
+        user.role === RoleType.APPROVAL_OFFICER ||
+        user.role === RoleType.PENDING_REVIEWER) &&
+      followUp.assignedToId !== user.id
+    ) {
       throw new ForbiddenException('Access denied: You can only snooze your own follow-ups');
     }
 
@@ -663,39 +678,47 @@ export class FollowUpsService {
 
   /**
    * Returns currently DUE / OVERDUE uncompleted follow-ups strictly owned by `user.id`
-   * and strictly filtered to the active panel scope (`SALES` vs `RESELL`).
+   * and strictly filtered to the active panel scope (`SALES`, `RESELL`, or `APPROVAL`).
    */
   async getDueFollowUps(user: AuthenticatedUser, rawScope?: string) {
     const now = new Date();
     const upperScope = String(rawScope || '').trim().toUpperCase();
-    const scope: 'SALES' | 'RESELL' | 'AUTO' =
-      upperScope === 'SALES' || upperScope === 'RESELL' ? upperScope : 'AUTO';
+    const scope: 'SALES' | 'RESELL' | 'APPROVAL' | 'AUTO' =
+      upperScope === 'SALES' || upperScope === 'RESELL' || upperScope === 'APPROVAL'
+        ? upperScope
+        : 'AUTO';
 
     const isAdmin = user.role === RoleType.SUPER_ADMIN;
     const isManagement = user.role === RoleType.MANAGEMENT;
     const isSales = user.role === RoleType.SALESPERSON;
     const isResell = user.role === RoleType.FOLLOWUP_EXECUTIVE;
+    const isApproval =
+      user.role === RoleType.APPROVAL_OFFICER || user.role === RoleType.PENDING_REVIEWER;
 
     const allowSales =
-      (scope === 'SALES' || (scope === 'AUTO' && !isResell)) &&
+      (scope === 'SALES' || (scope === 'AUTO' && !isResell && !isApproval)) &&
       (isSales || isAdmin || isManagement || Boolean(user.extraPermissions?.includes('SALES_LEADS')));
 
     const allowResell =
       (scope === 'RESELL' || (scope === 'AUTO' && isResell)) &&
       (isResell || isAdmin || isManagement || Boolean(user.extraPermissions?.includes('FOLLOWUP_CARE')));
 
+    const allowApproval =
+      (scope === 'APPROVAL' || (scope === 'AUTO' && isApproval)) &&
+      (isApproval || isAdmin || isManagement || Boolean(user.extraPermissions?.includes('CLINICAL_APPROVAL')));
+
     const results: any[] = [];
 
-    // 1. Panel 02: Sales Lead Follow-Ups (strictly owned by current user — even for SUPER_ADMIN)
-    if (allowSales) {
-      const salesDue = await this.prisma.followUp.findMany({
+    // 1. Panel 02 (Sales) & Panel 03 (Approval Pending Callbacks) Follow-Ups — strictly owned by current user
+    if (allowSales || allowApproval) {
+      const leadFollowUpsDue = await this.prisma.followUp.findMany({
         where: {
           assignedToId: user.id,
           status: { in: [FollowUpStatus.SCHEDULED, FollowUpStatus.OVERDUE] },
           scheduledTime: { lte: now },
         },
         orderBy: { scheduledTime: 'asc' },
-        take: 20,
+        take: 25,
         include: {
           lead: {
             select: {
@@ -716,22 +739,49 @@ export class FollowUpsService {
         },
       });
 
-      for (const f of salesDue) {
-        results.push({
-          kind: 'SALES_FOLLOWUP',
-          id: f.id,
-          scheduledTime: f.scheduledTime,
-          status: f.status,
-          reminderNotes: f.reminderNotes || 'Scheduled consultation callback',
-          leadId: f.leadId,
-          customerName: f.lead?.customerName || 'Client',
-          phoneNumber: f.lead?.phoneNumber || '',
-          referenceCode: f.lead?.leadCode || '',
-          subtitle: f.lead?.productInterest || f.lead?.city || 'Sales Consultation',
-          assignedTo: f.assignedTo,
-          targetLink: `/sales/calling?leadId=${f.leadId}`,
-          agendaLink: '/sales/follow-ups',
-        });
+      for (const f of leadFollowUpsDue) {
+        const isApprovalPendingCallback = Boolean(
+          f.reminderNotes?.includes('[APPROVAL PENDING CALLBACK'),
+        );
+
+        if (isApprovalPendingCallback) {
+          if (!allowApproval) continue;
+          const cleanApprovalNote = (f.reminderNotes || '')
+            .replace(/^\[APPROVAL PENDING CALLBACK:\s*([^\]]+)\]\s*/i, (_, code) => `${String(code).replace(/_/g, ' ')}: `)
+            .trim();
+          results.push({
+            kind: 'APPROVAL_FOLLOWUP',
+            id: f.id,
+            scheduledTime: f.scheduledTime,
+            status: f.status,
+            reminderNotes: cleanApprovalNote || 'Scheduled approval verification callback',
+            leadId: f.leadId,
+            customerName: f.lead?.customerName || 'Client',
+            phoneNumber: f.lead?.phoneNumber || '',
+            referenceCode: f.lead?.leadCode || '',
+            subtitle: f.lead?.productInterest || f.lead?.city || 'Approval Verification',
+            assignedTo: f.assignedTo,
+            targetLink: `/approval?approveLeadId=${f.leadId}`,
+            agendaLink: '/approval',
+          });
+        } else {
+          if (!allowSales) continue;
+          results.push({
+            kind: 'SALES_FOLLOWUP',
+            id: f.id,
+            scheduledTime: f.scheduledTime,
+            status: f.status,
+            reminderNotes: f.reminderNotes || 'Scheduled consultation callback',
+            leadId: f.leadId,
+            customerName: f.lead?.customerName || 'Client',
+            phoneNumber: f.lead?.phoneNumber || '',
+            referenceCode: f.lead?.leadCode || '',
+            subtitle: f.lead?.productInterest || f.lead?.city || 'Sales Consultation',
+            assignedTo: f.assignedTo,
+            targetLink: `/sales/calling?leadId=${f.leadId}`,
+            agendaLink: '/sales/follow-ups',
+          });
+        }
       }
     }
 
@@ -849,12 +899,26 @@ export class FollowUpsService {
       if (claimed.count === 0) continue;
 
       try {
+        const isApprovalPendingCallback = Boolean(
+          item.reminderNotes?.includes('[APPROVAL PENDING CALLBACK'),
+        );
+        const cleanNote = isApprovalPendingCallback
+          ? (item.reminderNotes || '').replace(
+              /^\[APPROVAL PENDING CALLBACK:\s*([^\]]+)\]\s*/i,
+              (_, code) => `${String(code).replace(/_/g, ' ')}: `,
+            )
+          : item.reminderNotes || 'Scheduled consultation callback is due now!';
+
         await this.notificationsService.createNotification({
           userId: item.assignedToId,
-          title: `⏰ Follow-Up Call Due: ${item.lead?.customerName || 'Client'} (${item.lead?.leadCode || ''})`,
-          message: `${item.lead?.phoneNumber ? `Ph: ${item.lead.phoneNumber} • ` : ''}${item.reminderNotes || 'Scheduled consultation callback is due now!'}`,
+          title: isApprovalPendingCallback
+            ? `⏰ Approval Callback Due: ${item.lead?.customerName || 'Client'} (${item.lead?.leadCode || ''})`
+            : `⏰ Follow-Up Call Due: ${item.lead?.customerName || 'Client'} (${item.lead?.leadCode || ''})`,
+          message: `${item.lead?.phoneNumber ? `Ph: ${item.lead.phoneNumber} • ` : ''}${cleanNote}`,
           type: NotificationType.URGENT,
-          link: `/sales/calling?leadId=${item.leadId}`,
+          link: isApprovalPendingCallback
+            ? `/approval?approveLeadId=${item.leadId}`
+            : `/sales/calling?leadId=${item.leadId}`,
         });
         fired += 1;
       } catch (err) {

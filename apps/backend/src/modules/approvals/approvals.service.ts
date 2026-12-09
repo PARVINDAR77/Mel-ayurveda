@@ -29,6 +29,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { ClientCancelFollowupDto } from './dto/client-cancel-followup.dto';
 import { ImportPendingSheetDto } from './dto/import-pending-sheet.dto';
 import { ReapproveFollowupDto } from './dto/reapprove-followup.dto';
+import { MarkApprovalPendingDto } from './dto/mark-approval-pending.dto';
 import {
   evaluatePendingSheetRowState,
   parsePendingSheetStatus,
@@ -809,7 +810,22 @@ export class ApprovalsService {
         });
       }
 
-      // 4. Log lead status transition
+      // 4. Auto-complete any open Approval Officer pending callback reminders for this lead
+      if (tx.followUp?.updateMany) {
+        await tx.followUp.updateMany({
+          where: {
+            leadId: request.leadId,
+            status: { in: [FollowUpStatus.SCHEDULED, FollowUpStatus.OVERDUE] },
+            reminderNotes: { contains: '[APPROVAL PENDING CALLBACK' },
+          },
+          data: {
+            status: FollowUpStatus.COMPLETED,
+            completedAt: new Date(),
+          },
+        });
+      }
+
+      // 5. Log lead status transition
       await tx.leadStatusHistory.create({
         data: {
           leadId: request.leadId,
@@ -1182,6 +1198,21 @@ export class ApprovalsService {
     }`;
 
     const result = await this.prisma.$transaction(async (tx) => {
+      // 0. Auto-complete any open Approval Officer pending callback reminders for this lead
+      if (tx.followUp?.updateMany) {
+        await tx.followUp.updateMany({
+          where: {
+            leadId: request.leadId,
+            status: { in: [FollowUpStatus.SCHEDULED, FollowUpStatus.OVERDUE] },
+            reminderNotes: { contains: '[APPROVAL PENDING CALLBACK' },
+          },
+          data: {
+            status: FollowUpStatus.COMPLETED,
+            completedAt: new Date(),
+          },
+        });
+      }
+
       // 1. Create FollowUp record assigned to the salesperson
       const followUp = await tx.followUp.create({
         data: {
@@ -1349,6 +1380,260 @@ export class ApprovalsService {
       }
     } catch (notifErr) {
       this.logger.warn(`Failed to dispatch salesperson follow-up notification: ${notifErr}`);
+    }
+
+    return result;
+  }
+
+  /**
+   * Mark an approval request as PENDING with a scheduled live callback reminder for the Approval Officer.
+   * - Keeps the Lead & DRAFT Order right inside Panel 03 Pending Sheet (decision stays null) so it can be approved later.
+   * - Schedules a live timed callback reminder (`[APPROVAL PENDING CALLBACK: ...]`) owned by the Approval Officer.
+   * - Tags the DRAFT Order notes & notifies the particular booking Salesperson in real time.
+   */
+  async markPendingFollowup(
+    id: string,
+    dto: MarkApprovalPendingDto,
+    user: AuthenticatedUser,
+  ) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+      throw new NotFoundException(`Invalid approval request ID format: ${id}`);
+    }
+
+    const request = await this.prisma.approvalRequest.findUnique({
+      where: { id },
+      include: {
+        lead: {
+          include: {
+            assignedTo: {
+              select: { id: true, employeeCode: true, firstName: true, lastName: true },
+            },
+          },
+        },
+      },
+    });
+
+    if (!request || !request.lead) {
+      throw new NotFoundException(`Approval request with ID ${id} not found`);
+    }
+
+    const scheduledDate = new Date(dto.scheduledTime);
+    if (isNaN(scheduledDate.getTime())) {
+      throw new BadRequestException('Invalid scheduled callback timestamp format');
+    }
+
+    const cleanReason = dto.pendingReason.trim().toUpperCase().slice(0, 80);
+    const cleanNotes = dto.pendingNotes.trim().slice(0, 350);
+    const formattedIstTime = scheduledDate.toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+
+    const rawPhone = request.lead.phoneNumber || '';
+    const digits = rawPhone.replace(/\D/g, '').slice(-10);
+
+    const linkedOrders = this.prisma.order?.findMany
+      ? await this.prisma.order.findMany({
+          where: {
+            status: OrderStatus.DRAFT,
+            OR: [
+              { customer: { convertedFromId: request.leadId } },
+              { notes: { contains: request.leadId } },
+              { notes: { contains: request.lead.leadCode } },
+              ...(rawPhone ? [{ customer: { phoneNumber: rawPhone } }] : []),
+              ...(digits.length === 10
+                ? [
+                    { customer: { phoneNumber: digits } },
+                    { customer: { phoneNumber: `+91${digits}` } },
+                  ]
+                : []),
+            ],
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 3,
+        })
+      : [];
+    const linkedDraftOrder = linkedOrders[0] || null;
+
+    const bookingSalespersonId =
+      request.lead.assignedToId || linkedDraftOrder?.createdById || null;
+
+    const pendingBanner = `[APPROVAL PENDING: ${cleanReason} | Callback: ${scheduledDate.toISOString()} | By: ${user.employeeCode}] ${cleanNotes}`;
+    const callbackReminderNotes = `[APPROVAL PENDING CALLBACK: ${cleanReason}] ${cleanNotes}`.slice(0, 500);
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      // 1. Create or reschedule Approval Officer's live callback FollowUp (strictly owned by this Approval Officer)
+      let pendingFollowUp: any = null;
+      const existingPendingFu = tx.followUp?.findFirst
+        ? await tx.followUp.findFirst({
+            where: {
+              leadId: request.leadId,
+              assignedToId: user.id,
+              status: { in: [FollowUpStatus.SCHEDULED, FollowUpStatus.OVERDUE] },
+              reminderNotes: { contains: '[APPROVAL PENDING CALLBACK' },
+            },
+            orderBy: { createdAt: 'desc' },
+          })
+        : null;
+
+      if (existingPendingFu && tx.followUp?.update) {
+        pendingFollowUp = await tx.followUp.update({
+          where: { id: existingPendingFu.id },
+          data: {
+            scheduledTime: scheduledDate,
+            status: FollowUpStatus.SCHEDULED,
+            reminderTriggeredAt: null,
+            completedAt: null,
+            reminderNotes: callbackReminderNotes,
+          },
+        });
+      } else if (tx.followUp?.create) {
+        pendingFollowUp = await tx.followUp.create({
+          data: {
+            leadId: request.leadId,
+            assignedToId: user.id,
+            scheduledTime: scheduledDate,
+            status: FollowUpStatus.SCHEDULED,
+            reminderNotes: callbackReminderNotes,
+          },
+        });
+      }
+
+      // 2. Keep ApprovalRequest OPEN in Pending Sheet (decision = null) with updated Pending Callback header
+      const stripOldPendingPrefix = (raw?: string | null) => {
+        if (!raw) return '';
+        return raw
+          .split('|')
+          .map((s) => s.trim())
+          .filter((s) => s && !s.startsWith('[APPROVAL PENDING:'))
+          .join(' | ');
+      };
+      const existingSummaryTail = stripOldPendingPrefix(request.officerNotes);
+      const mergedOfficerNotes = existingSummaryTail
+        ? `${pendingBanner} | ${existingSummaryTail}`
+        : pendingBanner;
+
+      let activeRequest: any;
+      if (request.decision === null) {
+        activeRequest = await tx.approvalRequest.update({
+          where: { id: request.id },
+          data: {
+            officerId: user.id,
+            officerNotes: mergedOfficerNotes,
+            followUpId: pendingFollowUp?.id || request.followUpId || undefined,
+          },
+        });
+      } else {
+        // Re-opened from Confirm Sheet into Pending Sheet
+        const existingOpen = tx.approvalRequest?.findFirst
+          ? await tx.approvalRequest.findFirst({
+              where: { leadId: request.leadId, decision: null },
+            })
+          : null;
+        if (existingOpen) {
+          activeRequest = await tx.approvalRequest.update({
+            where: { id: existingOpen.id },
+            data: {
+              officerId: user.id,
+              officerNotes: mergedOfficerNotes,
+              followUpId: pendingFollowUp?.id || undefined,
+            },
+          });
+        } else {
+          activeRequest = await tx.approvalRequest.create({
+            data: {
+              leadId: request.leadId,
+              officerId: user.id,
+              officerNotes: mergedOfficerNotes,
+              followUpId: pendingFollowUp?.id || undefined,
+            },
+          });
+        }
+      }
+
+      // 3. Keep Lead in APPROVAL_REQUESTED so it stays visible & approvable in Pending Sheet
+      if (request.lead.status !== LeadStatus.APPROVAL_REQUESTED) {
+        await tx.lead.update({
+          where: { id: request.leadId },
+          data: { status: LeadStatus.APPROVAL_REQUESTED },
+        });
+      }
+
+      // 4. Keep DRAFT Order active & tag its notes with [APPROVAL PENDING: ...] so the particular Salesperson sees it live
+      if (linkedDraftOrder && tx.order?.update) {
+        const cleanedOldLines = (linkedDraftOrder.notes || '')
+          .split('\n')
+          .filter((line) => !line.trim().startsWith('[APPROVAL PENDING:'))
+          .join('\n')
+          .trim();
+        const updatedOrderNotes = cleanedOldLines
+          ? `${cleanedOldLines}\n${pendingBanner}`
+          : pendingBanner;
+        await tx.order.update({
+          where: { id: linkedDraftOrder.id },
+          data: { notes: updatedOrderNotes },
+        });
+      }
+
+      // 5. Record LeadStatusHistory & AuditLog
+      await tx.leadStatusHistory.create({
+        data: {
+          leadId: request.leadId,
+          fromStatus: request.lead.status,
+          toStatus: LeadStatus.APPROVAL_REQUESTED,
+          changedById: user.id,
+          reason: `Approval marked PENDING (${cleanReason}) by ${user.employeeCode} — Callback set for ${formattedIstTime}: ${cleanNotes}`,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          userId: user.id,
+          action: 'APPROVAL_MARKED_PENDING',
+          entityType: 'ApprovalRequest',
+          entityId: activeRequest?.id || request.id,
+          newState: {
+            leadCode: request.lead.leadCode,
+            orderNumber: linkedDraftOrder?.orderNumber || null,
+            pendingReason: cleanReason,
+            pendingNotes: cleanNotes,
+            scheduledTime: scheduledDate.toISOString(),
+            followUpId: pendingFollowUp?.id || null,
+            bookingSalespersonId,
+            markedBy: user.employeeCode,
+          },
+        },
+      });
+
+      return {
+        success: true,
+        approvalRequest: activeRequest,
+        followUp: pendingFollowUp,
+        scheduledTime: scheduledDate.toISOString(),
+        bookingSalespersonId,
+      };
+    });
+
+    // 6. Dispatch real-time notification to the particular booking Salesperson
+    try {
+      if (bookingSalespersonId && bookingSalespersonId !== user.id) {
+        const readableReason = cleanReason.replace(/_/g, ' ');
+        await this.notificationsService.createNotification({
+          userId: bookingSalespersonId,
+          title: `⏳ Approval Pending: ${request.lead.customerName || request.lead.leadCode}`,
+          message: `Confirmation Team (${user.employeeCode}) marked ${
+            linkedDraftOrder?.orderNumber ? `Order ${linkedDraftOrder.orderNumber}` : `Lead ${request.lead.leadCode}`
+          } as PENDING (${readableReason}) — Callback scheduled for ${formattedIstTime}. Note: "${cleanNotes}"`,
+          type: NotificationType.WARNING,
+          link: '/sales/leads',
+        });
+      }
+    } catch (notifErr) {
+      this.logger.warn(`Failed to dispatch approval-pending notification to salesperson: ${notifErr}`);
     }
 
     return result;
@@ -1921,7 +2206,20 @@ export class ApprovalsService {
         });
       }
 
-      // 5. Mark linked FollowUp COMPLETED
+      // 5. Mark linked FollowUp & any open Approval Pending Callback reminders COMPLETED
+      if (tx.followUp?.updateMany) {
+        await tx.followUp.updateMany({
+          where: {
+            leadId: request.leadId,
+            status: { in: [FollowUpStatus.SCHEDULED, FollowUpStatus.OVERDUE] },
+            reminderNotes: { contains: '[APPROVAL PENDING CALLBACK' },
+          },
+          data: {
+            status: FollowUpStatus.COMPLETED,
+            completedAt: new Date(),
+          },
+        });
+      }
       if (request.followUpId && tx.followUp?.update) {
         const tag = `[APPROVED FROM CONFIRM SHEET by ${user.employeeCode}: ${confirmedOrder.orderNumber}]`;
         const baseNotes = (request.followUp?.reminderNotes || '').trim();

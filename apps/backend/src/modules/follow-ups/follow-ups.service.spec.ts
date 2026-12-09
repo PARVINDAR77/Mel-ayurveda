@@ -298,4 +298,43 @@ describe('FollowUpsService Unit Tests', () => {
     expect(row.lead.alternatePhone).toBe('9825011223');
     expect(row.lead.address).toBe('12 Shivalik Society, Satellite');
   });
+
+  it('getDueFollowUps strictly isolates APPROVAL pending callbacks from SALES callbacks', async () => {
+    const mockAdmin = {
+      ...mockUserSales,
+      id: 'admin-1',
+      role: RoleType.SUPER_ADMIN,
+    };
+
+    const mixedFollowUps = [
+      {
+        id: 'fu-sales-only',
+        leadId: 'lead-sales-1',
+        scheduledTime: new Date(Date.now() - 60000),
+        status: FollowUpStatus.SCHEDULED,
+        reminderNotes: 'Normal sales consultation callback',
+        lead: { customerName: 'Sales Client', phoneNumber: '9999999991', leadCode: 'MEL-L-1' },
+      },
+      {
+        id: 'fu-approval-only',
+        leadId: 'lead-apr-1',
+        scheduledTime: new Date(Date.now() - 30000),
+        status: FollowUpStatus.SCHEDULED,
+        reminderNotes: '[APPROVAL PENDING CALLBACK: CALL_NOT_ANSWERED] Phone ringing, call at 4 PM',
+        lead: { customerName: 'Approval Client', phoneNumber: '9999999992', leadCode: 'MEL-L-2' },
+      },
+    ];
+    prisma.followUp.findMany.mockResolvedValue(mixedFollowUps);
+
+    const salesDue = await service.getDueFollowUps(mockAdmin, 'SALES');
+    expect(salesDue).toHaveLength(1);
+    expect(salesDue[0].id).toBe('fu-sales-only');
+    expect(salesDue[0].kind).toBe('SALES_FOLLOWUP');
+
+    const approvalDue = await service.getDueFollowUps(mockAdmin, 'APPROVAL');
+    expect(approvalDue).toHaveLength(1);
+    expect(approvalDue[0].id).toBe('fu-approval-only');
+    expect(approvalDue[0].kind).toBe('APPROVAL_FOLLOWUP');
+    expect(approvalDue[0].targetLink).toBe('/approval?approveLeadId=lead-apr-1');
+  });
 });

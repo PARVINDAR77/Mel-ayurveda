@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, Suspense } from 'react';
+import { useSearchParams, useRouter } from 'next/navigation';
 import { apiClient, getErrorMessage } from '../../lib/api-client';
 import { StatCard } from '../../components/ui/stat-card';
 import { Card, CardHeader, CardTitle, CardContent } from '../../components/ui/card';
@@ -12,11 +13,13 @@ import { useBulkSelection, runBulkBatch } from '../../hooks/use-bulk-selection';
 import { ExcelColumnDef } from '../../lib/export-excel';
 import { PendingSheetImportModal } from '../../components/approval/pending-sheet-import-modal';
 import { ApprovalCancellationModal } from '../../components/approval/approval-cancellation-modal';
+import { ApprovalPendingModal } from '../../components/approval/approval-pending-modal';
 import { CreateOrderModal } from '../../components/sales/create-order-modal';
 import {
   resolvePendingSheetCellValue,
   evaluatePendingSheetRowAction,
 } from '../../lib/pending-sheet-utils';
+import { parseApprovalPendingMeta } from '../../lib/approval-pending';
 import {
   CheckCircle2,
   RefreshCw,
@@ -31,9 +34,12 @@ import {
   X,
   RotateCcw,
   Trash2,
+  Clock,
 } from 'lucide-react';
 
-export default function ApprovalDashboardPage() {
+function ApprovalDashboardContent() {
+  const searchParams = useSearchParams();
+  const router = useRouter();
   const [data, setData] = useState<any>(null);
   const [queue, setQueue] = useState<any[]>([]);
   const [activeSheetHeaders, setActiveSheetHeaders] = useState<string[]>([]);
@@ -43,6 +49,7 @@ export default function ApprovalDashboardPage() {
   const [sheetSearch, setSheetSearch] = useState('');
   const [isImportOpen, setIsImportOpen] = useState(false);
   const [cancellingItem, setCancellingItem] = useState<any | null>(null);
+  const [pendingItem, setPendingItem] = useState<any | null>(null);
   const [approvingItem, setApprovingItem] = useState<any | null>(null);
 
   const [isLoading, setIsLoading] = useState(true);
@@ -76,6 +83,33 @@ export default function ApprovalDashboardPage() {
   useEffect(() => {
     fetchDashboard();
   }, []);
+
+  // Auto-open the Approval Order Box when navigating from the live Approval Callback popup (?approveLeadId=...)
+  useEffect(() => {
+    const targetLeadId = searchParams?.get('approveLeadId');
+    if (!targetLeadId || queue.length === 0) return;
+    const match = queue.find((r: any) => r.leadId === targetLeadId || r.lead?.id === targetLeadId);
+    if (match) {
+      setApprovingItem(match);
+      router.replace('/approval');
+    }
+  }, [searchParams, queue, router]);
+
+  // Also handle live popup click when officer is ALREADY on /approval
+  useEffect(() => {
+    const onOpenLead = (e: Event) => {
+      const targetLeadId = (e as CustomEvent)?.detail?.leadId;
+      if (!targetLeadId) return;
+      const match = queue.find((r: any) => r.leadId === targetLeadId || r.lead?.id === targetLeadId);
+      if (match) {
+        setApprovingItem(match);
+      } else {
+        fetchDashboard();
+      }
+    };
+    window.addEventListener('melayurveda:open-approval-lead', onOpenLead);
+    return () => window.removeEventListener('melayurveda:open-approval-lead', onOpenLead);
+  }, [queue]);
 
   const useExcelSheetView = activeSheetHeaders.length > 0 && viewMode === 'SHEET';
 
@@ -613,30 +647,48 @@ export default function ApprovalDashboardPage() {
                             isChecked ? 'bg-emerald-50' : 'bg-white'
                           }`}
                         >
-                          {actionState.canApproveOrCancel ? (
-                            <div className="flex items-center gap-1.5">
-                              <Button
-                                variant="primary"
-                                size="sm"
-                                onClick={() => setApprovingItem(req)}
-                                className="bg-emerald-700 hover:bg-emerald-800 text-white font-medium text-xs px-2 py-1 h-7"
-                                icon={<CheckCircle2 className="h-3 w-3" />}
-                                title="Open Order Box to review/edit details and approve for Billing"
-                              >
-                                Approve
-                              </Button>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => setCancellingItem(req)}
-                                icon={<RotateCcw className="h-3 w-3 text-amber-600" />}
-                                className="text-xs px-2 py-1 h-7 border-amber-300 text-amber-800 hover:bg-amber-50 font-medium"
-                                title="Client cancelled during verification - route follow-up to sales"
-                              >
-                                Cancel Deal
-                              </Button>
-                            </div>
-                          ) : (
+                          {actionState.canApproveOrCancel ? (() => {
+                            const pendingMeta = parseApprovalPendingMeta(
+                              req.officerNotes || req.order?.notes,
+                            );
+                            return (
+                              <div className="space-y-1">
+                                <div className="flex items-center gap-1.5">
+                                  <Button
+                                    variant="primary"
+                                    size="sm"
+                                    onClick={() => setApprovingItem(req)}
+                                    className="bg-emerald-700 hover:bg-emerald-800 text-white font-medium text-xs px-2 py-1 h-7"
+                                    icon={<CheckCircle2 className="h-3 w-3" />}
+                                    title="Open Order Box to review/edit details and approve for Billing"
+                                  >
+                                    Approve
+                                  </Button>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => setCancellingItem(req)}
+                                    icon={<RotateCcw className="h-3 w-3 text-amber-600" />}
+                                    className="text-xs px-2 py-1 h-7 border-amber-300 text-amber-800 hover:bg-amber-50 font-medium"
+                                    title="Client cancelled during verification - route follow-up to sales"
+                                  >
+                                    Cancel Deal
+                                  </Button>
+                                </div>
+                                {pendingMeta && (
+                                  <div
+                                    className="inline-flex items-center gap-1 rounded-md bg-amber-50 border border-amber-300 px-1.5 py-0.5 text-[10px] font-bold text-amber-950"
+                                    title={`${pendingMeta.reasonLabel}${pendingMeta.remarks ? ` — "${pendingMeta.remarks}"` : ''}`}
+                                  >
+                                    <Clock className="h-2.5 w-2.5 text-amber-600 shrink-0" />
+                                    <span>
+                                      Pending{pendingMeta.callbackDisplay ? ` • ${pendingMeta.callbackDisplay}` : ''}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })() : (
                             <span
                               className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold ${
                                 actionState.category === 'INCOMPLETE'
@@ -746,6 +798,19 @@ export default function ApprovalDashboardPage() {
         }}
       />
 
+      {/* Approval Pending & Live Callback Scheduler Modal */}
+      <ApprovalPendingModal
+        isOpen={Boolean(pendingItem)}
+        onClose={() => setPendingItem(null)}
+        approvalItem={pendingItem}
+        onSuccess={() => {
+          setSuccessMsg(
+            'Order marked PENDING in Pending Sheet! Your live callback reminder is armed and the booking salesperson has been notified.',
+          );
+          fetchDashboard();
+        }}
+      />
+
       {/* Same Disease-First Order Box pre-filled for Confirmation Team Verification & Approval */}
       <CreateOrderModal
         isOpen={Boolean(approvingItem)}
@@ -753,6 +818,10 @@ export default function ApprovalDashboardPage() {
         approvalRequest={approvingItem}
         lead={approvingItem?.lead}
         existingOrder={approvingItem?.order}
+        onMarkPending={(reqItem) => {
+          setApprovingItem(null);
+          setPendingItem(reqItem);
+        }}
         onCancelOrder={(reqItem) => {
           setApprovingItem(null);
           setCancellingItem(reqItem);
@@ -765,5 +834,19 @@ export default function ApprovalDashboardPage() {
         }}
       />
     </div>
+  );
+}
+
+export default function ApprovalDashboardPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex h-64 w-full items-center justify-center p-8 text-center text-slate-400 text-xs font-mono">
+          Loading Pending Sheet...
+        </div>
+      }
+    >
+      <ApprovalDashboardContent />
+    </Suspense>
   );
 }

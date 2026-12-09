@@ -14,6 +14,7 @@ import { ExportButton } from '../../../components/ui/export-button';
 import { ImportButton } from '../../../components/ui/import-button';
 import { ExcelColumnDef } from '../../../lib/export-excel';
 import { OFFICIAL_SALES_ORDERS_EXPORT_COLUMNS } from '../../../lib/official-sales-export';
+import { parseApprovalPendingMeta } from '../../../lib/approval-pending';
 import {
   Package,
   RefreshCw,
@@ -239,6 +240,8 @@ function SalesOrdersContent() {
         const hasRectification =
           o.notes &&
           (o.notes.includes('RECTIFICATION') || o.notes.includes('AMENDMENT'));
+        const approvalPending =
+          o.status === 'DRAFT' ? parseApprovalPendingMeta(o.notes) : null;
         const notesStr: string = o.notes || '';
         const instructionsStr: string = o.shipment?.delhiveryInstructions || '';
         const billingCancelLine = notesStr
@@ -296,6 +299,8 @@ function SalesOrdersContent() {
                     ? 'danger'
                     : o.status === 'CONFIRMED' || o.status === 'DELIVERED'
                     ? 'success'
+                    : approvalPending
+                    ? 'warning'
                     : hasRectification
                     ? 'gold'
                     : 'info'
@@ -305,6 +310,8 @@ function SalesOrdersContent() {
                   ? 'CANCELLED BY BILLING'
                   : isDelhiveryCancelled
                   ? 'CANCELLED ON DELHIVERY'
+                  : approvalPending
+                  ? 'APPROVAL PENDING'
                   : o.status === 'DRAFT' && hasRectification
                   ? 'RECTIFICATION REQUIRED'
                   : o.status}
@@ -338,6 +345,27 @@ function SalesOrdersContent() {
                 <p className="text-[10px] text-red-800 leading-snug line-clamp-2" title={cancelReason}>
                   Remark: {cancelReason}
                 </p>
+              </div>
+            )}
+
+            {/* Approval Pending Verification Callback Callout (Visible to Particular Salesperson) */}
+            {approvalPending && !isCancelled && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50/90 p-2 text-[11px] text-amber-950 font-medium max-w-xs space-y-0.5 shadow-2xs">
+                <div className="flex items-center gap-1 font-extrabold text-amber-900 text-[10px] uppercase">
+                  <Clock className="h-3 w-3 text-amber-600 shrink-0" />
+                  <span>
+                    Approval Pending{approvalPending.officerCode ? ` (${approvalPending.officerCode})` : ''}
+                  </span>
+                </div>
+                <p className="text-[10px] font-bold text-amber-800">
+                  {approvalPending.reasonLabel}
+                  {approvalPending.callbackDisplay ? ` • Callback: ${approvalPending.callbackDisplay}` : ''}
+                </p>
+                {approvalPending.remarks && (
+                  <p className="text-[10px] text-amber-900 italic line-clamp-2" title={approvalPending.remarks}>
+                    &quot;{approvalPending.remarks}&quot;
+                  </p>
+                )}
               </div>
             )}
 
