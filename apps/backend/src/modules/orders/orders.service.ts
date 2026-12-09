@@ -1084,6 +1084,19 @@ export class OrdersService {
                   productInterest: true,
                   alternatePhone: true,
                   address: true,
+                  approvalRequests: {
+                    where: { decision: null },
+                    take: 1,
+                    orderBy: { updatedAt: 'desc' },
+                    select: {
+                      id: true,
+                      officerNotes: true,
+                      updatedAt: true,
+                      officer: {
+                        select: { employeeCode: true, firstName: true, lastName: true },
+                      },
+                    },
+                  },
                 },
               },
             },
@@ -1140,6 +1153,25 @@ export class OrdersService {
               user?.role === RoleType.FOLLOWUP_EXECUTIVE
                 ? { where: { assignedToId: user.id }, select: { id: true }, take: 1 }
                 : false,
+            convertedFrom: {
+              select: {
+                id: true,
+                leadCode: true,
+                approvalRequests: {
+                  where: { decision: null },
+                  take: 1,
+                  orderBy: { updatedAt: 'desc' },
+                  select: {
+                    id: true,
+                    officerNotes: true,
+                    updatedAt: true,
+                    officer: {
+                      select: { employeeCode: true, firstName: true, lastName: true },
+                    },
+                  },
+                },
+              },
+            },
           },
         },
         items: {
@@ -1620,9 +1652,17 @@ export class OrdersService {
         );
       }
       if (dto.notes !== undefined && dto.notes.trim()) {
-        // Keep internal [LEAD:...] / [LEAD_CUSTOMER:...] tags if present while updating human delivery notes
+        // Keep internal [LEAD:...] / [LEAD_CUSTOMER:...] tags and any active [APPROVAL PENDING:...] banner while still DRAFT
+        const existingPendingLines = (order.notes || '')
+          .split('\n')
+          .map((l) => l.trim())
+          .filter((l) => l.startsWith('[APPROVAL PENDING:'));
         const internalTags = (formattedNotes.match(/\[(LEAD|LEAD_CUSTOMER|REFILL_ORDER|EXECUTIVE|FOLLOWUP|RESUBMITTED)[^\]]*\]/g) || []).join(' ');
-        formattedNotes = [dto.notes.trim(), internalTags].filter(Boolean).join(' | ');
+        const baseNotes = [dto.notes.trim(), internalTags].filter(Boolean).join(' | ');
+        formattedNotes =
+          existingPendingLines.length > 0 && order.status === OrderStatus.DRAFT
+            ? `${baseNotes}\n${existingPendingLines[existingPendingLines.length - 1]}`
+            : baseNotes;
       }
       if (dto.approverRemarks?.trim()) {
         const timestamp = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });

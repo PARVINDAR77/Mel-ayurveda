@@ -14,7 +14,7 @@ import { ExportButton } from '../../../components/ui/export-button';
 import { ImportButton } from '../../../components/ui/import-button';
 import { ExcelColumnDef } from '../../../lib/export-excel';
 import { OFFICIAL_SALES_ORDERS_EXPORT_COLUMNS } from '../../../lib/official-sales-export';
-import { parseApprovalPendingMeta } from '../../../lib/approval-pending';
+import { extractApprovalPendingFromOrder } from '../../../lib/approval-pending';
 import {
   Package,
   RefreshCw,
@@ -240,8 +240,7 @@ function SalesOrdersContent() {
         const hasRectification =
           o.notes &&
           (o.notes.includes('RECTIFICATION') || o.notes.includes('AMENDMENT'));
-        const approvalPending =
-          o.status === 'DRAFT' ? parseApprovalPendingMeta(o.notes) : null;
+        const approvalPending = extractApprovalPendingFromOrder(o);
         const notesStr: string = o.notes || '';
         const instructionsStr: string = o.shipment?.delhiveryInstructions || '';
         const billingCancelLine = notesStr
@@ -350,20 +349,29 @@ function SalesOrdersContent() {
 
             {/* Approval Pending Verification Callback Callout (Visible to Particular Salesperson) */}
             {approvalPending && !isCancelled && (
-              <div className="rounded-lg border border-amber-300 bg-amber-50/90 p-2 text-[11px] text-amber-950 font-medium max-w-xs space-y-0.5 shadow-2xs">
+              <div className="rounded-lg border border-amber-300 bg-amber-50/90 p-2.5 text-[11px] text-amber-950 font-medium max-w-xs space-y-1 shadow-2xs whitespace-normal">
                 <div className="flex items-center gap-1 font-extrabold text-amber-900 text-[10px] uppercase">
                   <Clock className="h-3 w-3 text-amber-600 shrink-0" />
                   <span>
-                    Approval Pending{approvalPending.officerCode ? ` (${approvalPending.officerCode})` : ''}
+                    Approval Pending
+                    {approvalPending.officerName
+                      ? ` • ${approvalPending.officerName}`
+                      : approvalPending.officerCode
+                      ? ` (${approvalPending.officerCode})`
+                      : ''}
                   </span>
                 </div>
-                <p className="text-[10px] font-bold text-amber-800">
-                  {approvalPending.reasonLabel}
-                  {approvalPending.callbackDisplay ? ` • Callback: ${approvalPending.callbackDisplay}` : ''}
+                <p className="text-[11px] font-bold text-amber-950 leading-snug">
+                  Reason: {approvalPending.reasonLabel}
                 </p>
                 {approvalPending.remarks && (
-                  <p className="text-[10px] text-amber-900 italic line-clamp-2" title={approvalPending.remarks}>
-                    &quot;{approvalPending.remarks}&quot;
+                  <p className="text-[11px] text-amber-900 italic leading-snug break-words">
+                    Remark: &quot;{approvalPending.remarks}&quot;
+                  </p>
+                )}
+                {approvalPending.callbackDisplay && (
+                  <p className="text-[10px] font-semibold text-amber-800 pt-0.5 border-t border-amber-200/70">
+                    Callback Scheduled: {approvalPending.callbackDisplay}
                   </p>
                 )}
               </div>
@@ -716,6 +724,45 @@ function SalesOrdersContent() {
                 </div>
               </div>
             </div>
+
+            {/* Approval Pending Reason Banner inside Drawer */}
+            {(() => {
+              const drawerPending = extractApprovalPendingFromOrder(orderDetail);
+              if (!drawerPending) return null;
+              return (
+                <div className="rounded-xl border-2 border-amber-300 bg-amber-50/90 p-4 space-y-2 shadow-2xs">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5 text-xs font-black uppercase text-amber-900">
+                      <Clock className="h-4 w-4 text-amber-600 shrink-0" />
+                      <span>Order Marked Approval Pending</span>
+                    </div>
+                    {(drawerPending.officerName || drawerPending.officerCode) && (
+                      <span className="rounded-full bg-white border border-amber-300 px-2.5 py-0.5 text-[10px] font-bold text-amber-900">
+                        By:{' '}
+                        {drawerPending.officerName
+                          ? `${drawerPending.officerName}${drawerPending.officerCode ? ` (${drawerPending.officerCode})` : ''}`
+                          : drawerPending.officerCode}
+                      </span>
+                    )}
+                  </div>
+                  <div className="rounded-lg bg-white border border-amber-200 p-3 space-y-1.5">
+                    <div className="text-xs font-extrabold text-amber-950">
+                      Pending Reason: {drawerPending.reasonLabel}
+                    </div>
+                    {drawerPending.remarks && (
+                      <p className="text-xs text-slate-800 italic">
+                        Officer Remarks: &quot;{drawerPending.remarks}&quot;
+                      </p>
+                    )}
+                    {drawerPending.callbackDisplay && (
+                      <div className="text-[11px] font-bold text-amber-800 pt-1 border-t border-amber-100">
+                        Verification Callback Scheduled: {drawerPending.callbackDisplay}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Cancellation Banner inside Drawer */}
             {(orderDetail.status === 'CANCELLED' || orderDetail.shipment?.status === 'CANCELLED') && (

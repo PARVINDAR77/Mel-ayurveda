@@ -32,12 +32,27 @@ export function getApprovalPendingReasonLabel(code?: string | null): string {
   return upper.replace(/_/g, ' ');
 }
 
+function formatOfficerName(officer?: {
+  firstName?: string | null;
+  lastName?: string | null;
+  employeeCode?: string | null;
+} | null): string {
+  if (!officer) return '';
+  const first = String(officer.firstName || '').trim();
+  const last = String(officer.lastName || '').trim();
+  if (first && last && first.toLowerCase().endsWith(last.toLowerCase())) {
+    return first;
+  }
+  return [first, last].filter(Boolean).join(' ').trim();
+}
+
 export interface ParsedApprovalPendingMeta {
   reasonCode: string;
   reasonLabel: string;
   callbackIso: string;
   callbackDisplay: string;
   officerCode: string;
+  officerName: string;
   remarks: string;
 }
 
@@ -47,6 +62,11 @@ export interface ParsedApprovalPendingMeta {
  */
 export function parseApprovalPendingMeta(
   text?: string | null,
+  officer?: {
+    firstName?: string | null;
+    lastName?: string | null;
+    employeeCode?: string | null;
+  } | null,
 ): ParsedApprovalPendingMeta | null {
   if (!text || !text.includes('[APPROVAL PENDING:')) return null;
 
@@ -62,8 +82,12 @@ export function parseApprovalPendingMeta(
 
   const headerInner = segment.slice('[APPROVAL PENDING:'.length, closeBracketIdx).trim();
   const afterBracket = segment.slice(closeBracketIdx + 1).trim();
-  // Trim any appended `| Formulations: ...` suffix from ApprovalRequest.officerNotes
-  const remarks = afterBracket.split(/\s*\|\s*Formulations:/i)[0].trim();
+  // Trim any appended internal pipe tails from ApprovalRequest.officerNotes or Order.notes
+  const remarks = afterBracket
+    .split(
+      /\s*\|\s*(?:Formulations:|\[RESUBMITTED FOR APPROVAL:|\[LEAD:|\[LEAD_CUSTOMER:|Order\s+MEL-)/i,
+    )[0]
+    .trim();
 
   const metaParts = headerInner.split('|').map((p) => p.trim());
   const reasonCode = (metaParts[0] || 'OTHER').trim();
@@ -93,12 +117,77 @@ export function parseApprovalPendingMeta(
     }
   }
 
+  const resolvedOfficerCode = officerCode || String(officer?.employeeCode || '').trim();
+  const resolvedOfficerName = formatOfficerName(officer);
+
   return {
     reasonCode,
     reasonLabel: getApprovalPendingReasonLabel(reasonCode),
     callbackIso,
     callbackDisplay,
-    officerCode,
+    officerCode: resolvedOfficerCode,
+    officerName: resolvedOfficerName,
     remarks,
   };
+}
+
+/**
+ * Extracts Approval Pending metadata cleanly from a DRAFT order (checks both `order.notes`
+ * and any linked open `customer.convertedFrom.approvalRequests[0].officerNotes`).
+ */
+export function extractApprovalPendingFromOrder(order: any): ParsedApprovalPendingMeta | null {
+  if (!order || order.status !== 'DRAFT') return null;
+  const openApproval = order?.customer?.convertedFrom?.approvalRequests?.[0] || null;
+  const fromNotes = parseApprovalPendingMeta(order.notes, openApproval?.officer);
+  if (fromNotes) return fromNotes;
+  if (openApproval?.officerNotes) {
+    return parseApprovalPendingMeta(openApproval.officerNotes, openApproval.officer);
+  }
+  return null;
+}
+
+/**
+ * Extracts Approval Pending metadata cleanly from a Lead + optional loaded orders list.
+ * Checks open `latestApprovalRequest` first, then `approvalRequests[0]`, then `latestOrder`,
+ * then any matching `DRAFT` order in `ordersList`.
+ */
+export function extractApprovalPendingFromLead(
+  lead: any,
+  ordersList?: any[],
+): ParsedApprovalPendingMeta | null {
+  if (!lead) return null;
+  if (['APPROVED', 'CONVERTED', 'CANCELLED', 'REJECTED'].includes(lead.status)) {
+    return null;
+  }
+
+  const openApproval =
+    lead.latestApprovalRequest ||
+    (Array.isArray(lead.approvalRequests) ? lead.approvalRequests[0] : null);
+  if (openApproval?.officerNotes) {
+    const parsed = parseApprovalPendingMeta(openApproval.officerNotes, openApproval.officer);
+    if (parsed) return parsed;
+  }
+
+  if (lead.latestOrder?.status === 'DRAFT') {
+    const parsed = parseApprovalPendingMeta(lead.latestOrder.notes, openApproval?.officer);
+    if (parsed) return parsed;
+  }
+
+  if (lead.status !== 'APPROVAL_REQUESTED' && lead.status !== 'PENDING_REVIEW') {
+    return null;
+  }
+
+  const leadPhoneDigits = String(lead?.phoneNumber || '').replace(/\D/g, '').slice(-10);
+  const draftOrder = (ordersList || []).find((o) => {
+    if (!o || o.status !== 'DRAFT') return false;
+    if (o.notes && String(o.notes).includes(`[LEAD:${lead.id}]`)) return true;
+    if (o.customer?.convertedFromId && o.customer.convertedFromId === lead.id) return true;
+    if (leadPhoneDigits.length === 10) {
+      const custDigits = String(o.customer?.phoneNumber || '').replace(/\D/g, '').slice(-10);
+      if (custDigits === leadPhoneDigits) return true;
+    }
+    return false;
+  });
+
+  return draftOrder ? extractApprovalPendingFromOrder(draftOrder) : null;
 }

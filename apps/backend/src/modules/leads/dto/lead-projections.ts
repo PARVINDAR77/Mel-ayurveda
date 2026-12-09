@@ -45,6 +45,11 @@ export function sanitizeLeadForSalesperson(lead: any) {
     followUps: lead.followUps,
     ...(lead.latestOrder !== undefined ? { latestOrder: lead.latestOrder } : {}),
     ...(lead.hasActiveOrder !== undefined ? { hasActiveOrder: lead.hasActiveOrder } : {}),
+    ...(lead.latestApprovalRequest !== undefined
+      ? { latestApprovalRequest: lead.latestApprovalRequest }
+      : Array.isArray(lead.approvalRequests) && lead.approvalRequests.length > 0
+      ? { latestApprovalRequest: lead.approvalRequests[0] }
+      : {}),
   };
 }
 

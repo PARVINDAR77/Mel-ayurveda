@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { apiClient, getErrorMessage } from '../../lib/api-client';
+import { extractApprovalPendingFromLead } from '../../lib/approval-pending';
 import { StatCard } from '../../components/ui/stat-card';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '../../components/ui/card';
 import { Badge } from '../../components/ui/badge';
@@ -316,8 +317,33 @@ export default function SalesDashboardPage() {
                         <td className="px-3.5 py-2.5 whitespace-nowrap">
                           <Badge variant="priority">{lead.priority}</Badge>
                         </td>
-                        <td className="px-3.5 py-2.5 whitespace-nowrap">
-                          <Badge variant="leadStatus">{lead.status}</Badge>
+                        <td className="px-3.5 py-2.5">
+                          {(() => {
+                            const pendingMeta = extractApprovalPendingFromLead(lead);
+                            if (pendingMeta) {
+                              return (
+                                <div className="rounded-lg border border-amber-300 bg-amber-50/90 p-2 space-y-0.5 max-w-[230px] whitespace-normal">
+                                  <Badge variant="warning" className="text-[10px] font-black">
+                                    ⏳ APPROVAL PENDING
+                                  </Badge>
+                                  <div className="text-[11px] font-bold text-amber-950 leading-snug">
+                                    Reason: {pendingMeta.reasonLabel}
+                                  </div>
+                                  {pendingMeta.remarks && (
+                                    <p className="text-[10px] text-amber-900 italic leading-snug break-words">
+                                      &quot;{pendingMeta.remarks}&quot;
+                                    </p>
+                                  )}
+                                  {pendingMeta.callbackDisplay && (
+                                    <div className="text-[10px] font-semibold text-amber-800">
+                                      Callback: {pendingMeta.callbackDisplay}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            }
+                            return <Badge variant="leadStatus">{lead.status}</Badge>;
+                          })()}
                         </td>
                         <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
                           <div className="flex items-center justify-end gap-1.5">

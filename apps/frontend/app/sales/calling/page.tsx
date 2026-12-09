@@ -29,6 +29,10 @@ import {
 import { CreateLeadModal } from '../../../components/sales/create-lead-modal';
 import { CreateOrderModal } from '../../../components/sales/create-order-modal';
 import { EditOrderModal } from '../../../components/orders/edit-order-modal';
+import {
+  extractApprovalPendingFromLead,
+  extractApprovalPendingFromOrder,
+} from '../../../lib/approval-pending';
 
 function pad2(n: number) {
   return String(n).padStart(2, '0');
@@ -441,9 +445,15 @@ function CallingWorkspaceContent() {
                     </p>
                     <div className="flex items-center justify-between mt-1 text-[11px] text-slate-500">
                       <span className="font-mono">{l.phoneNumber}</span>
-                      <Badge variant="leadStatus" className="text-[9px] px-1 py-0">
-                        {l.status}
-                      </Badge>
+                      {extractApprovalPendingFromLead(l) ? (
+                        <Badge variant="warning" className="text-[9px] px-1.5 py-0 font-black">
+                          ⏳ PENDING
+                        </Badge>
+                      ) : (
+                        <Badge variant="leadStatus" className="text-[9px] px-1 py-0">
+                          {l.status}
+                        </Badge>
+                      )}
                     </div>
                   </div>
                 ))
@@ -483,6 +493,58 @@ function CallingWorkspaceContent() {
                   </div>
                 </div>
               )}
+
+              {/* Confirmation Team Approval Pending Reason Banner */}
+              {(() => {
+                const pendingMeta =
+                  extractApprovalPendingFromLead(selectedLead) ||
+                  extractApprovalPendingFromOrder(linkedOrder);
+                if (!pendingMeta) return null;
+                return (
+                  <div className="rounded-xl border-2 border-amber-300 bg-amber-50/90 p-4 shadow-sm">
+                    <div className="flex items-start gap-3">
+                      <div className="p-2 bg-amber-600 text-white rounded-lg shadow-xs shrink-0 mt-0.5">
+                        <Clock className="h-5 w-5" />
+                      </div>
+                      <div className="flex-1 min-w-0 space-y-1.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-amber-600 text-white">
+                            ⏳ Approval Pending
+                          </span>
+                          {linkedOrder?.orderNumber && (
+                            <span className="font-mono text-xs font-bold text-slate-900">
+                              Order {linkedOrder.orderNumber}
+                            </span>
+                          )}
+                          {(pendingMeta.officerName || pendingMeta.officerCode) && (
+                            <span className="text-[11px] font-semibold text-amber-900">
+                              • Marked by{' '}
+                              {pendingMeta.officerName
+                                ? `${pendingMeta.officerName}${pendingMeta.officerCode ? ` (${pendingMeta.officerCode})` : ''}`
+                                : pendingMeta.officerCode}
+                            </span>
+                          )}
+                        </div>
+                        <div className="bg-white rounded-lg border border-amber-200 p-3 space-y-1">
+                          <div className="text-xs font-extrabold text-amber-950">
+                            Reason: {pendingMeta.reasonLabel}
+                          </div>
+                          {pendingMeta.remarks && (
+                            <p className="text-xs text-slate-800 italic">
+                              Officer Remark: &quot;{pendingMeta.remarks}&quot;
+                            </p>
+                          )}
+                          {pendingMeta.callbackDisplay && (
+                            <div className="text-[11px] font-bold text-amber-800 pt-1 border-t border-amber-100">
+                              Verification Callback Scheduled: {pendingMeta.callbackDisplay}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Confirmation Team Rectification Directive Banner */}
               {linkedOrder &&

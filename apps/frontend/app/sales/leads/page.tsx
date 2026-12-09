@@ -17,7 +17,10 @@ import { ImportButton } from '../../../components/ui/import-button';
 import { ExcelColumnDef } from '../../../lib/export-excel';
 import { OFFICIAL_SALES_LEADS_EXPORT_COLUMNS } from '../../../lib/official-sales-export';
 import { getPaymentModeShortLabel, isNonDelhiveryPaymentMode } from '../../../lib/payment-mode';
-import { parseApprovalPendingMeta } from '../../../lib/approval-pending';
+import {
+  extractApprovalPendingFromLead,
+  extractApprovalPendingFromOrder,
+} from '../../../lib/approval-pending';
 import {
   UserPlus,
   RefreshCw,
@@ -53,23 +56,7 @@ function getIstMonthKey(input?: string | Date | null): string {
 }
 
 function getLeadApprovalPendingInfo(lead: any, ordersList: any[]) {
-  if (!lead || lead.status !== 'APPROVAL_REQUESTED') return null;
-  if (lead.latestOrder?.status === 'DRAFT') {
-    const parsed = parseApprovalPendingMeta(lead.latestOrder.notes);
-    if (parsed) return parsed;
-  }
-  const leadPhoneDigits = String(lead?.phoneNumber || '').replace(/\D/g, '').slice(-10);
-  const draftOrder = (ordersList || []).find((o) => {
-    if (!o || o.status !== 'DRAFT') return false;
-    if (o.notes && String(o.notes).includes(`[LEAD:${lead.id}]`)) return true;
-    if (o.customer?.convertedFromId && o.customer.convertedFromId === lead.id) return true;
-    if (leadPhoneDigits.length === 10) {
-      const custDigits = String(o.customer?.phoneNumber || '').replace(/\D/g, '').slice(-10);
-      if (custDigits === leadPhoneDigits) return true;
-    }
-    return false;
-  });
-  return draftOrder ? parseApprovalPendingMeta(draftOrder.notes) : null;
+  return extractApprovalPendingFromLead(lead, ordersList);
 }
 
 function getLeadOrderRejectionInfo(lead: any, ordersList: any[]) {
@@ -499,40 +486,57 @@ function MyAssignedLeadsContent() {
     {
       key: 'status',
       header: 'Status',
-      className: 'whitespace-nowrap w-[160px]',
+      className: 'min-w-[220px] max-w-[280px]',
       render: (item) => {
         const rejInfo = getLeadOrderRejectionInfo(item, orders);
         if (rejInfo.isRejectedOrCancelled) {
           return (
-            <div className="space-y-0.5">
+            <div className="space-y-1">
               <Badge variant="danger" className="text-[10px] font-black">
                 ✕ {rejInfo.badgeLabel}
               </Badge>
               {rejInfo.reason && (
-                <span
-                  className="block text-[10px] text-red-700 font-medium max-w-[175px] truncate"
+                <p
+                  className="text-[11px] text-red-700 font-medium leading-snug whitespace-normal break-words"
                   title={rejInfo.reason}
                 >
                   {rejInfo.reason}
-                </span>
+                </p>
               )}
             </div>
           );
         }
         const pendingInfo = getLeadApprovalPendingInfo(item, orders);
         if (pendingInfo) {
+          const officerLabel = pendingInfo.officerName
+            ? `${pendingInfo.officerName}${pendingInfo.officerCode ? ` (${pendingInfo.officerCode})` : ''}`
+            : pendingInfo.officerCode;
           return (
-            <div className="space-y-0.5">
-              <Badge variant="warning" className="text-[10px] font-black">
-                ⏳ APPROVAL PENDING
-              </Badge>
-              <span
-                className="block text-[10px] text-amber-800 font-semibold max-w-[185px] truncate"
-                title={`${pendingInfo.reasonLabel}${pendingInfo.callbackDisplay ? ` • Callback: ${pendingInfo.callbackDisplay}` : ''}${pendingInfo.remarks ? ` — "${pendingInfo.remarks}"` : ''}`}
-              >
-                {pendingInfo.callbackDisplay ? `${pendingInfo.callbackDisplay} • ` : ''}
-                {pendingInfo.reasonLabel}
-              </span>
+            <div className="rounded-lg border border-amber-300 bg-amber-50/90 p-2 space-y-1 max-w-[270px] whitespace-normal shadow-2xs">
+              <div className="flex items-center justify-between gap-1 flex-wrap">
+                <Badge variant="warning" className="text-[10px] font-black">
+                  ⏳ APPROVAL PENDING
+                </Badge>
+                {officerLabel && (
+                  <span className="text-[9px] font-mono font-bold text-amber-800">
+                    {officerLabel}
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] font-bold text-amber-950 leading-snug">
+                Reason: {pendingInfo.reasonLabel}
+              </div>
+              {pendingInfo.remarks && (
+                <p className="text-[11px] text-amber-900 italic leading-snug break-words">
+                  &quot;{pendingInfo.remarks}&quot;
+                </p>
+              )}
+              {pendingInfo.callbackDisplay && (
+                <div className="flex items-center gap-1 text-[10px] font-semibold text-amber-800 pt-0.5 border-t border-amber-200/70">
+                  <Clock className="h-3 w-3 text-amber-600 shrink-0" />
+                  <span>Callback: {pendingInfo.callbackDisplay}</span>
+                </div>
+              )}
             </div>
           );
         }
@@ -925,7 +929,45 @@ function MyAssignedLeadsContent() {
               {
                 key: 'status',
                 header: 'Order Status',
-                render: (o: any) => <Badge variant="role">{o.status}</Badge>,
+                render: (o: any) => {
+                  const pendingInfo = extractApprovalPendingFromOrder(o);
+                  if (pendingInfo) {
+                    return (
+                      <div className="rounded-lg border border-amber-300 bg-amber-50/90 p-2 space-y-1 max-w-[260px] whitespace-normal shadow-2xs">
+                        <Badge variant="warning" className="text-[10px] font-black">
+                          ⏳ APPROVAL PENDING
+                        </Badge>
+                        <div className="text-[11px] font-bold text-amber-950 leading-snug">
+                          Reason: {pendingInfo.reasonLabel}
+                        </div>
+                        {pendingInfo.remarks && (
+                          <p className="text-[11px] text-amber-900 italic leading-snug break-words">
+                            &quot;{pendingInfo.remarks}&quot;
+                          </p>
+                        )}
+                        {pendingInfo.callbackDisplay && (
+                          <div className="flex items-center gap-1 text-[10px] font-semibold text-amber-800 pt-0.5 border-t border-amber-200/70">
+                            <Clock className="h-3 w-3 text-amber-600 shrink-0" />
+                            <span>Callback: {pendingInfo.callbackDisplay}</span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+                  return (
+                    <Badge
+                      variant={
+                        ['CONFIRMED', 'DELIVERED', 'SHIPPED'].includes(o.status)
+                          ? 'success'
+                          : o.status === 'DRAFT'
+                          ? 'info'
+                          : 'role'
+                      }
+                    >
+                      {o.status === 'DRAFT' ? 'IN APPROVAL QUEUE' : o.status}
+                    </Badge>
+                  );
+                },
               },
             ]}
             data={todaysSalesOrders}
@@ -1065,7 +1107,45 @@ function MyAssignedLeadsContent() {
               {
                 key: 'status',
                 header: 'Order Status',
-                render: (o: any) => <Badge variant="role">{o.status}</Badge>,
+                render: (o: any) => {
+                  const pendingInfo = extractApprovalPendingFromOrder(o);
+                  if (pendingInfo) {
+                    return (
+                      <div className="rounded-lg border border-amber-300 bg-amber-50/90 p-2 space-y-1 max-w-[260px] whitespace-normal shadow-2xs">
+                        <Badge variant="warning" className="text-[10px] font-black">
+                          ⏳ APPROVAL PENDING
+                        </Badge>
+                        <div className="text-[11px] font-bold text-amber-950 leading-snug">
+                          Reason: {pendingInfo.reasonLabel}
+                        </div>
+                        {pendingInfo.remarks && (
+                          <p className="text-[11px] text-amber-900 italic leading-snug break-words">
+                            &quot;{pendingInfo.remarks}&quot;
+                          </p>
+                        )}
+                        {pendingInfo.callbackDisplay && (
+                          <div className="flex items-center gap-1 text-[10px] font-semibold text-amber-800 pt-0.5 border-t border-amber-200/70">
+                            <Clock className="h-3 w-3 text-amber-600 shrink-0" />
+                            <span>Callback: {pendingInfo.callbackDisplay}</span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+                  return (
+                    <Badge
+                      variant={
+                        ['CONFIRMED', 'DELIVERED', 'SHIPPED'].includes(o.status)
+                          ? 'success'
+                          : o.status === 'DRAFT'
+                          ? 'info'
+                          : 'role'
+                      }
+                    >
+                      {o.status === 'DRAFT' ? 'IN APPROVAL QUEUE' : o.status}
+                    </Badge>
+                  );
+                },
               },
             ]}
             data={monthlySalesOrders}

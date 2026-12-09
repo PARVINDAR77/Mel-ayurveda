@@ -332,4 +332,56 @@ describe('LeadsService (Bundle 05 Verification)', () => {
       ).rejects.toThrow('Please specify a custom lead source name when selecting Other');
     });
   });
+
+  describe('Approval Pending Reason Visibility for Salesperson', () => {
+    it('exposes open latestApprovalRequest (with pending reason & officer) to Salesperson without leaking lead sources', async () => {
+      jest.spyOn(prisma.lead, 'findMany').mockResolvedValue([
+        {
+          id: 'lead-pend-1',
+          leadCode: 'MEL-LEAD-000501',
+          customerName: 'Maheshbhai Patel',
+          phoneNumber: '9876500111',
+          status: LeadStatus.APPROVAL_REQUESTED,
+          sourceType: LeadSourceType.FACEBOOK_ADS,
+          campaignName: 'SecretCampaign',
+          createdAt: new Date(),
+          assignedToId: 'rep-1',
+          approvalRequests: [
+            {
+              id: 'apr-1',
+              officerNotes:
+                '[APPROVAL PENDING: CALL_NOT_ANSWERED | Callback: 2026-12-09T11:30:00.000Z | By: MEL-APR-001] Phone ringing, call again at 5 PM',
+              createdAt: new Date(),
+              updatedAt: new Date(),
+              officer: {
+                id: 'apr-user-1',
+                employeeCode: 'MEL-APR-001',
+                firstName: 'Aakash',
+                lastName: 'Panchal',
+              },
+            },
+          ],
+        },
+      ] as any);
+      jest.spyOn(prisma.lead, 'count').mockResolvedValue(1);
+      (prisma as any).order.findMany.mockResolvedValue([]);
+
+      const result = await service.findAll(
+        { page: 1, limit: 20 } as any,
+        RoleType.SALESPERSON,
+        'rep-1',
+      );
+
+      expect(result.data).toHaveLength(1);
+      expect((result.data[0] as any).latestApprovalRequest?.officerNotes).toContain(
+        'CALL_NOT_ANSWERED',
+      );
+      expect((result.data[0] as any).latestApprovalRequest?.officer?.employeeCode).toBe(
+        'MEL-APR-001',
+      );
+      // Privacy invariant strictly preserved
+      expect((result.data[0] as any).sourceType).toBeUndefined();
+      expect((result.data[0] as any).campaignName).toBeUndefined();
+    });
+  });
 });

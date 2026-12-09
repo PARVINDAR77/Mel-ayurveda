@@ -416,6 +416,20 @@ export class LeadsService {
             take: 1,
             orderBy: { scheduledTime: 'asc' },
           },
+          approvalRequests: {
+            where: { decision: null },
+            take: 1,
+            orderBy: { updatedAt: 'desc' },
+            select: {
+              id: true,
+              officerNotes: true,
+              createdAt: true,
+              updatedAt: true,
+              officer: {
+                select: { id: true, employeeCode: true, firstName: true, lastName: true },
+              },
+            },
+          },
         },
       }),
     ]);
@@ -548,10 +562,15 @@ export class LeadsService {
             effectiveStatus = LeadStatus.REJECTED;
           }
 
+          const openApproval = Array.isArray((lead as any).approvalRequests)
+            ? (lead as any).approvalRequests[0] || null
+            : null;
+
           return {
             ...lead,
             status: effectiveStatus,
             hasActiveOrder,
+            latestApprovalRequest: openApproval,
             latestOrder: latest
               ? {
                   id: latest.id,
