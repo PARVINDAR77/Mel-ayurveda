@@ -617,6 +617,11 @@ export class OrdersService {
                 'Please enter a valid Advance Payment amount greater than ₹0 when Advance Payment is selected.',
               );
             }
+            if (totalAmount > 0 && parsedAdv > Number(totalAmount.toFixed(2))) {
+              throw new BadRequestException(
+                `Advance Payment (₹${parsedAdv.toFixed(2)}) cannot exceed the Final Agreed Payable total (₹${totalAmount.toFixed(2)}).`,
+              );
+            }
             resolvedAdvancePayment = Number(parsedAdv.toFixed(2));
           }
 
@@ -1873,6 +1878,11 @@ export class OrdersService {
           if (!Number.isFinite(candidateAdv) || candidateAdv <= 0) {
             throw new BadRequestException(
               'Please enter a valid Advance Payment amount greater than ₹0 when Advance Payment is selected.',
+            );
+          }
+          if (totalAmount > 0 && candidateAdv > Number(totalAmount.toFixed(2))) {
+            throw new BadRequestException(
+              `Advance Payment (₹${candidateAdv.toFixed(2)}) cannot exceed the order total (₹${totalAmount.toFixed(2)}).`,
             );
           }
           nextAdvancePayment = Number(candidateAdv.toFixed(2));

@@ -2,18 +2,47 @@ import { BadRequestException } from '@nestjs/common';
 import { OrderStatus, PaymentMode, RoleType } from '@prisma/client';
 import { OrdersService } from './orders.service';
 import {
+  computeLabelCollectibleAmount,
   getPaymentModeDisplayName,
   isCodPaymentMode,
   isNonDelhiveryPaymentMode,
 } from '../../common/utils/payment-mode.util';
 
-describe('Dedicated Advance Payment Button (Informational-Only, Non-Deductive)', () => {
-  it('treats ADVANCE_PAYMENT as full COD for courier/shipping labels and never non-Delhivery', () => {
+describe('Dedicated Advance Payment Button (Informational on Bill, Auto-Cut on Label COD)', () => {
+  it('auto-deducts advancePayment ONLY for Shipping Label / Delhivery COD and switches to Prepaid when fully paid', () => {
     expect(isCodPaymentMode(PaymentMode.ADVANCE_PAYMENT)).toBe(true);
     expect(isCodPaymentMode(PaymentMode.CASH_ON_DELIVERY)).toBe(true);
     expect(isCodPaymentMode(PaymentMode.PREPAID)).toBe(false);
     expect(isNonDelhiveryPaymentMode(PaymentMode.ADVANCE_PAYMENT)).toBe(false);
     expect(getPaymentModeDisplayName(PaymentMode.ADVANCE_PAYMENT)).toBe('Advance Payment');
+
+    // Partial advance: ₹2000 order with ₹500 advance -> Label & Delhivery COD collects ₹1500
+    expect(computeLabelCollectibleAmount(PaymentMode.ADVANCE_PAYMENT, 2000, 500)).toEqual({
+      isCod: true,
+      collectibleAmount: 1500,
+      delhiveryPaymentMode: 'COD',
+    });
+
+    // Full advance: ₹2000 order with ₹2000 advance -> Label & Delhivery switches cleanly to Prepaid ₹0
+    expect(computeLabelCollectibleAmount(PaymentMode.ADVANCE_PAYMENT, 2000, 2000)).toEqual({
+      isCod: false,
+      collectibleAmount: 0,
+      delhiveryPaymentMode: 'Prepaid',
+    });
+
+    // Standard COD: full ₹2000 collectible
+    expect(computeLabelCollectibleAmount(PaymentMode.CASH_ON_DELIVERY, 2000, 0)).toEqual({
+      isCod: true,
+      collectibleAmount: 2000,
+      delhiveryPaymentMode: 'COD',
+    });
+
+    // Standard Prepaid: ₹0 collectible
+    expect(computeLabelCollectibleAmount(PaymentMode.PREPAID, 2000, 0)).toEqual({
+      isCod: false,
+      collectibleAmount: 0,
+      delhiveryPaymentMode: 'Prepaid',
+    });
   });
 
   function buildOrdersServiceWithMock() {
@@ -183,6 +212,19 @@ describe('Dedicated Advance Payment Button (Informational-Only, Non-Deductive)',
           leadId: 'lead-uuid-1',
           paymentMode: PaymentMode.ADVANCE_PAYMENT,
           advancePayment: 0,
+          items: [{ productId: 'prod-uuid-1', quantity: 1, unitPrice: 2000 }],
+        } as any,
+        salesUser,
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    // Advance exceeding totalAmount MUST be rejected
+    await expect(
+      service.createDraftOrder(
+        {
+          leadId: 'lead-uuid-1',
+          paymentMode: PaymentMode.ADVANCE_PAYMENT,
+          advancePayment: 2500,
           items: [{ productId: 'prod-uuid-1', quantity: 1, unitPrice: 2000 }],
         } as any,
         salesUser,

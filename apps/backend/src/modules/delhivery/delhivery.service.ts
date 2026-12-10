@@ -41,6 +41,7 @@ import { AuthenticatedUser } from '../../common/decorators/current-user.decorato
 import { syncLeadOnOrderRejection } from '../../common/utils/lead-order-sync.util';
 import { parseIstTimestamp } from '../../common/utils/ist-date.util';
 import {
+  computeLabelCollectibleAmount,
   isCodPaymentMode,
   isNonDelhiveryPaymentMode,
   getPaymentModeDisplayName,
@@ -696,8 +697,12 @@ export class DelhiveryService implements OnModuleInit {
       );
     }
 
-    const isCod = isCodPaymentMode(order.paymentMode);
     const grandTotal = Number(order.invoice.grandTotal || order.totalAmount || 0);
+    const labelCod = computeLabelCollectibleAmount(
+      order.paymentMode,
+      grandTotal,
+      Number((order as any).advancePayment || 0),
+    );
     const shippingMode =
       dto.shippingMode || (config.defaultShippingMode as 'Surface' | 'Express') || 'Surface';
     const weightGrams = dto.weightGrams || config.defaultWeightGrams || 500;
@@ -719,8 +724,8 @@ export class DelhiveryService implements OnModuleInit {
       country: 'India',
       phone: order.customer.phoneNumber,
       order: order.orderNumber,
-      payment_mode: isCod ? 'COD' : 'Prepaid',
-      cod_amount: isCod ? grandTotal.toFixed(2) : 0,
+      payment_mode: labelCod.delhiveryPaymentMode,
+      cod_amount: labelCod.isCod ? labelCod.collectibleAmount.toFixed(2) : 0,
       total_amount: grandTotal.toFixed(2),
       products_desc: productNames || 'Ayurvedic Wellness Formulations',
       hsn_code:
@@ -1625,7 +1630,12 @@ export class DelhiveryService implements OnModuleInit {
         liveWaybills.push(shipment.trackingAwb);
       }
 
-      const isCod = isCodPaymentMode(order.paymentMode);
+      const batchGrandTotal = Number(order.invoice?.grandTotal || order.totalAmount || 0);
+      const batchLabelCod = computeLabelCollectibleAmount(
+        order.paymentMode,
+        batchGrandTotal,
+        Number((order as any).advancePayment || 0),
+      );
 
       labels.push({
         orderId: order.id,
@@ -1634,10 +1644,7 @@ export class DelhiveryService implements OnModuleInit {
         issuedAt: order.invoice?.issuedAt || order.createdAt,
         paymentMode: order.paymentMode,
         isNonDelhivery: nonDelhivery,
-        collectibleAmount:
-          isCod || nonDelhivery
-            ? Number(order.invoice?.grandTotal || order.totalAmount || 0)
-            : 0,
+        collectibleAmount: batchLabelCod.collectibleAmount,
         customer: {
           fullName: order.customer?.fullName || 'Patient',
           phoneNumber: order.customer?.phoneNumber || '',

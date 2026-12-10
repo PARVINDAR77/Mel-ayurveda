@@ -222,6 +222,12 @@ export function EditOrderModal({
       setError('Please enter a valid Advance Payment amount greater than ₹0.');
       return;
     }
+    if (paymentMode === 'ADVANCE_PAYMENT' && calculatedTotal > 0 && parsedAdv > calculatedTotal) {
+      setError(
+        `Advance Payment (₹${parsedAdv.toLocaleString('en-IN')}) cannot exceed Grand Payable Total (₹${calculatedTotal.toFixed(2)}).`,
+      );
+      return;
+    }
 
     if (!approverRemarks.trim()) {
       setError(

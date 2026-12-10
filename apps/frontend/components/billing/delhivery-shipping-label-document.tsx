@@ -5,6 +5,7 @@ import { Printer, ExternalLink, X, Grid2X2, Square } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Code128Barcode } from './code128-barcode';
 import {
+  computeLabelCollectibleAmount,
   isCodPaymentMode,
   isNonDelhiveryPaymentMode,
   getNonDelhiveryCarrierTitle,
@@ -106,8 +107,13 @@ export function invoiceToDelhiveryLabelRecord(invoice: any): DelhiveryLabelRecor
   const shipment = invoice?.shipment || order.shipment || null;
   const items = Array.isArray(order.items) ? order.items : [];
   const paymentMode = order.paymentMode || 'CASH_ON_DELIVERY';
-  const isCod = isCodPaymentMode(paymentMode);
   const isNonDelhivery = isNonDelhiveryPaymentMode(paymentMode);
+  const grandTotal = Number(invoice?.grandTotal ?? order.totalAmount ?? 0);
+  const labelCod = computeLabelCollectibleAmount(
+    paymentMode,
+    grandTotal,
+    Number(order.advancePayment || 0),
+  );
 
   return {
     orderId: order.id || invoice?.orderId || '',
@@ -116,8 +122,7 @@ export function invoiceToDelhiveryLabelRecord(invoice: any): DelhiveryLabelRecor
     issuedAt: invoice?.issuedAt || order.createdAt || new Date().toISOString(),
     paymentMode,
     isNonDelhivery,
-    collectibleAmount:
-      isCod || isNonDelhivery ? Number(invoice?.grandTotal ?? order.totalAmount ?? 0) : 0,
+    collectibleAmount: labelCod.collectibleAmount,
     customer: {
       fullName: customer.fullName || 'Patient',
       phoneNumber: customer.phoneNumber || '',
@@ -164,9 +169,13 @@ function SingleDelhiveryLabelCard({
   const pincode = (label.customer.pincode || '').replace(/\D/g, '').slice(0, 6);
   const sortCode = label.shipment?.sortCode || (label.customer.state || 'GUJ').slice(0, 3).toUpperCase();
   const shippingMode = label.shipment?.shippingMode || 'Surface';
-  const isCod = isCodPaymentMode(label.paymentMode || 'CASH_ON_DELIVERY');
-  const displayCollectible =
-    isCod || isNonDelhivery ? Math.round(Number(label.collectibleAmount || 0)) : 0;
+  const rawCollectible = Math.max(0, Number(label.collectibleAmount || 0));
+  const isCod = isNonDelhivery
+    ? false
+    : label.paymentMode === 'ADVANCE_PAYMENT'
+    ? rawCollectible > 0
+    : isCodPaymentMode(label.paymentMode || 'CASH_ON_DELIVERY');
+  const displayCollectible = isCod || isNonDelhivery ? Math.round(rawCollectible) : 0;
   const paymentHeader = isNonDelhivery
     ? getPaymentModeShortLabel(label.paymentMode)
     : `${isCod ? 'COD' : 'Pre-paid'} - ${shippingMode}`;

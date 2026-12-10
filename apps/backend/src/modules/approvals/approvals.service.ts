@@ -2461,6 +2461,11 @@ export class ApprovalsService {
             'Please enter a valid Advance Payment amount greater than ₹0 when Advance Payment is selected.',
           );
         }
+        if (calc.grandTotal > 0 && parsedAdv > Number(calc.grandTotal.toFixed(2))) {
+          throw new BadRequestException(
+            `Advance Payment (₹${parsedAdv.toFixed(2)}) cannot exceed the Final Agreed Payable total (₹${calc.grandTotal.toFixed(2)}).`,
+          );
+        }
         resolvedReapproveAdvance = Number(parsedAdv.toFixed(2));
       }
 

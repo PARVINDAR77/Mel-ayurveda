@@ -28,12 +28,63 @@ export function isNonDelhiveryPaymentMode(mode?: string | null): boolean {
 }
 
 /**
- * Returns true when parcel courier collects full COD amount at delivery.
- * ADVANCE_PAYMENT is informational-only on the GST Bill and ships as standard full COD on Labels.
+ * Returns true when parcel courier collects COD at delivery.
+ * ADVANCE_PAYMENT automatically deducts advancePayment from Shipping Label COD balance.
  */
 export function isCodPaymentMode(mode?: string | null): boolean {
   const m = String(mode || 'CASH_ON_DELIVERY').toUpperCase();
   return m === 'CASH_ON_DELIVERY' || m === 'ADVANCE_PAYMENT';
+}
+
+/**
+ * Computes the exact Shipping Label & courier COD collectible amount.
+ * - ADVANCE_PAYMENT: automatically deducts advancePayment from grandTotal so the courier
+ *   collects only the remaining balance (or ₹0 Prepaid when full advance was paid).
+ *   Order Total & GST Bill remain 100% full grandTotal.
+ */
+export function computeLabelCollectibleAmount(
+  mode?: string | null,
+  grandTotal = 0,
+  advancePayment = 0,
+): {
+  isCod: boolean;
+  collectibleAmount: number;
+  delhiveryPaymentMode: 'COD' | 'Prepaid';
+} {
+  const safeTotal = Math.max(0, Number(grandTotal) || 0);
+  const normalized = String(mode || 'CASH_ON_DELIVERY').toUpperCase();
+
+  if (normalized === 'ADVANCE_PAYMENT') {
+    const safeAdvance = Math.max(0, Number(advancePayment) || 0);
+    const remaining = Math.max(0, Number((safeTotal - safeAdvance).toFixed(2)));
+    return {
+      isCod: remaining > 0,
+      collectibleAmount: remaining,
+      delhiveryPaymentMode: remaining > 0 ? 'COD' : 'Prepaid',
+    };
+  }
+
+  if (normalized === 'CASH_ON_DELIVERY') {
+    return {
+      isCod: true,
+      collectibleAmount: Number(safeTotal.toFixed(2)),
+      delhiveryPaymentMode: 'COD',
+    };
+  }
+
+  if (isNonDelhiveryPaymentMode(normalized)) {
+    return {
+      isCod: false,
+      collectibleAmount: Number(safeTotal.toFixed(2)),
+      delhiveryPaymentMode: 'Prepaid',
+    };
+  }
+
+  return {
+    isCod: false,
+    collectibleAmount: 0,
+    delhiveryPaymentMode: 'Prepaid',
+  };
 }
 
 export function getPaymentModeLabel(mode?: string | null): string {

@@ -849,6 +849,16 @@ export function CreateOrderModal({
       showFormError('Please enter a valid Advance Payment amount (greater than ₹0).');
       return;
     }
+    if (
+      paymentMode === 'ADVANCE_PAYMENT' &&
+      finalPayableAmount > 0 &&
+      parsedAdvancePayment > finalPayableAmount
+    ) {
+      showFormError(
+        `Advance Payment (₹${parsedAdvancePayment.toLocaleString('en-IN')}) cannot exceed Final Agreed Payable (₹${finalPayableAmount.toLocaleString('en-IN')}).`,
+      );
+      return;
+    }
 
     if (isResubmitMode) {
       if (!resubmissionReason) {
@@ -1869,7 +1879,11 @@ export function CreateOrderModal({
                       />
                     </div>
                     <p className="text-[10px] text-teal-900 leading-snug">
-                      Shown in the total summary &amp; GST Bill for information only. Order total stays unchanged and is hidden on the Shipping Label.
+                      Full price stays unchanged in this total box &amp; GST Bill (info only). Shipping Label COD automatically deducts this advance to collect{' '}
+                      <strong className="font-mono">
+                        ₹{Math.max(0, finalPayableAmount - parsedAdvancePayment).toLocaleString('en-IN')}
+                      </strong>
+                      .
                     </p>
                   </div>
                 )}
@@ -1980,7 +1994,8 @@ export function CreateOrderModal({
                         💰 Advance Payment Received:
                       </span>
                       <span className="text-[9.5px] text-teal-300/80 block">
-                        Info only (not deducted from total)
+                        Bill total unchanged • Label COD: ₹
+                        {Math.max(0, finalPayableAmount - parsedAdvancePayment).toLocaleString('en-IN')}
                       </span>
                     </div>
                     <span className="text-sm font-black text-teal-300 font-mono">

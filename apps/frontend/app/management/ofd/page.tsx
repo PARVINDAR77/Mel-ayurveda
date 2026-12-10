@@ -12,7 +12,7 @@ import { runBulkBatch } from '../../../hooks/use-bulk-selection';
 import { ExportButton } from '../../../components/ui/export-button';
 import { ImportButton } from '../../../components/ui/import-button';
 import { OFFICIAL_SALES_ORDERS_EXPORT_COLUMNS } from '../../../lib/official-sales-export';
-import { isCodPaymentMode } from '../../../lib/payment-mode';
+import { computeLabelCollectibleAmount } from '../../../lib/payment-mode';
 import { OFDCallingModal } from '../../../components/operations/ofd-calling-modal';
 import { CourierRemarkModal } from '../../../components/operations/courier-remark-modal';
 import { openCourierClientHistorySearch } from '../../../components/operations/courier-client-history-modal';
@@ -94,7 +94,11 @@ export default function OFDCallingPage() {
     try {
       const res = await runBulkBatch(eligible, (s) =>
         apiClient.post(`/dispatch/ofd/${s.id}/confirm-delivery`, {
-          codAmountCollected: isCodPaymentMode(s.order?.paymentMode) ? Number(s.order?.totalAmount || 0) : 0,
+          codAmountCollected: computeLabelCollectibleAmount(
+            s.order?.paymentMode,
+            Number(s.order?.invoice?.grandTotal || s.order?.totalAmount || 0),
+            Number(s.order?.advancePayment || 0),
+          ).collectibleAmount,
           notes: 'Bulk delivery confirmed via OFD desk',
         }),
       );
@@ -372,13 +376,23 @@ export default function OFDCallingPage() {
       header: 'Amount & Mode',
       render: (row: any) => {
         const order = row.order;
-        const isCod = isCodPaymentMode(order?.paymentMode);
-        const total = order?.invoice?.grandTotal || order?.totalAmount || 0;
+        const total = Number(order?.invoice?.grandTotal || order?.totalAmount || 0);
+        const labelCod = computeLabelCollectibleAmount(
+          order?.paymentMode,
+          total,
+          Number(order?.advancePayment || 0),
+        );
+        const isCod = labelCod.isCod;
         return (
           <div>
             <div className="font-bold text-slate-900 text-sm">
-              ₹{Number(total).toLocaleString('en-IN')}
+              ₹{Number(isCod ? labelCod.collectibleAmount : total).toLocaleString('en-IN')}
             </div>
+            {order?.paymentMode === 'ADVANCE_PAYMENT' && Number(order?.advancePayment || 0) > 0 && (
+              <div className="text-[10px] font-mono text-teal-800 font-semibold">
+                Bill ₹{total.toLocaleString('en-IN')} − Adv ₹{Number(order.advancePayment).toLocaleString('en-IN')}
+              </div>
+            )}
             <div className="mt-0.5">
               <Badge variant={isCod ? 'warning' : 'success'} className="text-[10px] font-semibold">
                 {isCod ? 'COD' : 'PREPAID'}
