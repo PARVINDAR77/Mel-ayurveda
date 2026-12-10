@@ -52,6 +52,7 @@ export default function ProductCatalogPage() {
       setIsLoading(true);
       setError(null);
       const params = new URLSearchParams();
+      params.append('limit', '500');
       if (selectedCategory && selectedCategory !== 'ALL') {
         params.append('categoryId', selectedCategory);
       }

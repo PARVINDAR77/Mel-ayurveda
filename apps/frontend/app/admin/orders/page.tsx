@@ -181,7 +181,7 @@ export default function SuperAdminOrdersPage() {
     try {
       const [custRes, prodRes] = await Promise.all([
         apiClient.get('/customers?limit=100'),
-        apiClient.get('/products?limit=100'),
+        apiClient.get('/products?isActive=true&limit=500'),
       ]);
       const custs = custRes.data?.data || custRes.data || [];
       const prods = prodRes.data?.data || prodRes.data || [];

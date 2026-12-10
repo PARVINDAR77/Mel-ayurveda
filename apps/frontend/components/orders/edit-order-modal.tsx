@@ -123,7 +123,7 @@ export function EditOrderModal({
   useEffect(() => {
     if (isOpen) {
       apiClient
-        .get('/products?limit=100')
+        .get('/products?isActive=true&limit=500')
         .then((res) => {
           setAllProducts(res.data?.data || []);
         })

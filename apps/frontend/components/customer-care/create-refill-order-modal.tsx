@@ -67,11 +67,72 @@ const INDIAN_STATES = [
   'Himachal Pradesh',
 ];
 
+interface LiveProductCategory {
+  id: string;
+  name: string;
+  description?: string | null;
+  _count?: { products: number };
+}
+
+interface CatalogCategoryOption {
+  id: string;
+  label: string;
+  sub: string;
+  icon: string;
+  isLive: boolean;
+  count: number;
+}
+
+const normalizeCatalogText = (value?: string | null): string =>
+  String(value || '')
+    .replace(/[\u2018\u2019\u2032]/g, "'")
+    .trim()
+    .toLowerCase();
+
+const getDiseaseCategoryIcon = (name?: string | null): string => {
+  const n = normalizeCatalogText(name);
+  if (n.includes('skin') || n.includes('derma') || n.includes('eczema') || n.includes('psoriasis')) return '✨';
+  if (n.includes('weight gain') || n.includes('mass') || n.includes('gain')) return '💪';
+  if (n.includes('joint') || n.includes('bone') || n.includes('ortho') || n.includes('arthr')) return '🦴';
+  if (n.includes('men') || n.includes('vital') || n.includes('stamina')) return '⚡';
+  if (n.includes('weight loss') || n.includes('slim') || n.includes('fat') || n.includes('obes')) return '⚖️';
+  if (n.includes('pile') || n.includes('gas') || n.includes('acid') || n.includes('digest') || n.includes('stomach')) return '🩹';
+  if (n.includes('alcohol') || n.includes('addict') || n.includes('de-addict') || n.includes('detox')) return '🍷';
+  if (n.includes('hair') || n.includes('scalp')) return '💇';
+  if (n.includes('sugar') || n.includes('diab')) return '🩺';
+  if (n.includes('women') || n.includes('gyne') || n.includes('pcod') || n.includes('pcos')) return '🌸';
+  if (n.includes('immuni') || n.includes('respir') || n.includes('cough') || n.includes('asthma')) return '🛡️';
+  return '🌿';
+};
+
+const matchesCatalogCategory = (
+  prod: any,
+  cat: Pick<CatalogCategoryOption, 'id' | 'label' | 'isLive'>,
+): boolean => {
+  if (cat.id === 'ALL') return true;
+  if (cat.isLive && prod.categoryId) {
+    return prod.categoryId === cat.id;
+  }
+  const normCat = normalizeCatalogText(cat.label);
+  if (!normCat) return false;
+  const prodCatName = normalizeCatalogText(prod.category?.name);
+  if (prodCatName) {
+    return (
+      prodCatName === normCat ||
+      prodCatName.includes(normCat) ||
+      normCat.includes(prodCatName)
+    );
+  }
+  const target = normalizeCatalogText(prod.targetDisease);
+  const name = normalizeCatalogText(prod.name);
+  return target.includes(normCat) || name.includes(normCat);
+};
+
 const CORE_DISEASE_CATEGORIES = [
   { id: 'Skin Care', label: 'Skin Care', sub: 'Netex, Sariva, Sorsiz, Darmacare, Ghee', icon: '✨' },
   { id: 'Weight Gain', label: 'Weight Gain', sub: 'Enerjeet Powder, Tablets, Cal-Vcare', icon: '💪' },
   { id: 'Joint Pain', label: 'Joint Pain', sub: 'Arthex Oil, Artho Amrit Tablets', icon: '🦴' },
-  { id: 'Men’s Wellness', label: 'Men’s Wellness', sub: 'Amrit Plus, ling Taila, Shilajit, Horse', icon: '⚡' },
+  { id: "Men's Wellness", label: "Men's Wellness", sub: 'Amrit Plus, Ling Taila, Shilajit, Horse', icon: '⚡' },
   { id: 'Weight Loss', label: 'Weight Loss', sub: 'Fibrolax, Smartlook, Obenew', icon: '⚖️' },
   { id: 'Piles', label: 'Piles / Gas Acidity', sub: 'Suruchi, Arsh Amrit, Jatyadi Malam', icon: '🩹' },
   { id: 'Alcohol Addiction', label: 'Alcohol Addiction', sub: 'No More Granules, Hepcure, Red & White', icon: '🍷' },
@@ -200,8 +261,9 @@ export function CreateRefillOrderModal({
   // Items in the current order
   const [orderItems, setOrderItems] = useState<OrderItemLine[]>([]);
 
-  // Disease & Formulation Picker State
-  const [selectedDisease, setSelectedDisease] = useState<string>('Skin Care');
+  // Disease & Formulation Picker State (Live DB synced)
+  const [selectedDisease, setSelectedDisease] = useState<string>('ALL');
+  const [liveCategories, setLiveCategories] = useState<LiveProductCategory[]>([]);
   const [allProducts, setAllProducts] = useState<any[]>(FALLBACK_PRODUCTS);
   const [productSearch, setProductSearch] = useState('');
 
@@ -233,6 +295,7 @@ export function CreateRefillOrderModal({
     setClinicalRefillNotes('');
     setPaymentMode('CASH_ON_DELIVERY');
     setAdvancePaymentInput('');
+    setSelectedDisease('ALL');
     setProductSearch('');
     setError(null);
     setCreatedOrderNumber(null);
@@ -254,21 +317,33 @@ export function CreateRefillOrderModal({
     }
   }, [customer?.id, user, isOpen]);
 
-  // Fetch server products and active GST policy
+  // Fetch live active server products, live categories, and active GST policy
   useEffect(() => {
     if (isOpen) {
-      const fetchProducts = async () => {
+      let cancelled = false;
+      const fetchCatalog = async () => {
         try {
-          const res = await apiClient.get('/products?limit=100');
-          const serverProducts = res.data?.data || [];
-          if (Array.isArray(serverProducts) && serverProducts.length > 0) {
-            const merged = [...serverProducts];
-            for (const fb of FALLBACK_PRODUCTS) {
-              if (!merged.some((p) => p.sku === fb.sku)) {
-                merged.push(fb);
-              }
-            }
-            setAllProducts(merged);
+          const [productsRes, categoriesRes] = await Promise.all([
+            apiClient.get('/products?isActive=true&limit=500'),
+            apiClient.get('/products/categories'),
+          ]);
+          if (cancelled) return;
+          const serverProducts = Array.isArray(productsRes.data?.data)
+            ? productsRes.data.data
+            : Array.isArray(productsRes.data)
+            ? productsRes.data
+            : [];
+          const serverCategories: LiveProductCategory[] = Array.isArray(categoriesRes.data)
+            ? categoriesRes.data
+            : Array.isArray(categoriesRes.data?.data)
+            ? categoriesRes.data.data
+            : [];
+
+          if (serverProducts.length > 0) {
+            setAllProducts(serverProducts);
+          }
+          if (serverCategories.length > 0) {
+            setLiveCategories(serverCategories);
           }
         } catch {
           // Keep fallback
@@ -277,7 +352,7 @@ export function CreateRefillOrderModal({
       const fetchGstConfig = async () => {
         try {
           const res = await apiClient.get('/invoices/gst-config');
-          if (res.data) {
+          if (!cancelled && res.data) {
             setGstConfig({
               gstMode: (res.data.gstMode as FrontendGstMode) || 'INCLUSIVE',
               defaultGstRate: Number(res.data.defaultGstRate ?? 12),
@@ -290,8 +365,11 @@ export function CreateRefillOrderModal({
           // Keep default INCLUSIVE policy
         }
       };
-      fetchProducts();
+      fetchCatalog();
       fetchGstConfig();
+      return () => {
+        cancelled = true;
+      };
     }
   }, [isOpen]);
 
@@ -324,6 +402,57 @@ export function CreateRefillOrderModal({
     }
   };
 
+  // Live synced category tabs ("All Formulations" + live DB categories)
+  const diseaseCategories = useMemo<CatalogCategoryOption[]>(() => {
+    const baseCategories =
+      liveCategories.length > 0
+        ? liveCategories.map((cat) => ({
+            id: cat.id,
+            label: cat.name,
+            sub: cat.description || '',
+            icon: getDiseaseCategoryIcon(cat.name),
+            isLive: true,
+          }))
+        : CORE_DISEASE_CATEGORIES.map((cat) => ({
+            id: cat.id,
+            label: cat.label,
+            sub: cat.sub,
+            icon: cat.icon,
+            isLive: false,
+          }));
+
+    const enriched: CatalogCategoryOption[] = baseCategories.map((cat) => ({
+      ...cat,
+      count: allProducts.filter((p) => matchesCatalogCategory(p, cat)).length,
+    }));
+
+    return [
+      {
+        id: 'ALL',
+        label: 'All Formulations',
+        sub: `${allProducts.length} active`,
+        icon: '🌿',
+        isLive: liveCategories.length > 0,
+        count: allProducts.length,
+      },
+      ...enriched,
+    ];
+  }, [liveCategories, allProducts]);
+
+  const activeCategoryOption = useMemo<CatalogCategoryOption>(() => {
+    return (
+      diseaseCategories.find((c) => c.id === selectedDisease) ||
+      diseaseCategories[0] || {
+        id: 'ALL',
+        label: 'All Formulations',
+        sub: '',
+        icon: '🌿',
+        isLive: false,
+        count: allProducts.length,
+      }
+    );
+  }, [diseaseCategories, selectedDisease, allProducts.length]);
+
   // Add formulation to basket
   const handleAddProduct = (prod: any) => {
     const mrp = Number(prod.mrpPrice) || 999;
@@ -341,7 +470,10 @@ export function CreateRefillOrderModal({
           productId: prod.id,
           sku: prod.sku,
           name: prod.name,
-          disease: prod.targetDisease || selectedDisease,
+          disease:
+            prod.targetDisease ||
+            prod.category?.name ||
+            (activeCategoryOption.id !== 'ALL' ? activeCategoryOption.label : 'Ayurvedic Formulation'),
           mrpPrice: mrp,
           unitPrice: sell,
           quantity: 1,
@@ -382,21 +514,26 @@ export function CreateRefillOrderModal({
   const gstAmount = refillGstPreview.totalTax;
   const finalPayableAmount = refillGstPreview.grandTotal;
 
-  // Filter products
+  // Filter products by search across all active formulations OR by selected live category
   const filteredProducts = useMemo(() => {
-    return allProducts.filter((p) => {
-      const target = (p.targetDisease || '').toLowerCase();
-      const name = (p.name || '').toLowerCase();
-      const sku = (p.sku || '').toLowerCase();
-      const query = productSearch.toLowerCase().trim();
-
-      const matchesSearch = !query || name.includes(query) || sku.includes(query) || target.includes(query);
-      const matchesCategory =
-        !query && selectedDisease ? target.includes(selectedDisease.toLowerCase()) : true;
-
-      return matchesSearch && matchesCategory;
-    });
-  }, [allProducts, selectedDisease, productSearch]);
+    const query = normalizeCatalogText(productSearch);
+    if (query) {
+      return allProducts.filter((p) => {
+        const haystack = [
+          p.name,
+          p.sku,
+          p.dosageForm,
+          p.targetDisease,
+          p.category?.name,
+          p.ingredients,
+        ]
+          .map((v) => normalizeCatalogText(v))
+          .join(' ');
+        return haystack.includes(query);
+      });
+    }
+    return allProducts.filter((p) => matchesCatalogCategory(p, activeCategoryOption));
+  }, [allProducts, activeCategoryOption, productSearch]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -835,16 +972,16 @@ export function CreateRefillOrderModal({
               </span>
               <input
                 type="text"
-                placeholder="Search formulations by name or SKU..."
+                placeholder="Search by name, SKU, or dosage form..."
                 value={productSearch}
                 onChange={(e) => setProductSearch(e.target.value)}
                 className="w-full sm:w-64 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs"
               />
             </div>
 
-            {/* Disease Category Filter Pills */}
+            {/* Disease Category Filter Pills (Live DB Synced) */}
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-thin">
-              {CORE_DISEASE_CATEGORIES.map((cat) => (
+              {diseaseCategories.map((cat) => (
                 <button
                   key={cat.id}
                   type="button"
@@ -852,61 +989,92 @@ export function CreateRefillOrderModal({
                     setSelectedDisease(cat.id);
                     setProductSearch('');
                   }}
-                  className={`px-3 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap transition cursor-pointer ${
-                    selectedDisease === cat.id && !productSearch
+                  className={`px-3 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap transition cursor-pointer flex items-center gap-1.5 ${
+                    activeCategoryOption.id === cat.id && !productSearch.trim()
                       ? 'bg-emerald-800 text-white shadow-xs'
                       : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
                   }`}
                 >
-                  <span className="mr-1">{cat.icon}</span>
-                  {cat.label}
+                  <span>{cat.icon}</span>
+                  <span>{cat.label}</span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                      activeCategoryOption.id === cat.id && !productSearch.trim()
+                        ? 'bg-emerald-700 text-emerald-50'
+                        : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {cat.count}
+                  </span>
                 </button>
               ))}
             </div>
 
             {/* Product Cards Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 max-h-56 overflow-y-auto pr-1">
-              {filteredProducts.map((p) => {
-                const inBasket = orderItems.some((it) => it.productId === p.id);
-                return (
-                  <div
-                    key={p.id || p.sku}
-                    className="p-3 rounded-xl border border-slate-200 bg-white hover:border-emerald-300 transition flex flex-col justify-between"
-                  >
-                    <div>
-                      <span className="text-[9px] font-mono font-bold text-slate-400">{p.sku}</span>
-                      <h6 className="font-bold text-slate-900 text-xs leading-tight">{p.name}</h6>
-                      <span className="text-[10px] text-emerald-700 font-semibold">{p.targetDisease}</span>
-                    </div>
-
-                    <div className="flex items-center justify-between pt-2 mt-2 border-t border-slate-100">
+            {filteredProducts.length === 0 ? (
+              <div className="bg-white border border-dashed border-slate-300 rounded-xl p-4 text-center space-y-2">
+                <p className="text-xs font-bold text-slate-600">
+                  No active formulations found.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProductSearch('');
+                    setSelectedDisease('ALL');
+                  }}
+                  className="text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 px-3 py-1 rounded-lg cursor-pointer"
+                >
+                  Show All Active Formulations ({allProducts.length})
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 max-h-56 overflow-y-auto pr-1">
+                {filteredProducts.map((p) => {
+                  const inBasket = orderItems.some((it) => it.productId === p.id);
+                  return (
+                    <div
+                      key={p.id || p.sku}
+                      className="p-3 rounded-xl border border-slate-200 bg-white hover:border-emerald-300 transition flex flex-col justify-between"
+                    >
                       <div>
-                        <span className="font-mono text-xs font-extrabold text-slate-900">
-                          ₹{p.sellingPrice || 499}
+                        <span className="text-[9px] font-mono font-bold text-slate-400">
+                          {p.sku}{p.dosageForm ? ` • ${p.dosageForm}` : ''}
                         </span>
-                        {p.mrpPrice && (
-                          <span className="text-[10px] text-slate-400 line-through ml-1 font-mono">
-                            ₹{p.mrpPrice}
-                          </span>
-                        )}
+                        <h6 className="font-bold text-slate-900 text-xs leading-tight">{p.name}</h6>
+                        <span className="text-[10px] text-emerald-700 font-semibold">
+                          {p.category?.name || p.targetDisease || 'Ayurvedic Formulation'}
+                        </span>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => handleAddProduct(p)}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-extrabold transition cursor-pointer ${
-                          inBasket
-                            ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
-                            : 'bg-emerald-700 hover:bg-emerald-800 text-white shadow-xs'
-                        }`}
-                      >
-                        {inBasket ? '+ Add More' : '+ Add'}
-                      </button>
+                      <div className="flex items-center justify-between pt-2 mt-2 border-t border-slate-100">
+                        <div>
+                          <span className="font-mono text-xs font-extrabold text-slate-900">
+                            ₹{p.sellingPrice || 499}
+                          </span>
+                          {p.mrpPrice && (
+                            <span className="text-[10px] text-slate-400 line-through ml-1 font-mono">
+                              ₹{p.mrpPrice}
+                            </span>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleAddProduct(p)}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-extrabold transition cursor-pointer ${
+                            inBasket
+                              ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                              : 'bg-emerald-700 hover:bg-emerald-800 text-white shadow-xs'
+                          }`}
+                        >
+                          {inBasket ? '+ Add More' : '+ Add'}
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Payment Mode & Clinical Refill Justification */}

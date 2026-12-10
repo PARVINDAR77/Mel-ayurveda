@@ -35,6 +35,7 @@ import {
   RotateCcw,
   AlertTriangle,
   Clock,
+  Search,
 } from 'lucide-react';
 
 interface OrderItemLine {
@@ -93,11 +94,72 @@ const INDIAN_STATES = [
   'Himachal Pradesh',
 ];
 
+interface LiveProductCategory {
+  id: string;
+  name: string;
+  description?: string | null;
+  _count?: { products: number };
+}
+
+interface CatalogCategoryOption {
+  id: string;
+  label: string;
+  sub: string;
+  icon: string;
+  isLive: boolean;
+  count: number;
+}
+
+const normalizeCatalogText = (value?: string | null): string =>
+  String(value || '')
+    .replace(/[\u2018\u2019\u2032]/g, "'")
+    .trim()
+    .toLowerCase();
+
+const getDiseaseCategoryIcon = (name?: string | null): string => {
+  const n = normalizeCatalogText(name);
+  if (n.includes('skin') || n.includes('derma') || n.includes('eczema') || n.includes('psoriasis')) return '✨';
+  if (n.includes('weight gain') || n.includes('mass') || n.includes('gain')) return '💪';
+  if (n.includes('joint') || n.includes('bone') || n.includes('ortho') || n.includes('arthr')) return '🦴';
+  if (n.includes('men') || n.includes('vital') || n.includes('stamina')) return '⚡';
+  if (n.includes('weight loss') || n.includes('slim') || n.includes('fat') || n.includes('obes')) return '⚖️';
+  if (n.includes('pile') || n.includes('gas') || n.includes('acid') || n.includes('digest') || n.includes('stomach')) return '🩹';
+  if (n.includes('alcohol') || n.includes('addict') || n.includes('de-addict') || n.includes('detox')) return '🍷';
+  if (n.includes('hair') || n.includes('scalp')) return '💇';
+  if (n.includes('sugar') || n.includes('diab')) return '🩺';
+  if (n.includes('women') || n.includes('gyne') || n.includes('pcod') || n.includes('pcos')) return '🌸';
+  if (n.includes('immuni') || n.includes('respir') || n.includes('cough') || n.includes('asthma')) return '🛡️';
+  return '🌿';
+};
+
+const matchesCatalogCategory = (
+  prod: any,
+  cat: Pick<CatalogCategoryOption, 'id' | 'label' | 'isLive'>,
+): boolean => {
+  if (cat.id === 'ALL') return true;
+  if (cat.isLive && prod.categoryId) {
+    return prod.categoryId === cat.id;
+  }
+  const normCat = normalizeCatalogText(cat.label);
+  if (!normCat) return false;
+  const prodCatName = normalizeCatalogText(prod.category?.name);
+  if (prodCatName) {
+    return (
+      prodCatName === normCat ||
+      prodCatName.includes(normCat) ||
+      normCat.includes(prodCatName)
+    );
+  }
+  const target = normalizeCatalogText(prod.targetDisease);
+  const name = normalizeCatalogText(prod.name);
+  return target.includes(normCat) || name.includes(normCat);
+};
+
 const CORE_DISEASE_CATEGORIES = [
   { id: 'Skin Care', label: 'Skin Care', sub: 'Netex, Sariva, Sorsiz, Darmacare, Ghee', icon: '✨' },
   { id: 'Weight Gain', label: 'Weight Gain', sub: 'Enerjeet Powder, Tablets, Cal-Vcare', icon: '💪' },
   { id: 'Joint Pain', label: 'Joint Pain', sub: 'Arthex Oil, Artho Amrit Tablets', icon: '🦴' },
-  { id: 'Men’s Wellness', label: 'Men’s Wellness', sub: 'Amrit Plus, ling Taila, Shilajit, Horse', icon: '⚡' },
+  { id: "Men's Wellness", label: "Men's Wellness", sub: 'Amrit Plus, Ling Taila, Shilajit, Horse', icon: '⚡' },
   { id: 'Weight Loss', label: 'Weight Loss', sub: 'Fibrolax, Smartlook, Obenew', icon: '⚖️' },
   { id: 'Piles', label: 'Piles / Gas Acidity', sub: 'Suruchi, Arsh Amrit, Jatyadi Malam', icon: '🩹' },
   { id: 'Alcohol Addiction', label: 'Alcohol Addiction', sub: 'No More Granules, Hepcure, Red & White', icon: '🍷' },
@@ -445,9 +507,13 @@ export function CreateOrderModal({
   // Items in the current order
   const [orderItems, setOrderItems] = useState<OrderItemLine[]>([]);
 
-  // Disease & Formulation Picker State
-  const [selectedDisease, setSelectedDisease] = useState<string>('Skin Care');
+  // Disease & Formulation Picker State (Live DB synced)
+  const [selectedDisease, setSelectedDisease] = useState<string>('ALL');
+  const [liveCategories, setLiveCategories] = useState<LiveProductCategory[]>([]);
   const [allProducts, setAllProducts] = useState<any[]>(FALLBACK_PRODUCTS);
+  const [productSearch, setProductSearch] = useState('');
+  const [isLoadingCatalog, setIsLoadingCatalog] = useState(false);
+  const userSelectedCategoryRef = useRef(false);
 
   // Submission state
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -675,8 +741,9 @@ export function CreateOrderModal({
           name: it.product?.name || 'Ayurvedic Formulation',
           disease:
             it.product?.targetDisease ||
+            it.product?.category?.name ||
             srcLead.productInterest ||
-            'Skin Care',
+            'Ayurvedic Formulation',
           mrpPrice: Number(it.product?.mrpPrice || it.unitPrice || 0),
           unitPrice: Number(it.unitPrice ?? it.product?.sellingPrice ?? 0),
           quantity: Math.max(1, Number(it.quantity) || 1),
@@ -688,18 +755,6 @@ export function CreateOrderModal({
               : 12,
         }));
         setOrderItems(mappedItems);
-
-        const firstDisease = (
-          mappedItems[0]?.disease ||
-          srcLead.productInterest ||
-          ''
-        ).toLowerCase();
-        const matchedCat = CORE_DISEASE_CATEGORIES.find(
-          (c) =>
-            firstDisease.includes(c.id.toLowerCase()) ||
-            c.id.toLowerCase().includes(firstDisease),
-        );
-        if (matchedCat) setSelectedDisease(matchedCat.id);
       } else {
         setOrderItems([]);
       }
@@ -710,41 +765,156 @@ export function CreateOrderModal({
     }
   }, [effectiveLead, effectiveExistingOrder, approvalRequest, resubmitFollowUp, user, isOpen]);
 
-  // Fetch products from backend or merge with fallback
+  // Fetch live active products & live disease categories from backend on every modal open
   useEffect(() => {
-    if (isOpen) {
-      const fetchProducts = async () => {
-        try {
-          const res = await apiClient.get('/products?limit=100');
-          const serverProducts = res.data?.data || [];
-          if (Array.isArray(serverProducts) && serverProducts.length > 0) {
-            // Merge server products with fallback so all categories remain populated
-            const merged = [...serverProducts];
-            for (const fb of FALLBACK_PRODUCTS) {
-              if (!merged.some((p) => p.sku === fb.sku)) {
-                merged.push(fb);
-              }
-            }
-            setAllProducts(merged);
-          }
-        } catch {
-          // Keep FALLBACK_PRODUCTS
-        }
-      };
-      fetchProducts();
-    }
-  }, [isOpen]);
+    if (!isOpen) return;
 
-  // Filtered products for selected disease
-  const diseaseProducts = useMemo(() => {
-    const list = allProducts.filter((p) => {
-      const target = (p.targetDisease || '').toLowerCase();
-      const name = (p.name || '').toLowerCase();
-      const current = selectedDisease.toLowerCase();
-      return target.includes(current) || name.includes(current);
+    let cancelled = false;
+    userSelectedCategoryRef.current = false;
+    setProductSearch('');
+    setSelectedDisease('ALL');
+
+    const fetchCatalog = async () => {
+      setIsLoadingCatalog(true);
+      try {
+        const [productsRes, categoriesRes] = await Promise.all([
+          apiClient.get('/products?isActive=true&limit=500'),
+          apiClient.get('/products/categories'),
+        ]);
+        if (cancelled) return;
+
+        const serverProducts = Array.isArray(productsRes.data?.data)
+          ? productsRes.data.data
+          : Array.isArray(productsRes.data)
+          ? productsRes.data
+          : [];
+        const serverCategories: LiveProductCategory[] = Array.isArray(categoriesRes.data)
+          ? categoriesRes.data
+          : Array.isArray(categoriesRes.data?.data)
+          ? categoriesRes.data.data
+          : [];
+
+        if (serverProducts.length > 0) {
+          setAllProducts(serverProducts);
+        }
+        if (serverCategories.length > 0) {
+          setLiveCategories(serverCategories);
+
+          // Auto-select matching live category when editing an existing order or lead with productInterest
+          if (!userSelectedCategoryRef.current) {
+            const firstOrderProd = effectiveExistingOrder?.items?.[0]?.product;
+            const firstCatId = firstOrderProd?.categoryId;
+            const hintText = normalizeCatalogText(
+              firstOrderProd?.category?.name ||
+                firstOrderProd?.targetDisease ||
+                effectiveLead?.productInterest,
+            );
+
+            let matchedCat: LiveProductCategory | undefined;
+            if (firstCatId) {
+              matchedCat = serverCategories.find((c) => c.id === firstCatId);
+            }
+            if (!matchedCat && hintText) {
+              matchedCat =
+                serverCategories.find((c) => normalizeCatalogText(c.name) === hintText) ||
+                serverCategories.find((c) => {
+                  const norm = normalizeCatalogText(c.name);
+                  return norm && (hintText.includes(norm) || norm.includes(hintText));
+                });
+            }
+            if (matchedCat) {
+              setSelectedDisease(matchedCat.id);
+            }
+          }
+        }
+      } catch {
+        // Keep FALLBACK_PRODUCTS / CORE_DISEASE_CATEGORIES if API is unreachable
+      } finally {
+        if (!cancelled) setIsLoadingCatalog(false);
+      }
+    };
+
+    fetchCatalog();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, effectiveExistingOrder?.id, effectiveLead?.id]);
+
+  // Dynamic disease category chips: "All Formulations" + every live DB category (or static fallback offline)
+  const diseaseCategories = useMemo<CatalogCategoryOption[]>(() => {
+    const baseCategories: Array<{ id: string; label: string; sub: string; icon: string; isLive: boolean }> =
+      liveCategories.length > 0
+        ? liveCategories.map((cat) => ({
+            id: cat.id,
+            label: cat.name,
+            sub: cat.description || 'Live catalog category',
+            icon: getDiseaseCategoryIcon(cat.name),
+            isLive: true,
+          }))
+        : CORE_DISEASE_CATEGORIES.map((cat) => ({
+            id: cat.id,
+            label: cat.label,
+            sub: cat.sub,
+            icon: cat.icon,
+            isLive: false,
+          }));
+
+    const enriched: CatalogCategoryOption[] = baseCategories.map((cat) => {
+      const count = allProducts.filter((p) => matchesCatalogCategory(p, cat)).length;
+      return {
+        ...cat,
+        count,
+        sub: count === 1 ? '1 active formulation' : `${count} active formulations`,
+      };
     });
-    return list.length > 0 ? list : allProducts.slice(0, 3);
-  }, [allProducts, selectedDisease]);
+
+    return [
+      {
+        id: 'ALL',
+        label: 'All Formulations',
+        sub: `${allProducts.length} active item${allProducts.length === 1 ? '' : 's'}`,
+        icon: '🌿',
+        isLive: liveCategories.length > 0,
+        count: allProducts.length,
+      },
+      ...enriched,
+    ];
+  }, [liveCategories, allProducts]);
+
+  const activeCategoryOption = useMemo<CatalogCategoryOption>(() => {
+    return (
+      diseaseCategories.find((c) => c.id === selectedDisease) ||
+      diseaseCategories[0] || {
+        id: 'ALL',
+        label: 'All Formulations',
+        sub: `${allProducts.length} active items`,
+        icon: '🌿',
+        isLive: false,
+        count: allProducts.length,
+      }
+    );
+  }, [diseaseCategories, selectedDisease, allProducts.length]);
+
+  // Filtered products for selected category or live search across the full catalog
+  const diseaseProducts = useMemo(() => {
+    const query = normalizeCatalogText(productSearch);
+    if (query) {
+      return allProducts.filter((p) => {
+        const haystack = [
+          p.name,
+          p.sku,
+          p.dosageForm,
+          p.targetDisease,
+          p.category?.name,
+          p.ingredients,
+        ]
+          .map((v) => normalizeCatalogText(v))
+          .join(' ');
+        return haystack.includes(query);
+      });
+    }
+    return allProducts.filter((p) => matchesCatalogCategory(p, activeCategoryOption));
+  }, [allProducts, activeCategoryOption, productSearch]);
 
   if (!isOpen) return null;
 
@@ -765,7 +935,10 @@ export function CreateOrderModal({
           productId: prod.id,
           sku: prod.sku,
           name: prod.name,
-          disease: prod.targetDisease || selectedDisease,
+          disease:
+            prod.targetDisease ||
+            prod.category?.name ||
+            (activeCategoryOption.id !== 'ALL' ? activeCategoryOption.label : 'Ayurvedic Formulation'),
           mrpPrice: mrp,
           unitPrice: standardSelling,
           quantity: 1,
@@ -1479,27 +1652,42 @@ export function CreateOrderModal({
               </span>
             </div>
 
-            {/* Disease Categories Chips */}
+            {/* Disease Categories Chips (Live Synced with Admin Catalog) */}
             <div
               style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
               className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 overflow-x-auto scrollbar-none [&::-webkit-scrollbar]:hidden"
             >
-              {CORE_DISEASE_CATEGORIES.map((dis) => {
-                const isSelected = selectedDisease === dis.id;
+              {diseaseCategories.map((dis) => {
+                const isSelected = activeCategoryOption.id === dis.id && !productSearch.trim();
                 return (
                   <button
                     key={dis.id}
                     type="button"
-                    onClick={() => setSelectedDisease(dis.id)}
-                    className={`p-2.5 rounded-xl border text-left transition-all flex items-center gap-2.5 shadow-2xs ${
+                    onClick={() => {
+                      userSelectedCategoryRef.current = true;
+                      setSelectedDisease(dis.id);
+                      setProductSearch('');
+                    }}
+                    className={`p-2.5 rounded-xl border text-left transition-all flex items-center gap-2.5 shadow-2xs cursor-pointer ${
                       isSelected
                         ? 'border-2 border-emerald-700 bg-emerald-50 text-emerald-950 font-bold ring-1 ring-emerald-600/30'
                         : 'border-slate-200 hover:border-amber-400 hover:bg-amber-50/50 text-slate-700 bg-white'
                     }`}
                   >
-                    <span className="text-xl p-1 rounded-lg bg-slate-100/80">{dis.icon}</span>
-                    <div className="overflow-hidden">
-                      <h5 className="text-[11px] font-bold leading-tight truncate">{dis.label}</h5>
+                    <span className="text-xl p-1 rounded-lg bg-slate-100/80 shrink-0">{dis.icon}</span>
+                    <div className="overflow-hidden flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-1">
+                        <h5 className="text-[11px] font-bold leading-tight truncate">{dis.label}</h5>
+                        <span
+                          className={`text-[10px] font-extrabold px-1.5 py-0.2 rounded-full shrink-0 ${
+                            isSelected
+                              ? 'bg-emerald-700 text-white'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {dis.count}
+                        </span>
+                      </div>
                       <span className="text-[9px] text-slate-400 block truncate">{dis.sub}</span>
                     </div>
                   </button>
@@ -1507,79 +1695,173 @@ export function CreateOrderModal({
               })}
             </div>
 
-            {/* Sequential Products List for Selected Disease */}
+            {/* Sequential Products List for Selected Disease + Instant Search */}
             <div className="bg-slate-50/70 border border-slate-200/80 rounded-xl p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between text-xs mb-1">
-                <span className="font-bold text-slate-800">
-                  Formulations for Indication: <span className="text-emerald-800 font-extrabold">{selectedDisease}</span>
-                </span>
-                <span className="text-[11px] text-slate-500">Add one or multiple products below</span>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs mb-1">
+                <div>
+                  <span className="font-bold text-slate-800">
+                    {productSearch.trim() ? (
+                      <>
+                        Search Results across All Formulations:{' '}
+                        <span className="text-emerald-800 font-extrabold">
+                          &ldquo;{productSearch.trim()}&rdquo; ({diseaseProducts.length})
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        Formulations for Indication:{' '}
+                        <span className="text-emerald-800 font-extrabold">
+                          {activeCategoryOption.label} ({diseaseProducts.length})
+                        </span>
+                      </>
+                    )}
+                  </span>
+                  {isLoadingCatalog && (
+                    <span className="ml-2 text-[10px] font-semibold text-emerald-700">
+                      Syncing live catalog...
+                    </span>
+                  )}
+                </div>
+
+                {/* Live Search Bar (Name, SKU, Dosage Form, Category, Disease) */}
+                <div className="relative w-full sm:w-72">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={productSearch}
+                    onChange={(e) => setProductSearch(e.target.value)}
+                    placeholder="Search name, SKU, or dosage (Tablets, Oil...)"
+                    className="w-full pl-8 pr-7 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-600"
+                  />
+                  {productSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setProductSearch('')}
+                      aria-label="Clear search"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
 
-              <div className="space-y-2">
-                {diseaseProducts.map((prod) => {
-                  const inCartItem = orderItems.find((it) => it.productId === prod.id || it.sku === prod.sku);
-                  const inCartQty = inCartItem?.quantity || 0;
-
-                  return (
-                    <div
-                      key={prod.id || prod.sku}
-                      className="bg-white p-3 rounded-xl border border-slate-200 hover:border-emerald-600 transition-all flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-2xs"
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-0.5">
+                {diseaseProducts.length === 0 ? (
+                  <div className="bg-white border border-dashed border-slate-300 rounded-xl p-5 text-center space-y-2">
+                    <p className="text-xs font-bold text-slate-700">
+                      {productSearch.trim()
+                        ? `No active formulations matched "${productSearch.trim()}".`
+                        : `No active formulations found under "${activeCategoryOption.label}".`}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProductSearch('');
+                        userSelectedCategoryRef.current = true;
+                        setSelectedDisease('ALL');
+                      }}
+                      className="text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 px-3 py-1.5 rounded-lg transition cursor-pointer"
                     >
-                      <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-base shrink-0 border border-emerald-200">
-                          🧪
-                        </div>
-                        <div>
-                          <h5 className="text-xs font-bold text-slate-900">{prod.name}</h5>
-                          <p className="text-[10px] text-slate-500 font-mono">
-                            SKU: {prod.sku} • {prod.dosageForm || 'Ayurvedic Regimen'}
-                          </p>
-                          <div className="flex items-center gap-2 mt-0.5 text-xs">
-                            <span className="line-through text-slate-400 font-mono text-[11px]">
-                              MRP: ₹{Number(prod.mrpPrice).toLocaleString('en-IN')}
-                            </span>
-                            <span className="font-bold text-emerald-800 font-mono text-xs">
-                              Standard: ₹{Number(prod.sellingPrice).toLocaleString('en-IN')}
-                            </span>
-                            <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.2 rounded border border-emerald-200">
-                              Save ₹{(Number(prod.mrpPrice) - Number(prod.sellingPrice)).toLocaleString('en-IN')}
-                            </span>
+                      Show All Active Formulations ({allProducts.length})
+                    </button>
+                  </div>
+                ) : (
+                  diseaseProducts.map((prod) => {
+                    const inCartItem = orderItems.find((it) => it.productId === prod.id || it.sku === prod.sku);
+                    const inCartQty = inCartItem?.quantity || 0;
+                    const mrpVal = Number(prod.mrpPrice) || 0;
+                    const sellVal = Number(prod.sellingPrice) || 0;
+                    const savingsVal = Math.max(0, mrpVal - sellVal);
+                    const availableStock = prod.inventory?.availableQuantity;
+
+                    return (
+                      <div
+                        key={prod.id || prod.sku}
+                        className="bg-white p-3 rounded-xl border border-slate-200 hover:border-emerald-600 transition-all flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-2xs"
+                      >
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold text-base shrink-0 border border-emerald-200">
+                            🧪
+                          </div>
+                          <div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <h5 className="text-xs font-bold text-slate-900">{prod.name}</h5>
+                              {prod.category?.name && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                  {prod.category.name}
+                                </span>
+                              )}
+                              {typeof availableStock === 'number' && (
+                                <span
+                                  className={`text-[10px] font-semibold px-1.5 py-0.2 rounded border ${
+                                    availableStock > 0
+                                      ? 'bg-slate-50 text-slate-600 border-slate-200'
+                                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                                  }`}
+                                >
+                                  Stock: {availableStock}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[10px] text-slate-500 font-mono">
+                              SKU: {prod.sku} • {prod.dosageForm || 'Ayurvedic Regimen'}
+                              {prod.targetDisease &&
+                              normalizeCatalogText(prod.targetDisease) !==
+                                normalizeCatalogText(prod.category?.name)
+                                ? ` • ${prod.targetDisease}`
+                                : ''}
+                            </p>
+                            <div className="flex items-center gap-2 mt-0.5 text-xs">
+                              {mrpVal > 0 && (
+                                <span className="line-through text-slate-400 font-mono text-[11px]">
+                                  MRP: ₹{mrpVal.toLocaleString('en-IN')}
+                                </span>
+                              )}
+                              <span className="font-bold text-emerald-800 font-mono text-xs">
+                                Standard: ₹{sellVal.toLocaleString('en-IN')}
+                              </span>
+                              {savingsVal > 0 && (
+                                <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.2 rounded border border-emerald-200">
+                                  Save ₹{savingsVal.toLocaleString('en-IN')}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
-                      </div>
 
-                      {/* Action buttons */}
-                      <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
-                        {inCartQty > 0 ? (
-                          <>
-                            <span className="text-[11px] font-bold text-emerald-800 bg-emerald-100 px-2.5 py-1 rounded-lg border border-emerald-300 flex items-center gap-1">
-                              <Check className="w-3.5 h-3.5" /> Added (Qty: {inCartQty})
-                            </span>
-                            <button
+                        {/* Action buttons */}
+                        <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                          {inCartQty > 0 ? (
+                            <>
+                              <span className="text-[11px] font-bold text-emerald-800 bg-emerald-100 px-2.5 py-1 rounded-lg border border-emerald-300 flex items-center gap-1">
+                                <Check className="w-3.5 h-3.5" /> Added (Qty: {inCartQty})
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleAddProductToOrder(prod)}
+                                className="bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs px-3 py-1.5 rounded-lg border border-slate-300 transition-colors cursor-pointer"
+                              >
+                                + Add More
+                              </button>
+                            </>
+                          ) : (
+                            <Button
                               type="button"
+                              variant="primary"
+                              size="sm"
                               onClick={() => handleAddProductToOrder(prod)}
-                              className="bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs px-3 py-1.5 rounded-lg border border-slate-300 transition-colors"
+                              className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-xs px-3.5 py-1.5 rounded-lg shadow-xs flex items-center gap-1"
                             >
-                              + Add More
-                            </button>
-                          </>
-                        ) : (
-                          <Button
-                            type="button"
-                            variant="primary"
-                            size="sm"
-                            onClick={() => handleAddProductToOrder(prod)}
-                            className="bg-emerald-800 hover:bg-emerald-900 text-white font-bold text-xs px-3.5 py-1.5 rounded-lg shadow-xs flex items-center gap-1"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>Add to Order</span>
-                          </Button>
-                        )}
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Add to Order</span>
+                            </Button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })
+                )}
               </div>
             </div>
           </div>

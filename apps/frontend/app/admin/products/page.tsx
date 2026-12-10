@@ -256,7 +256,7 @@ export default function SuperAdminProductsPage() {
       setIsLoading(true);
       setError(null);
       const params = new URLSearchParams();
-      params.append('limit', '100');
+      params.append('limit', '500');
       if (selectedCategoryId && selectedCategoryId !== 'ALL') {
         params.append('categoryId', selectedCategoryId);
       }
@@ -432,12 +432,13 @@ export default function SuperAdminProductsPage() {
 
       const finalMrp = step2Mrp ? parseFloat(step2Mrp) : parseFloat(step2SellingPrice);
       const finalSelling = parseFloat(step2SellingPrice);
+      const selectedCatName = categories.find((c) => c.id === step1Category)?.name;
 
       const payload = {
         name: step2Name.trim(),
         sku: step2Sku.trim().toUpperCase(),
         categoryId: step1Category,
-        targetDisease: step1TargetDisease.trim() || undefined,
+        targetDisease: step1TargetDisease.trim() || selectedCatName || undefined,
         dosageForm: step2DosageForm,
         ingredients: step2Ingredients.trim() || undefined,
         dosageInstructions: step2DosageInstructions.trim() || undefined,

@@ -222,14 +222,14 @@ export class ProductsService {
     const finalMrp = dto.mrpPrice !== undefined ? dto.mrpPrice : (dto.mrp !== undefined ? dto.mrp : dto.sellingPrice);
 
     return this.prisma.$transaction(async (tx) => {
-      // 1. Create Product
+      // 1. Create Product (default targetDisease to category.name when omitted so every formulation has a clinical indication)
       const product = await tx.product.create({
         data: {
           sku: skuToUse,
           name: dto.name.trim(),
           categoryId: category.id,
           description: dto.description?.trim(),
-          targetDisease: dto.targetDisease?.trim(),
+          targetDisease: dto.targetDisease?.trim() || category.name,
           dosageInstructions: dto.dosageInstructions?.trim(),
           ingredients: dto.ingredients?.trim(),
           dosageForm: dto.dosageForm?.trim(),
@@ -294,7 +294,7 @@ export class ProductsService {
    */
   async findAll(query: ProductQueryDto) {
     const page = Math.max(1, Number(query.page) || 1);
-    const limit = Math.max(1, Math.min(100, Number(query.limit) || 20));
+    const limit = Math.max(1, Math.min(500, Number(query.limit) || 20));
     const skip = (page - 1) * limit;
 
     const where: any = {};
@@ -379,20 +379,35 @@ export class ProductsService {
   ) {
     const product = await this.prisma.product.findUnique({
       where: { id },
+      include: { category: true },
     });
 
     if (!product) {
       throw new NotFoundException(`Product with ID ${id} not found`);
     }
 
+    let nextCategory = product.category;
+    if (dto.categoryId && dto.categoryId !== product.categoryId) {
+      const targetCat = await this.prisma.productCategory.findUnique({
+        where: { id: dto.categoryId },
+      });
+      if (!targetCat) {
+        throw new NotFoundException(`Category with ID ${dto.categoryId} not found`);
+      }
+      nextCategory = targetCat;
+    }
+
     const updated = await this.prisma.product.update({
       where: { id },
       data: {
+        categoryId: nextCategory?.id || product.categoryId,
         name: dto.name?.trim() || product.name,
         description:
           dto.description !== undefined ? dto.description?.trim() : product.description,
         targetDisease:
-          dto.targetDisease !== undefined ? dto.targetDisease?.trim() : product.targetDisease,
+          dto.targetDisease !== undefined
+            ? dto.targetDisease.trim() || nextCategory?.name || product.targetDisease
+            : product.targetDisease || nextCategory?.name,
         dosageInstructions:
           dto.dosageInstructions !== undefined ? dto.dosageInstructions?.trim() : product.dosageInstructions,
         ingredients:

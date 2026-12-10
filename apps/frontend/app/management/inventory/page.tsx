@@ -86,7 +86,7 @@ export default function WarehouseInventoryPage() {
       const [invRes, txRes, prodRes] = await Promise.all([
         apiClient.get('/inventory'),
         apiClient.get('/inventory/transactions?limit=50'),
-        apiClient.get('/products?limit=100'),
+        apiClient.get('/products?limit=500'),
       ]);
 
       const rawInv = invRes.data?.data || invRes.data || [];
