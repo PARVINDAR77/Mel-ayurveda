@@ -21,6 +21,16 @@ postgres_data/
 *.sqlite
 *.sqlite-journal
 
+# Live Backups & Database Dumps (NEVER commit live customer data or secrets)
+backups/
+live-backups/
+live_backup_*/
+*.sql
+*.sql.gz
+*.sql.gz.sha256
+*.dump
+*.tar.gz.enc
+
 # Logs
 npm-debug.log*
 yarn-debug.log*
