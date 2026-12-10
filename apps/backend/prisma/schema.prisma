@@ -471,6 +471,7 @@ enum PaymentMode {
   NANDAN_COURIER
   PREPAID
   HOLD
+  ADVANCE_PAYMENT
   UPI
   NET_BANKING
   CARD
@@ -519,6 +520,7 @@ model Order {
   paymentMode     PaymentMode        @default(CASH_ON_DELIVERY)
   paymentStatus   PaymentStatus      @default(PENDING)
   paymentRef      String?            @db.VarChar(100)
+  advancePayment  Decimal            @default(0.00) @db.Decimal(10, 2)
   notes           String?            @db.Text
   createdAt       DateTime           @default(now()) @db.Timestamptz
   updatedAt       DateTime           @updatedAt @db.Timestamptz

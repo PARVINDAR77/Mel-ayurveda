@@ -41,6 +41,7 @@ import { AuthenticatedUser } from '../../common/decorators/current-user.decorato
 import { syncLeadOnOrderRejection } from '../../common/utils/lead-order-sync.util';
 import { parseIstTimestamp } from '../../common/utils/ist-date.util';
 import {
+  isCodPaymentMode,
   isNonDelhiveryPaymentMode,
   getPaymentModeDisplayName,
 } from '../../common/utils/payment-mode.util';
@@ -695,7 +696,7 @@ export class DelhiveryService implements OnModuleInit {
       );
     }
 
-    const isCod = order.paymentMode === PaymentMode.CASH_ON_DELIVERY;
+    const isCod = isCodPaymentMode(order.paymentMode);
     const grandTotal = Number(order.invoice.grandTotal || order.totalAmount || 0);
     const shippingMode =
       dto.shippingMode || (config.defaultShippingMode as 'Surface' | 'Express') || 'Surface';
@@ -1624,7 +1625,7 @@ export class DelhiveryService implements OnModuleInit {
         liveWaybills.push(shipment.trackingAwb);
       }
 
-      const isCod = order.paymentMode === PaymentMode.CASH_ON_DELIVERY;
+      const isCod = isCodPaymentMode(order.paymentMode);
 
       labels.push({
         orderId: order.id,
@@ -2971,7 +2972,7 @@ export class DelhiveryService implements OnModuleInit {
           data: {
             status: OrderStatus.DELIVERED,
             paymentStatus:
-              shipment.order.paymentMode === PaymentMode.CASH_ON_DELIVERY
+              isCodPaymentMode(shipment.order.paymentMode)
                 ? PaymentStatus.PAID
                 : shipment.order.paymentStatus,
           },

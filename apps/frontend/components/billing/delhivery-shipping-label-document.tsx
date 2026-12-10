@@ -5,6 +5,7 @@ import { Printer, ExternalLink, X, Grid2X2, Square } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Code128Barcode } from './code128-barcode';
 import {
+  isCodPaymentMode,
   isNonDelhiveryPaymentMode,
   getNonDelhiveryCarrierTitle,
   getPaymentModeShortLabel,
@@ -105,7 +106,7 @@ export function invoiceToDelhiveryLabelRecord(invoice: any): DelhiveryLabelRecor
   const shipment = invoice?.shipment || order.shipment || null;
   const items = Array.isArray(order.items) ? order.items : [];
   const paymentMode = order.paymentMode || 'CASH_ON_DELIVERY';
-  const isCod = paymentMode === 'CASH_ON_DELIVERY';
+  const isCod = isCodPaymentMode(paymentMode);
   const isNonDelhivery = isNonDelhiveryPaymentMode(paymentMode);
 
   return {
@@ -163,7 +164,7 @@ function SingleDelhiveryLabelCard({
   const pincode = (label.customer.pincode || '').replace(/\D/g, '').slice(0, 6);
   const sortCode = label.shipment?.sortCode || (label.customer.state || 'GUJ').slice(0, 3).toUpperCase();
   const shippingMode = label.shipment?.shippingMode || 'Surface';
-  const isCod = (label.paymentMode || 'CASH_ON_DELIVERY') === 'CASH_ON_DELIVERY';
+  const isCod = isCodPaymentMode(label.paymentMode || 'CASH_ON_DELIVERY');
   const displayCollectible =
     isCod || isNonDelhivery ? Math.round(Number(label.collectibleAmount || 0)) : 0;
   const paymentHeader = isNonDelhivery

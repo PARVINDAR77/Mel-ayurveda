@@ -970,7 +970,7 @@ function BillingWorkspaceContent() {
         const mode = order.paymentMode || 'CASH_ON_DELIVERY';
         let paymentBadgeVariant: any = 'success';
         if (mode === 'HOLD') paymentBadgeVariant = 'warning';
-        else if (mode === 'PREPAID') paymentBadgeVariant = 'info';
+        else if (mode === 'PREPAID' || mode === 'ADVANCE_PAYMENT') paymentBadgeVariant = 'info';
         else if (isNonDelhiveryPaymentMode(mode)) paymentBadgeVariant = 'role';
 
         return (
@@ -985,6 +985,11 @@ function BillingWorkspaceContent() {
               {getPaymentModeShortLabel(mode)}
               {isNonDelhiveryPaymentMode(mode) ? ' • No AWB' : ''}
             </Badge>
+            {mode === 'ADVANCE_PAYMENT' && Number(order.advancePayment || 0) > 0 && (
+              <span className="block text-[10px] font-mono font-bold text-teal-800">
+                Adv (Bill Info): ₹{Number(order.advancePayment).toLocaleString('en-IN')}
+              </span>
+            )}
           </div>
         );
       },

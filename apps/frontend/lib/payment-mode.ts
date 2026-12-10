@@ -5,6 +5,7 @@ export type OrderPaymentMode =
   | 'NANDAN_COURIER'
   | 'PREPAID'
   | 'HOLD'
+  | 'ADVANCE_PAYMENT'
   | 'UPI'
   | 'NET_BANKING'
   | 'CARD';
@@ -26,6 +27,15 @@ export function isNonDelhiveryPaymentMode(mode?: string | null): boolean {
   return NON_DELHIVERY_SET.has(String(mode).toUpperCase());
 }
 
+/**
+ * Returns true when parcel courier collects full COD amount at delivery.
+ * ADVANCE_PAYMENT is informational-only on the GST Bill and ships as standard full COD on Labels.
+ */
+export function isCodPaymentMode(mode?: string | null): boolean {
+  const m = String(mode || 'CASH_ON_DELIVERY').toUpperCase();
+  return m === 'CASH_ON_DELIVERY' || m === 'ADVANCE_PAYMENT';
+}
+
 export function getPaymentModeLabel(mode?: string | null): string {
   switch (String(mode || '').toUpperCase()) {
     case 'CASH_ON_DELIVERY':
@@ -40,6 +50,8 @@ export function getPaymentModeLabel(mode?: string | null): string {
       return 'Prepaid';
     case 'HOLD':
       return 'Hold Order';
+    case 'ADVANCE_PAYMENT':
+      return 'Advance Payment';
     case 'UPI':
       return 'UPI';
     case 'NET_BANKING':
@@ -65,6 +77,8 @@ export function getPaymentModeShortLabel(mode?: string | null): string {
       return 'Prepaid';
     case 'HOLD':
       return 'Hold';
+    case 'ADVANCE_PAYMENT':
+      return 'Advance Payment';
     case 'UPI':
       return 'UPI';
     case 'NET_BANKING':

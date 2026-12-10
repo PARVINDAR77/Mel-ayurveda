@@ -64,6 +64,7 @@ export default function SuperAdminOrdersPage() {
   const [products, setProducts] = useState<any[]>([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
   const [paymentMode, setPaymentMode] = useState('CASH_ON_DELIVERY');
+  const [advancePaymentInput, setAdvancePaymentInput] = useState('');
   const [orderNotes, setOrderNotes] = useState('');
   const [orderItems, setOrderItems] = useState<Array<{ productId: string; quantity: number; unitPrice: number; dosage: string }>>([]);
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
@@ -246,11 +247,20 @@ export default function SuperAdminOrdersPage() {
     if (!selectedCustomerId || orderItems.length === 0) return;
 
     try {
+      const parsedAdv =
+        paymentMode === 'ADVANCE_PAYMENT'
+          ? Math.max(0, Number(parseFloat(advancePaymentInput) || 0))
+          : 0;
+      if (paymentMode === 'ADVANCE_PAYMENT' && parsedAdv <= 0) {
+        setError('Please enter a valid Advance Payment amount greater than ₹0.');
+        return;
+      }
       setIsSubmittingOrder(true);
       setError(null);
       const res = await apiClient.post('/orders/draft', {
         customerId: selectedCustomerId,
         paymentMode,
+        advancePayment: paymentMode === 'ADVANCE_PAYMENT' ? Number(parsedAdv.toFixed(2)) : 0,
         notes: orderNotes.trim() || undefined,
         items: orderItems.map((item) => ({
           productId: item.productId,
@@ -446,10 +456,17 @@ export default function SuperAdminOrdersPage() {
                 ? 'Prepaid'
                 : item.paymentMode === 'HOLD'
                 ? 'Hold'
+                : item.paymentMode === 'ADVANCE_PAYMENT'
+                ? 'Advance Payment'
                 : item.paymentMode === 'CASH_ON_DELIVERY'
                 ? 'COD'
                 : item.paymentMode?.replace(/_/g, ' ') || 'COD'}
             </span>
+            {item.paymentMode === 'ADVANCE_PAYMENT' && Number(item.advancePayment || 0) > 0 && (
+              <span className="block text-[10px] font-mono font-bold text-teal-800">
+                Adv (Info): ₹{Number(item.advancePayment).toLocaleString('en-IN')}
+              </span>
+            )}
           </div>
         );
       },
@@ -816,10 +833,18 @@ export default function SuperAdminOrdersPage() {
                       ? 'Prepaid'
                       : orderDetail.paymentMode === 'HOLD'
                       ? 'Hold'
+                      : orderDetail.paymentMode === 'ADVANCE_PAYMENT'
+                      ? 'Advance Payment'
                       : orderDetail.paymentMode === 'CASH_ON_DELIVERY'
                       ? 'Cash on Delivery (COD)'
                       : orderDetail.paymentMode?.replace(/_/g, ' ')}
                   </p>
+                  {orderDetail.paymentMode === 'ADVANCE_PAYMENT' &&
+                    Number(orderDetail.advancePayment || 0) > 0 && (
+                      <p className="text-[11px] font-mono font-bold text-teal-800 mt-0.5">
+                        Advance (Info Only): ₹{Number(orderDetail.advancePayment).toLocaleString('en-IN')}
+                      </p>
+                    )}
                 </div>
                 <div>
                   <span className="text-[10px] uppercase font-bold text-slate-400">Total Bill Value</span>
@@ -1097,17 +1122,41 @@ export default function SuperAdminOrdersPage() {
               </label>
               <select
                 value={paymentMode}
-                onChange={(e) => setPaymentMode(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setPaymentMode(next);
+                  if (next !== 'ADVANCE_PAYMENT') setAdvancePaymentInput('');
+                }}
                 style={{ color: '#0f172a', backgroundColor: '#ffffff' }}
                 className="w-full rounded-md border border-slate-300 p-2 text-xs font-bold text-slate-900 bg-white focus:border-emerald-600 focus:outline-none focus:ring-1 focus:ring-emerald-600"
               >
                 <option value="CASH_ON_DELIVERY" style={{ color: '#0f172a', backgroundColor: '#ffffff', fontWeight: 600 }}>Cash on Delivery (COD)</option>
                 <option value="PREPAID" style={{ color: '#0f172a', backgroundColor: '#ffffff', fontWeight: 600 }}>Prepaid</option>
+                <option value="ADVANCE_PAYMENT" style={{ color: '#0f172a', backgroundColor: '#ffffff', fontWeight: 600 }}>Advance Payment</option>
                 <option value="FACE_TO_FACE" style={{ color: '#0f172a', backgroundColor: '#ffffff', fontWeight: 600 }}>Face to Face (No AWB)</option>
                 <option value="INDIAN_POST" style={{ color: '#0f172a', backgroundColor: '#ffffff', fontWeight: 600 }}>Indian Post (No AWB)</option>
                 <option value="NANDAN_COURIER" style={{ color: '#0f172a', backgroundColor: '#ffffff', fontWeight: 600 }}>Nandan Courier (No AWB)</option>
                 <option value="HOLD" style={{ color: '#0f172a', backgroundColor: '#ffffff', fontWeight: 600 }}>Hold</option>
               </select>
+              {paymentMode === 'ADVANCE_PAYMENT' && (
+                <div className="mt-2">
+                  <label className="block text-[10px] font-bold uppercase text-teal-800 mb-1">
+                    Advance Payment Amount (₹ Info Only) *
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10000000}
+                    step="any"
+                    required
+                    value={advancePaymentInput}
+                    onChange={(e) => setAdvancePaymentInput(e.target.value)}
+                    placeholder="Enter advance amount (e.g. 500)"
+                    style={{ color: '#0f172a', backgroundColor: '#ffffff' }}
+                    className="w-full rounded-md border border-teal-400 p-2 text-xs font-mono font-bold text-slate-900 bg-white focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+              )}
             </div>
 
             <div>

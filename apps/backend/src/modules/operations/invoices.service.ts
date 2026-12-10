@@ -813,6 +813,7 @@ export class InvoicesService {
               discountAmount: true,
               totalAmount: true,
               paymentMode: true,
+              advancePayment: true,
               gstMode: true,
               appliedGstRate: true,
               customer: {

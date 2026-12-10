@@ -945,7 +945,15 @@ export default function ConfirmSheetPage() {
                     Payment Mode
                   </span>
                   <div className="font-semibold text-slate-800">
-                    {inspectingItem.order?.paymentMode || 'COD'}
+                    {inspectingItem.order?.paymentMode === 'ADVANCE_PAYMENT'
+                      ? 'Advance Payment'
+                      : inspectingItem.order?.paymentMode || 'COD'}
+                    {inspectingItem.order?.paymentMode === 'ADVANCE_PAYMENT' &&
+                      Number(inspectingItem.order?.advancePayment || 0) > 0 && (
+                        <span className="ml-1.5 inline-block text-[10px] font-mono font-bold text-teal-800 bg-teal-50 border border-teal-200 px-1.5 py-0.5 rounded">
+                          Adv (Info): ₹{Number(inspectingItem.order.advancePayment).toLocaleString('en-IN')}
+                        </span>
+                      )}
                   </div>
                 </div>
               </div>

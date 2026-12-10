@@ -435,6 +435,14 @@ export function TaxInvoiceDocument({ invoice, onClose, showToolbar = true }: Tax
                   <span className="font-bold">{getPaymentModeShortLabel(order.paymentMode)}</span>
                 </div>
               )}
+              {order.paymentMode === 'ADVANCE_PAYMENT' && Number(order.advancePayment || 0) > 0 && (
+                <div>
+                  <span className="font-medium">Advance Paid (Info) : </span>
+                  <span className="font-black font-mono">
+                    ₹{Number(order.advancePayment).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -630,6 +638,15 @@ export function TaxInvoiceDocument({ invoice, onClose, showToolbar = true }: Tax
                 ₹{grandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </span>
             </div>
+
+            {order.paymentMode === 'ADVANCE_PAYMENT' && Number(order.advancePayment || 0) > 0 && (
+              <div className="flex justify-between items-center text-[9.5px] pt-1 text-slate-800 bg-slate-100 px-1 rounded">
+                <span className="font-bold">Advance Paid (Info Only)</span>
+                <span className="font-mono font-black">
+                  ₹{Number(order.advancePayment).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Col 4 (Net Amount R/o Box) */}

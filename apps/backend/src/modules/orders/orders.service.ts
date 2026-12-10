@@ -32,6 +32,7 @@ import {
   GstModeType,
 } from '../operations/utils/gst-calculator.util';
 import { syncLeadOnOrderRejection } from '../../common/utils/lead-order-sync.util';
+import { isCodPaymentMode } from '../../common/utils/payment-mode.util';
 import { getIstDayBounds } from '../../common/utils/ist-date.util';
 import {
   aggregateOrderItemsByProduct,
@@ -607,6 +608,18 @@ export class OrdersService {
             });
           }
 
+          const resolvedPaymentMode = dto.paymentMode || PaymentMode.CASH_ON_DELIVERY;
+          let resolvedAdvancePayment = 0;
+          if (resolvedPaymentMode === PaymentMode.ADVANCE_PAYMENT) {
+            const parsedAdv = Number(dto.advancePayment ?? 0);
+            if (!Number.isFinite(parsedAdv) || parsedAdv <= 0) {
+              throw new BadRequestException(
+                'Please enter a valid Advance Payment amount greater than ₹0 when Advance Payment is selected.',
+              );
+            }
+            resolvedAdvancePayment = Number(parsedAdv.toFixed(2));
+          }
+
           let order: any;
           if (existingDraftForLead) {
             if (tx.orderItem?.deleteMany) {
@@ -624,13 +637,14 @@ export class OrdersService {
                 totalAmount: Number(totalAmount.toFixed(2)),
                 gstMode: gstConfig.gstMode,
                 appliedGstRate: gstCalc.effectiveGstRate,
-                paymentMode: dto.paymentMode || PaymentMode.CASH_ON_DELIVERY,
+                paymentMode: resolvedPaymentMode,
+                advancePayment: resolvedAdvancePayment,
                 paymentStatus: PaymentStatus.PENDING,
                 notes: composedNotes,
                 items: {
                   create: orderItemsData,
                 },
-              },
+              } as any,
               include: orderInclude,
             });
           } else {
@@ -656,13 +670,14 @@ export class OrdersService {
                 totalAmount: Number(totalAmount.toFixed(2)),
                 gstMode: gstConfig.gstMode,
                 appliedGstRate: gstCalc.effectiveGstRate,
-                paymentMode: dto.paymentMode || PaymentMode.CASH_ON_DELIVERY,
+                paymentMode: resolvedPaymentMode,
+                advancePayment: resolvedAdvancePayment,
                 paymentStatus: PaymentStatus.PENDING,
                 notes: composedNotes,
                 items: {
                   create: orderItemsData,
                 },
-              },
+              } as any,
               include: orderInclude,
             });
           }
@@ -1846,7 +1861,27 @@ export class OrdersService {
       const targetStatus =
         canTransitionAndManageOrder && dto.status ? dto.status : undefined;
 
-      if (targetStatus === OrderStatus.DELIVERED && order.paymentMode === PaymentMode.CASH_ON_DELIVERY) {
+      const effectivePaymentMode = dto.paymentMode || order.paymentMode;
+      const existingAdvancePayment = Number((order as any).advancePayment || 0);
+      let nextAdvancePayment: number | undefined;
+      if (effectivePaymentMode === PaymentMode.ADVANCE_PAYMENT) {
+        if (dto.advancePayment !== undefined || dto.paymentMode === PaymentMode.ADVANCE_PAYMENT) {
+          const candidateAdv =
+            dto.advancePayment !== undefined
+              ? Number(dto.advancePayment)
+              : existingAdvancePayment;
+          if (!Number.isFinite(candidateAdv) || candidateAdv <= 0) {
+            throw new BadRequestException(
+              'Please enter a valid Advance Payment amount greater than ₹0 when Advance Payment is selected.',
+            );
+          }
+          nextAdvancePayment = Number(candidateAdv.toFixed(2));
+        }
+      } else if (dto.paymentMode !== undefined || dto.advancePayment !== undefined) {
+        nextAdvancePayment = 0;
+      }
+
+      if (targetStatus === OrderStatus.DELIVERED && isCodPaymentMode(effectivePaymentMode)) {
         targetPaymentStatus = PaymentStatus.PAID;
       }
 
@@ -1899,10 +1934,11 @@ export class OrdersService {
           discountAmount,
           totalAmount,
           paymentMode: dto.paymentMode || undefined,
+          ...(nextAdvancePayment !== undefined ? { advancePayment: nextAdvancePayment } : {}),
           paymentStatus: targetPaymentStatus,
           paymentRef: targetPaymentRef,
           notes: formattedNotes || undefined,
-        },
+        } as any,
         include: {
           items: {
             include: {
@@ -1978,8 +2014,16 @@ export class OrdersService {
           action: 'ORDER_UPDATED',
           entityType: 'Order',
           entityId: order.id,
+          oldState: {
+            paymentMode: order.paymentMode,
+            advancePayment: existingAdvancePayment,
+            totalAmount: Number(order.totalAmount || 0),
+          },
           newState: {
             orderNumber: order.orderNumber,
+            paymentMode: effectivePaymentMode,
+            advancePayment:
+              nextAdvancePayment !== undefined ? nextAdvancePayment : existingAdvancePayment,
             totalAmount,
             discountAmount,
             updatedBy: user.employeeCode,
@@ -2316,6 +2360,8 @@ export class OrdersService {
           paymentMode = PaymentMode.FACE_TO_FACE;
         } else if (pModeStr.includes('HOLD')) {
           paymentMode = PaymentMode.HOLD;
+        } else if (pModeStr.includes('ADVANCE')) {
+          paymentMode = PaymentMode.ADVANCE_PAYMENT;
         } else if (pModeStr.includes('UPI')) {
           paymentMode = PaymentMode.UPI;
         } else if (pModeStr.includes('NET_BANKING') || pModeStr.includes('NET BANKING')) {

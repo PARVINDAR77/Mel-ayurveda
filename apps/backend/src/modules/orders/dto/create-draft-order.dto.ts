@@ -9,6 +9,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   MaxLength,
   Min,
   ValidateNested,
@@ -108,6 +109,17 @@ export class CreateDraftOrderDto {
   @IsOptional()
   @IsEnum(PaymentMode)
   paymentMode?: PaymentMode;
+
+  @ApiPropertyOptional({
+    description: 'Informational advance payment amount (₹) when paymentMode is ADVANCE_PAYMENT (never deducted from total/GST)',
+    default: 0,
+    example: 500,
+  })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(10000000)
+  advancePayment?: number;
 
   @ApiPropertyOptional({
     description: 'Ayurvedic dosage recommendations or packaging instructions',

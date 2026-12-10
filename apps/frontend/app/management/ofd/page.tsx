@@ -12,6 +12,7 @@ import { runBulkBatch } from '../../../hooks/use-bulk-selection';
 import { ExportButton } from '../../../components/ui/export-button';
 import { ImportButton } from '../../../components/ui/import-button';
 import { OFFICIAL_SALES_ORDERS_EXPORT_COLUMNS } from '../../../lib/official-sales-export';
+import { isCodPaymentMode } from '../../../lib/payment-mode';
 import { OFDCallingModal } from '../../../components/operations/ofd-calling-modal';
 import { CourierRemarkModal } from '../../../components/operations/courier-remark-modal';
 import { openCourierClientHistorySearch } from '../../../components/operations/courier-client-history-modal';
@@ -93,7 +94,7 @@ export default function OFDCallingPage() {
     try {
       const res = await runBulkBatch(eligible, (s) =>
         apiClient.post(`/dispatch/ofd/${s.id}/confirm-delivery`, {
-          codAmountCollected: s.order?.paymentMode === 'CASH_ON_DELIVERY' ? Number(s.order?.totalAmount || 0) : 0,
+          codAmountCollected: isCodPaymentMode(s.order?.paymentMode) ? Number(s.order?.totalAmount || 0) : 0,
           notes: 'Bulk delivery confirmed via OFD desk',
         }),
       );
@@ -371,7 +372,7 @@ export default function OFDCallingPage() {
       header: 'Amount & Mode',
       render: (row: any) => {
         const order = row.order;
-        const isCod = order?.paymentMode === 'CASH_ON_DELIVERY';
+        const isCod = isCodPaymentMode(order?.paymentMode);
         const total = order?.invoice?.grandTotal || order?.totalAmount || 0;
         return (
           <div>

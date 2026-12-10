@@ -2452,6 +2452,18 @@ export class ApprovalsService {
         .filter(Boolean)
         .join(' | ');
 
+      const resolvedReapproveMode = dto.paymentMode || PaymentMode.CASH_ON_DELIVERY;
+      let resolvedReapproveAdvance = 0;
+      if (resolvedReapproveMode === PaymentMode.ADVANCE_PAYMENT) {
+        const parsedAdv = Number(dto.advancePayment ?? 0);
+        if (!Number.isFinite(parsedAdv) || parsedAdv <= 0) {
+          throw new BadRequestException(
+            'Please enter a valid Advance Payment amount greater than ₹0 when Advance Payment is selected.',
+          );
+        }
+        resolvedReapproveAdvance = Number(parsedAdv.toFixed(2));
+      }
+
       let confirmedOrder: any;
       if (existingDraftOrder) {
         if (tx.orderItem?.deleteMany) {
@@ -2468,11 +2480,12 @@ export class ApprovalsService {
             totalAmount: calc.grandTotal,
             gstMode: gstCfg.gstMode as GstCalculationMode,
             appliedGstRate: calc.effectiveGstRate,
-            paymentMode: dto.paymentMode || PaymentMode.CASH_ON_DELIVERY,
+            paymentMode: resolvedReapproveMode,
+            advancePayment: resolvedReapproveAdvance,
             paymentStatus: PaymentStatus.PENDING,
             notes: composedNotes,
             items: { create: orderItemsCreate },
-          },
+          } as any,
           include: {
             customer: true,
             items: { include: { product: true } },
@@ -2507,11 +2520,12 @@ export class ApprovalsService {
             totalAmount: calc.grandTotal,
             gstMode: gstCfg.gstMode as GstCalculationMode,
             appliedGstRate: calc.effectiveGstRate,
-            paymentMode: dto.paymentMode || PaymentMode.CASH_ON_DELIVERY,
+            paymentMode: resolvedReapproveMode,
+            advancePayment: resolvedReapproveAdvance,
             paymentStatus: PaymentStatus.PENDING,
             notes: composedNotes,
             items: { create: orderItemsCreate },
-          },
+          } as any,
           include: {
             customer: true,
             items: { include: { product: true } },
@@ -2943,6 +2957,7 @@ export class ApprovalsService {
       if (s.includes('NANDAN')) return PaymentMode.NANDAN_COURIER;
       if (s.includes('FACE') || s.includes('F2F')) return PaymentMode.FACE_TO_FACE;
       if (s.includes('HOLD')) return PaymentMode.HOLD;
+      if (s.includes('ADVANCE')) return PaymentMode.ADVANCE_PAYMENT;
       if (s.includes('UPI')) return PaymentMode.UPI;
       if (s.includes('NET') && s.includes('BANK')) return PaymentMode.NET_BANKING;
       if (s.includes('CARD')) return PaymentMode.CARD;

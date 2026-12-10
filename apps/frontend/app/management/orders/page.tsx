@@ -57,6 +57,7 @@ export default function FormulationOrdersPage() {
   const [products, setProducts] = useState<any[]>([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
   const [paymentMode, setPaymentMode] = useState('CASH_ON_DELIVERY');
+  const [advancePaymentInput, setAdvancePaymentInput] = useState('');
   const [orderNotes, setOrderNotes] = useState('');
   const [orderItems, setOrderItems] = useState<Array<{ productId: string; quantity: number; unitPrice: number; dosage: string }>>([]);
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
@@ -238,11 +239,20 @@ export default function FormulationOrdersPage() {
     if (!selectedCustomerId || orderItems.length === 0) return;
 
     try {
+      const parsedAdv =
+        paymentMode === 'ADVANCE_PAYMENT'
+          ? Math.max(0, Number(parseFloat(advancePaymentInput) || 0))
+          : 0;
+      if (paymentMode === 'ADVANCE_PAYMENT' && parsedAdv <= 0) {
+        setError('Please enter a valid Advance Payment amount greater than ₹0.');
+        return;
+      }
       setIsSubmittingOrder(true);
       setError(null);
       const res = await apiClient.post('/orders/draft', {
         customerId: selectedCustomerId,
         paymentMode,
+        advancePayment: paymentMode === 'ADVANCE_PAYMENT' ? Number(parsedAdv.toFixed(2)) : 0,
         notes: orderNotes.trim() || undefined,
         items: orderItems.map((item) => ({
           productId: item.productId,
@@ -938,11 +948,16 @@ export default function FormulationOrdersPage() {
               <label className="block font-semibold text-slate-700 mb-1">Payment Mode *</label>
               <select
                 value={paymentMode}
-                onChange={(e) => setPaymentMode(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setPaymentMode(next);
+                  if (next !== 'ADVANCE_PAYMENT') setAdvancePaymentInput('');
+                }}
                 className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-forest-600 focus:outline-none"
               >
                 <option value="CASH_ON_DELIVERY">Cash on Delivery (COD)</option>
                 <option value="PREPAID">Prepaid</option>
+                <option value="ADVANCE_PAYMENT">Advance Payment</option>
                 <option value="UPI">UPI / QR Payment</option>
                 <option value="NET_BANKING">Net Banking / NEFT / RTGS</option>
                 <option value="CARD">Credit / Debit Card</option>
@@ -951,6 +966,24 @@ export default function FormulationOrdersPage() {
                 <option value="NANDAN_COURIER">Nandan Courier (No AWB)</option>
                 <option value="HOLD">Hold</option>
               </select>
+              {paymentMode === 'ADVANCE_PAYMENT' && (
+                <div className="mt-2">
+                  <label className="block text-[10px] font-bold text-teal-800 mb-1">
+                    Advance Payment Amount (₹ Info Only) *
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10000000}
+                    step="any"
+                    required
+                    value={advancePaymentInput}
+                    onChange={(e) => setAdvancePaymentInput(e.target.value)}
+                    placeholder="Enter advance amount (e.g. 500)"
+                    className="w-full rounded-md border border-teal-400 bg-white px-3 py-1.5 text-xs font-mono font-bold text-slate-900 focus:border-teal-600 focus:outline-none"
+                  />
+                </div>
+              )}
             </div>
 
             <div>

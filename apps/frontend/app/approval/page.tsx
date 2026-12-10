@@ -1056,9 +1056,17 @@ function ApprovalDashboardContent() {
                                     : req.lead?.productInterest || 'Ayurvedic Product'}
                                 </td>
                                 <td className="px-3 py-2.5 font-mono font-bold text-emerald-800 whitespace-nowrap">
-                                  {req.order?.totalAmount
-                                    ? `₹${Number(req.order.totalAmount).toLocaleString('en-IN')}`
-                                    : '—'}
+                                  <div>
+                                    {req.order?.totalAmount
+                                      ? `₹${Number(req.order.totalAmount).toLocaleString('en-IN')}`
+                                      : '—'}
+                                  </div>
+                                  {req.order?.paymentMode === 'ADVANCE_PAYMENT' &&
+                                    Number(req.order?.advancePayment || 0) > 0 && (
+                                      <span className="inline-block mt-0.5 text-[10px] font-bold text-teal-800 bg-teal-50 border border-teal-200 px-1.5 py-0.2 rounded">
+                                        Adv: ₹{Number(req.order.advancePayment).toLocaleString('en-IN')}
+                                      </span>
+                                    )}
                                 </td>
                                 <td className="px-3 py-2.5 font-mono text-[11px] text-slate-500 whitespace-nowrap">
                                   {formatIstTime(req.createdAt || req.order?.createdAt)}

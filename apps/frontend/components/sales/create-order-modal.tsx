@@ -437,6 +437,7 @@ export function CreateOrderModal({
   const [city, setCity] = useState('');
   const [state, setState] = useState('Gujarat');
   const [paymentMode, setPaymentMode] = useState('CASH_ON_DELIVERY');
+  const [advancePaymentInput, setAdvancePaymentInput] = useState('');
   const [notes, setNotes] = useState('');
   const [resubmissionReason, setResubmissionReason] = useState('');
   const [resubmissionNotes, setResubmissionNotes] = useState('');
@@ -656,6 +657,13 @@ export function CreateOrderModal({
         setPaymentMode('CASH_ON_DELIVERY');
       }
 
+      const existingAdv = Number(effectiveExistingOrder?.advancePayment || 0);
+      if (effectiveExistingOrder?.paymentMode === 'ADVANCE_PAYMENT' && existingAdv > 0) {
+        setAdvancePaymentInput(String(existingAdv));
+      } else {
+        setAdvancePaymentInput('');
+      }
+
       // Clean human-readable notes (strip internal CRM, cancellation & resubmission tags)
       setNotes(cleanOrderHumanNotes(effectiveExistingOrder?.notes));
 
@@ -698,6 +706,7 @@ export function CreateOrderModal({
     } else {
       setOrderItems([]);
       setNotes('');
+      setAdvancePaymentInput('');
     }
   }, [effectiveLead, effectiveExistingOrder, approvalRequest, resubmitFollowUp, user, isOpen]);
 
@@ -797,6 +806,10 @@ export function CreateOrderModal({
   });
   const gstAmount = orderGstPreview.totalTax;
   const finalPayableAmount = orderGstPreview.grandTotal;
+  const parsedAdvancePayment =
+    paymentMode === 'ADVANCE_PAYMENT'
+      ? Math.max(0, Number(parseFloat(advancePaymentInput) || 0))
+      : 0;
 
   // Submit Order
   const handleSubmitOrder = async (e: React.FormEvent) => {
@@ -829,6 +842,11 @@ export function CreateOrderModal({
 
     if (!city.trim()) {
       showFormError('City / District is required.');
+      return;
+    }
+
+    if (paymentMode === 'ADVANCE_PAYMENT' && parsedAdvancePayment <= 0) {
+      showFormError('Please enter a valid Advance Payment amount (greater than ₹0).');
       return;
     }
 
@@ -872,6 +890,7 @@ export function CreateOrderModal({
             state: state.trim() || 'Gujarat',
             pincode: pincode.trim() || undefined,
             paymentMode,
+            advancePayment: paymentMode === 'ADVANCE_PAYMENT' ? Number(parsedAdvancePayment.toFixed(2)) : 0,
             discountAmount: 0,
             notes: notes.trim() || undefined,
             officerNotes:
@@ -894,6 +913,7 @@ export function CreateOrderModal({
               state: state.trim() || 'Gujarat',
               pincode: pincode.trim() || undefined,
               paymentMode,
+              advancePayment: paymentMode === 'ADVANCE_PAYMENT' ? Number(parsedAdvancePayment.toFixed(2)) : 0,
               discountAmount: 0,
               notes: notes.trim() || undefined,
               approverRemarks: `Verified & approved by ${user?.employeeCode || 'Confirmation Team'}${
@@ -913,6 +933,7 @@ export function CreateOrderModal({
               state: state.trim() || 'Gujarat',
               pincode: pincode.trim() || undefined,
               paymentMode,
+              advancePayment: paymentMode === 'ADVANCE_PAYMENT' ? Number(parsedAdvancePayment.toFixed(2)) : 0,
               discountAmount: 0,
               notes: [
                 notes.trim(),
@@ -951,6 +972,7 @@ export function CreateOrderModal({
           state: state.trim() || 'Gujarat',
           pincode: pincode.trim() || undefined,
           paymentMode,
+          advancePayment: paymentMode === 'ADVANCE_PAYMENT' ? Number(parsedAdvancePayment.toFixed(2)) : 0,
           notes: [
             notes.trim(),
             `Booking Date: ${orderDate}`,
@@ -1684,6 +1706,8 @@ export function CreateOrderModal({
                   className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
                     paymentMode === 'HOLD'
                       ? 'bg-amber-100 text-amber-900 border-amber-300'
+                      : paymentMode === 'ADVANCE_PAYMENT'
+                      ? 'bg-teal-100 text-teal-900 border-teal-300'
                       : isNonDelhiveryPaymentMode(paymentMode)
                       ? 'bg-indigo-100 text-indigo-900 border-indigo-300'
                       : 'bg-emerald-100 text-emerald-900 border-emerald-300'
@@ -1691,6 +1715,8 @@ export function CreateOrderModal({
                 >
                   {paymentMode === 'CASH_ON_DELIVERY'
                     ? 'COD Selected'
+                    : paymentMode === 'ADVANCE_PAYMENT'
+                    ? 'Advance Payment Selected'
                     : isNonDelhiveryPaymentMode(paymentMode)
                     ? `${getPaymentModeShortLabel(paymentMode)} • Label Only`
                     : paymentMode === 'HOLD'
@@ -1699,7 +1725,7 @@ export function CreateOrderModal({
                 </span>
               </div>
 
-              {/* 6-Button Payment & Dispatch Method Selector */}
+              {/* 7-Button Payment & Dispatch Method Selector */}
               <div>
                 <label className="text-[11px] font-bold text-slate-700 block mb-1.5">
                   Payment &amp; Dispatch Method <span className="text-red-500">*</span>
@@ -1707,7 +1733,10 @@ export function CreateOrderModal({
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   <button
                     type="button"
-                    onClick={() => setPaymentMode('CASH_ON_DELIVERY')}
+                    onClick={() => {
+                      setPaymentMode('CASH_ON_DELIVERY');
+                      setAdvancePaymentInput('');
+                    }}
                     className={`py-2 px-2 rounded-xl text-xs font-bold transition-all text-center border flex items-center justify-center gap-1.5 shadow-xs cursor-pointer ${
                       paymentMode === 'CASH_ON_DELIVERY'
                         ? 'bg-emerald-800 text-white border-emerald-900 ring-2 ring-emerald-600/40 shadow-emerald-900/20'
@@ -1720,7 +1749,10 @@ export function CreateOrderModal({
 
                   <button
                     type="button"
-                    onClick={() => setPaymentMode('PREPAID')}
+                    onClick={() => {
+                      setPaymentMode('PREPAID');
+                      setAdvancePaymentInput('');
+                    }}
                     className={`py-2 px-2 rounded-xl text-xs font-bold transition-all text-center border flex items-center justify-center gap-1.5 shadow-xs cursor-pointer ${
                       paymentMode === 'PREPAID'
                         ? 'bg-emerald-800 text-white border-emerald-900 ring-2 ring-emerald-600/40 shadow-emerald-900/20'
@@ -1733,7 +1765,10 @@ export function CreateOrderModal({
 
                   <button
                     type="button"
-                    onClick={() => setPaymentMode('FACE_TO_FACE')}
+                    onClick={() => {
+                      setPaymentMode('FACE_TO_FACE');
+                      setAdvancePaymentInput('');
+                    }}
                     className={`py-2 px-2 rounded-xl text-xs font-bold transition-all text-center border flex items-center justify-center gap-1.5 shadow-xs cursor-pointer ${
                       paymentMode === 'FACE_TO_FACE'
                         ? 'bg-indigo-800 text-white border-indigo-900 ring-2 ring-indigo-600/40 shadow-indigo-900/20'
@@ -1746,7 +1781,10 @@ export function CreateOrderModal({
 
                   <button
                     type="button"
-                    onClick={() => setPaymentMode('INDIAN_POST')}
+                    onClick={() => {
+                      setPaymentMode('INDIAN_POST');
+                      setAdvancePaymentInput('');
+                    }}
                     className={`py-2 px-2 rounded-xl text-xs font-bold transition-all text-center border flex items-center justify-center gap-1.5 shadow-xs cursor-pointer ${
                       paymentMode === 'INDIAN_POST'
                         ? 'bg-indigo-800 text-white border-indigo-900 ring-2 ring-indigo-600/40 shadow-indigo-900/20'
@@ -1759,7 +1797,10 @@ export function CreateOrderModal({
 
                   <button
                     type="button"
-                    onClick={() => setPaymentMode('NANDAN_COURIER')}
+                    onClick={() => {
+                      setPaymentMode('NANDAN_COURIER');
+                      setAdvancePaymentInput('');
+                    }}
                     className={`py-2 px-2 rounded-xl text-xs font-bold transition-all text-center border flex items-center justify-center gap-1.5 shadow-xs cursor-pointer ${
                       paymentMode === 'NANDAN_COURIER'
                         ? 'bg-indigo-800 text-white border-indigo-900 ring-2 ring-indigo-600/40 shadow-indigo-900/20'
@@ -1772,7 +1813,10 @@ export function CreateOrderModal({
 
                   <button
                     type="button"
-                    onClick={() => setPaymentMode('HOLD')}
+                    onClick={() => {
+                      setPaymentMode('HOLD');
+                      setAdvancePaymentInput('');
+                    }}
                     className={`py-2 px-2 rounded-xl text-xs font-bold transition-all text-center border flex items-center justify-center gap-1.5 shadow-xs cursor-pointer ${
                       paymentMode === 'HOLD'
                         ? 'bg-amber-700 text-white border-amber-800 ring-2 ring-amber-500/40 shadow-amber-900/20'
@@ -1782,7 +1826,53 @@ export function CreateOrderModal({
                     <span className="text-sm">⏸️</span>
                     <span className="leading-tight">Hold</span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMode('ADVANCE_PAYMENT')}
+                    className={`col-span-2 sm:col-span-3 py-2 px-3 rounded-xl text-xs font-bold transition-all text-center border flex items-center justify-center gap-1.5 shadow-xs cursor-pointer ${
+                      paymentMode === 'ADVANCE_PAYMENT'
+                        ? 'bg-teal-800 text-white border-teal-900 ring-2 ring-teal-500/40 shadow-teal-900/20'
+                        : 'bg-white text-slate-800 border-slate-300 hover:bg-teal-50 hover:border-teal-400 hover:text-teal-950'
+                    }`}
+                  >
+                    <span className="text-sm">💰</span>
+                    <span className="leading-tight">Advance Payment</span>
+                  </button>
                 </div>
+
+                {paymentMode === 'ADVANCE_PAYMENT' && (
+                  <div className="mt-2.5 rounded-xl border border-teal-300 bg-teal-50/80 p-3 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[11px] font-extrabold text-teal-950 uppercase tracking-wider">
+                        Advance Payment Amount (₹) <span className="text-red-500">*</span>
+                      </label>
+                      <span className="text-[10px] font-semibold text-teal-800 bg-white px-2 py-0.5 rounded-full border border-teal-200">
+                        Bill Info Only • Not Deducted
+                      </span>
+                    </div>
+                    <div className="relative">
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-black text-teal-700 font-mono">
+                        ₹
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={10000000}
+                        step="any"
+                        required
+                        value={advancePaymentInput}
+                        onChange={(e) => setAdvancePaymentInput(e.target.value)}
+                        placeholder="Enter manual advance amount (e.g. 500)"
+                        style={{ color: '#0f172a', backgroundColor: '#ffffff' }}
+                        className="w-full bg-white text-slate-900 placeholder:text-slate-400 border border-teal-300 rounded-xl pl-7 pr-3 py-2 text-xs font-mono font-bold focus:outline-none focus:ring-2 focus:ring-teal-600 shadow-2xs"
+                      />
+                    </div>
+                    <p className="text-[10px] text-teal-900 leading-snug">
+                      Shown in the total summary &amp; GST Bill for information only. Order total stays unchanged and is hidden on the Shipping Label.
+                    </p>
+                  </div>
+                )}
 
                 {isNonDelhiveryPaymentMode(paymentMode) && (
                   <p className="mt-2 text-[11px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 rounded-lg px-2.5 py-1.5">
@@ -1882,6 +1972,22 @@ export function CreateOrderModal({
                     FREE
                   </span>
                 </div>
+
+                {paymentMode === 'ADVANCE_PAYMENT' && (
+                  <div className="rounded-xl border border-teal-400/40 bg-teal-950/70 px-3 py-2 flex items-center justify-between gap-2">
+                    <div>
+                      <span className="text-[11px] font-bold text-teal-200 block">
+                        💰 Advance Payment Received:
+                      </span>
+                      <span className="text-[9.5px] text-teal-300/80 block">
+                        Info only (not deducted from total)
+                      </span>
+                    </div>
+                    <span className="text-sm font-black text-teal-300 font-mono">
+                      ₹{parsedAdvancePayment.toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                )}
 
                 <div className="border-t border-emerald-800/80 pt-3 flex justify-between items-center">
                   <div>

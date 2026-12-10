@@ -58,6 +58,7 @@ export function EditOrderModal({
   const [state, setState] = useState('Gujarat');
   const [pincode, setPincode] = useState('');
   const [paymentMode, setPaymentMode] = useState('CASH_ON_DELIVERY');
+  const [advancePayment, setAdvancePayment] = useState<string>('');
   const [orderStatus, setOrderStatus] = useState('CONFIRMED');
 
   // Items
@@ -90,6 +91,10 @@ export function EditOrderModal({
       setState(order.customer?.state || 'Gujarat');
       setPincode(order.customer?.pincode || '');
       setPaymentMode(order.paymentMode || 'CASH_ON_DELIVERY');
+      const existingAdv = Number(order.advancePayment || 0);
+      setAdvancePayment(
+        order.paymentMode === 'ADVANCE_PAYMENT' && existingAdv > 0 ? String(existingAdv) : '',
+      );
       setOrderStatus(order.status || 'CONFIRMED');
       setDiscountAmount(Number(order.discountAmount) || 0);
       setApproverRemarks('');
@@ -211,6 +216,13 @@ export function EditOrderModal({
       return;
     }
 
+    const parsedAdv =
+      paymentMode === 'ADVANCE_PAYMENT' ? Math.max(0, Number(parseFloat(advancePayment) || 0)) : 0;
+    if (paymentMode === 'ADVANCE_PAYMENT' && parsedAdv <= 0) {
+      setError('Please enter a valid Advance Payment amount greater than ₹0.');
+      return;
+    }
+
     if (!approverRemarks.trim()) {
       setError(
         isSalesperson
@@ -231,6 +243,8 @@ export function EditOrderModal({
         state: state.trim() || undefined,
         pincode: pincode.trim() || undefined,
         paymentMode,
+        advancePayment:
+          paymentMode === 'ADVANCE_PAYMENT' ? Number(parsedAdv.toFixed(2)) : 0,
         status: !isSalesperson ? orderStatus : undefined,
         discountAmount: Number(discountAmount) || 0,
         items: orderItems.map((it) => ({
@@ -518,11 +532,16 @@ export function EditOrderModal({
                   <label className="block text-[11px] font-medium text-slate-600 mb-0.5">Payment Mode</label>
                   <select
                     value={paymentMode}
-                    onChange={(e) => setPaymentMode(e.target.value)}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setPaymentMode(next);
+                      if (next !== 'ADVANCE_PAYMENT') setAdvancePayment('');
+                    }}
                     className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 font-semibold"
                   >
                     <option value="CASH_ON_DELIVERY">Cash on Delivery (COD)</option>
                     <option value="PREPAID">Prepaid</option>
+                    <option value="ADVANCE_PAYMENT">Advance Payment</option>
                     <option value="UPI">UPI Pre-paid</option>
                     <option value="NET_BANKING">Net Banking / NEFT</option>
                     <option value="CARD">Credit / Debit Card</option>
@@ -532,6 +551,23 @@ export function EditOrderModal({
                     <option value="HOLD">Hold</option>
                   </select>
                 </div>
+                {paymentMode === 'ADVANCE_PAYMENT' && (
+                  <div>
+                    <label className="block text-[11px] font-bold text-teal-800 mb-0.5">
+                      Advance Payment (₹ Info)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10000000}
+                      step="any"
+                      value={advancePayment}
+                      onChange={(e) => setAdvancePayment(e.target.value)}
+                      placeholder="e.g. 500"
+                      className="w-28 rounded border border-teal-400 bg-teal-50/40 px-2 py-1 text-xs font-mono font-bold text-slate-900 focus:border-teal-600 focus:outline-none"
+                    />
+                  </div>
+                )}
                 {!isSalesperson && (
                   <div>
                     <label className="block text-[11px] font-medium text-slate-600 mb-0.5">Lifecycle Status</label>
@@ -568,6 +604,14 @@ export function EditOrderModal({
                 <div className="text-sm font-bold text-slate-900">
                   Grand Payable Total: <span className="text-base text-forest-800 font-black font-mono">₹{calculatedTotal.toFixed(2)}</span>
                 </div>
+                {paymentMode === 'ADVANCE_PAYMENT' && Number(parseFloat(advancePayment) || 0) > 0 && (
+                  <div className="text-[11px] font-bold text-teal-800">
+                    Advance Payment (Info Only — Not Deducted):{' '}
+                    <span className="font-mono">
+                      ₹{Number(parseFloat(advancePayment) || 0).toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
           </div>

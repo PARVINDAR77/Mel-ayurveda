@@ -499,13 +499,20 @@ export default function ApprovalQueuePage() {
                 ))}
 
                 {/* Pricing & Payment Mode Row */}
-                <div className="border-t border-slate-200/70 pt-1 flex items-center justify-between text-[11px] font-mono">
+                <div className="border-t border-slate-200/70 pt-1 flex flex-wrap items-center justify-between gap-1 text-[11px] font-mono">
                   <span className="text-slate-500">
                     Total: <strong className="text-slate-900 font-bold">₹{Number(order.totalAmount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</strong>
                   </span>
-                  <span className="text-emerald-700 font-bold uppercase text-[10px] bg-emerald-100/70 px-1.5 py-0.5 rounded">
-                    {order.paymentMode?.replace(/_/g, ' ') || 'COD'}
-                  </span>
+                  <div className="flex items-center gap-1">
+                    {order.paymentMode === 'ADVANCE_PAYMENT' && Number(order.advancePayment || 0) > 0 && (
+                      <span className="text-teal-800 font-bold text-[10px] bg-teal-100/80 border border-teal-200 px-1.5 py-0.5 rounded">
+                        Adv: ₹{Number(order.advancePayment).toLocaleString('en-IN')}
+                      </span>
+                    )}
+                    <span className="text-emerald-700 font-bold uppercase text-[10px] bg-emerald-100/70 px-1.5 py-0.5 rounded">
+                      {order.paymentMode?.replace(/_/g, ' ') || 'COD'}
+                    </span>
+                  </div>
                 </div>
               </div>
             ) : (
@@ -1039,7 +1046,17 @@ export default function ApprovalQueuePage() {
                     </div>
                     <div>
                       <span className="text-slate-500 block text-[10px]">Payment Mode</span>
-                      <span className="font-bold text-slate-800">{dossierData.order.paymentMode}</span>
+                      <span className="font-bold text-slate-800">
+                        {dossierData.order.paymentMode === 'ADVANCE_PAYMENT'
+                          ? 'Advance Payment'
+                          : dossierData.order.paymentMode}
+                      </span>
+                      {dossierData.order.paymentMode === 'ADVANCE_PAYMENT' &&
+                        Number(dossierData.order.advancePayment || 0) > 0 && (
+                          <span className="block text-[10px] font-bold text-teal-800">
+                            Adv (Info): ₹{Number(dossierData.order.advancePayment).toLocaleString('en-IN')}
+                          </span>
+                        )}
                     </div>
                     <div>
                       <span className="text-slate-500 block text-[10px]">Subtotal + GST</span>

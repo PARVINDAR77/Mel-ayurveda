@@ -6,6 +6,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Max,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -53,6 +54,17 @@ export class ReapproveFollowupDto {
   @IsOptional()
   @IsEnum(PaymentMode)
   paymentMode?: PaymentMode;
+
+  @ApiPropertyOptional({
+    description: 'Informational advance payment amount (₹) when paymentMode is ADVANCE_PAYMENT (never deducted from total/GST)',
+    default: 0,
+    example: 500,
+  })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(10000000)
+  advancePayment?: number;
 
   @ApiProperty({ type: [OrderItemDto], description: 'Verified products, quantities and unit prices' })
   @IsArray()

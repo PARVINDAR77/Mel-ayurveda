@@ -5,6 +5,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Max,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -44,6 +45,16 @@ export class UpdateOrderDto {
   @IsOptional()
   @IsEnum(PaymentMode)
   paymentMode?: PaymentMode;
+
+  @ApiPropertyOptional({
+    description: 'Informational advance payment amount (₹) when paymentMode is ADVANCE_PAYMENT (never deducted from total/GST)',
+    example: 500,
+  })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(10000000)
+  advancePayment?: number;
 
   @ApiPropertyOptional({
     enum: PaymentStatus,

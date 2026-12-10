@@ -17,6 +17,18 @@ export function isNonDelhiveryPaymentMode(mode?: PaymentMode | string | null): b
   return NON_DELHIVERY_SET.has(String(mode).toUpperCase());
 }
 
+/**
+ * Returns true when the parcel is shipped as COD at the courier (full order total collectible).
+ * ADVANCE_PAYMENT is informational-only on the GST Bill and ships as full COD on Shipping Labels.
+ */
+export function isCodPaymentMode(mode?: PaymentMode | string | null): boolean {
+  const normalized = String(mode || '').toUpperCase();
+  return (
+    normalized === PaymentMode.CASH_ON_DELIVERY ||
+    normalized === PaymentMode.ADVANCE_PAYMENT
+  );
+}
+
 export function getPaymentModeDisplayName(mode?: PaymentMode | string | null): string {
   switch (String(mode || '').toUpperCase()) {
     case PaymentMode.CASH_ON_DELIVERY:
@@ -31,6 +43,8 @@ export function getPaymentModeDisplayName(mode?: PaymentMode | string | null): s
       return 'Prepaid';
     case PaymentMode.HOLD:
       return 'Hold';
+    case PaymentMode.ADVANCE_PAYMENT:
+      return 'Advance Payment';
     case PaymentMode.UPI:
       return 'UPI';
     case PaymentMode.NET_BANKING:

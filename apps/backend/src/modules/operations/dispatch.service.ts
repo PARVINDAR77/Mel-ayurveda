@@ -22,6 +22,7 @@ import {
   getPaymentModeDisplayName,
   isNonDelhiveryPaymentMode,
 } from '../../common/utils/payment-mode.util';
+import { isCodPaymentMode } from '../../common/utils/payment-mode.util';
 import {
   fulfillOrderInventoryIdempotent,
   restockOrderInventoryIdempotent,
@@ -401,7 +402,7 @@ export class DispatchService {
           data: {
             status: OrderStatus.DELIVERED,
             paymentStatus:
-              shipment.order.paymentMode === PaymentMode.CASH_ON_DELIVERY
+              isCodPaymentMode(shipment.order.paymentMode)
                 ? PaymentStatus.PAID
                 : shipment.order.paymentStatus,
           },
@@ -841,7 +842,7 @@ export class DispatchService {
           data: {
             status: OrderStatus.DELIVERED,
             paymentStatus:
-              shipment.order.paymentMode === PaymentMode.CASH_ON_DELIVERY
+              isCodPaymentMode(shipment.order.paymentMode)
                 ? PaymentStatus.PAID
                 : shipment.order.paymentStatus,
           },
