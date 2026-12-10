@@ -25,7 +25,7 @@ postgres_data/
 backups/
 live-backups/
 live_backup_*/
-*.sql
+melayurveda_backup_*.sql*
 *.sql.gz
 *.sql.gz.sha256
 *.dump

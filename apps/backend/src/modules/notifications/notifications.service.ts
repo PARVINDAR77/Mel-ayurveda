@@ -2,9 +2,11 @@ import {
   Injectable,
   NotFoundException,
   ForbiddenException,
+  UnauthorizedException,
   MessageEvent,
   OnModuleDestroy,
 } from '@nestjs/common';
+import * as crypto from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateNotificationDto } from './dto/create-notification.dto';
 import { NotificationQueryDto } from './dto/notification-query.dto';
@@ -13,14 +15,126 @@ import { Subject, Observable, merge, interval, from } from 'rxjs';
 import { filter, map, switchMap, concatMap, takeUntil } from 'rxjs/operators';
 
 const MAX_EMITTED_IDS_PER_STREAM = 500;
+const SSE_TICKET_TTL_MS = 30_000;
 const PANEL_ROOT_PATHS = new Set(['/admin', '/sales', '/approval', '/management', '/billing', '/pending']);
 
 @Injectable()
 export class NotificationsService implements OnModuleDestroy {
   private notificationEvents$ = new Subject<{ userId: string; notification: any }>();
   private shutdown$ = new Subject<void>();
+  // Bounded nonce replay cache for single-use 30s SSE tickets
+  private readonly usedStreamTickets = new Map<string, number>();
 
   constructor(private readonly prisma: PrismaService) {}
+
+  private getStreamTicketSecret(): string {
+    return (
+      process.env.JWT_ACCESS_SECRET ||
+      'dev_jwt_access_secret_key_melayurveda_2026_super_secure'
+    );
+  }
+
+  /**
+   * Issues a short-lived (30s) single-use HMAC-signed ticket exclusively for opening the SSE stream.
+   * Prevents exposing reusable Bearer JWT access tokens in browser URLs or proxy logs,
+   * while remaining compatible with multi-worker cluster deployments.
+   */
+  async createStreamTicket(userId: string): Promise<{ ticket: string; expiresInSeconds: number }> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, isActive: true, tokenVersion: true },
+    });
+    if (!user || !user.isActive) {
+      throw new UnauthorizedException('Account is inactive or not found');
+    }
+
+    const payload = {
+      uid: user.id,
+      tv: (user as any).tokenVersion ?? 0,
+      jti: crypto.randomBytes(12).toString('hex'),
+      exp: Date.now() + SSE_TICKET_TTL_MS,
+      scope: 'sse',
+    };
+    const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', this.getStreamTicketSecret())
+      .update(encoded)
+      .digest('base64url');
+
+    return {
+      ticket: `${encoded}.${sig}`,
+      expiresInSeconds: Math.floor(SSE_TICKET_TTL_MS / 1000),
+    };
+  }
+
+  /**
+   * Validates and consumes a short-lived SSE ticket, checking HMAC signature, expiry,
+   * single-use nonce replay, account status, and current tokenVersion.
+   */
+  async consumeStreamTicket(ticket?: string): Promise<string> {
+    if (!ticket || typeof ticket !== 'string' || !ticket.includes('.')) {
+      throw new UnauthorizedException('Valid SSE stream ticket is required');
+    }
+    const [encoded, providedSig] = ticket.split('.');
+    if (!encoded || !providedSig) {
+      throw new UnauthorizedException('Malformed SSE stream ticket');
+    }
+
+    const expectedSig = crypto
+      .createHmac('sha256', this.getStreamTicketSecret())
+      .update(encoded)
+      .digest('base64url');
+
+    const a = Buffer.from(providedSig, 'utf8');
+    const b = Buffer.from(expectedSig, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      throw new UnauthorizedException('Invalid SSE stream ticket signature');
+    }
+
+    let parsed: { uid?: string; tv?: number; jti?: string; exp?: number; scope?: string };
+    try {
+      parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    } catch {
+      throw new UnauthorizedException('Corrupted SSE stream ticket');
+    }
+
+    const now = Date.now();
+    if (
+      parsed.scope !== 'sse' ||
+      !parsed.uid ||
+      !parsed.jti ||
+      typeof parsed.exp !== 'number' ||
+      parsed.exp < now
+    ) {
+      throw new UnauthorizedException('SSE stream ticket has expired');
+    }
+
+    // Prune expired entries and enforce single-use consumption
+    for (const [k, exp] of this.usedStreamTickets.entries()) {
+      if (exp < now) this.usedStreamTickets.delete(k);
+    }
+    if (this.usedStreamTickets.has(parsed.jti)) {
+      throw new UnauthorizedException('SSE stream ticket has already been used');
+    }
+    if (this.usedStreamTickets.size >= 10000) {
+      const oldest = this.usedStreamTickets.keys().next().value;
+      if (oldest) this.usedStreamTickets.delete(oldest);
+    }
+    this.usedStreamTickets.set(parsed.jti, parsed.exp);
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: parsed.uid },
+      select: { id: true, isActive: true, tokenVersion: true },
+    });
+    if (!user || !user.isActive) {
+      throw new UnauthorizedException('User account is inactive');
+    }
+    if (parsed.tv !== ((user as any).tokenVersion ?? 0)) {
+      throw new UnauthorizedException('Session has been revoked');
+    }
+
+    return user.id;
+  }
 
   onModuleDestroy() {
     this.shutdown$.next();

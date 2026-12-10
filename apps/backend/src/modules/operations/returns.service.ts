@@ -173,7 +173,9 @@ export class ReturnsService {
     status?: ReturnStatus,
     search?: string,
   ) {
-    const skip = (page - 1) * limit;
+    const safePage = Math.max(1, Number(page) || 1);
+    const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
+    const skip = (safePage - 1) * safeLimit;
     const where: any = {
       status: {
         in: [
@@ -203,7 +205,7 @@ export class ReturnsService {
       this.prisma.orderReturn.findMany({
         where,
         skip,
-        take: limit,
+        take: safeLimit,
         orderBy: { updatedAt: 'desc' },
         include: {
           order: {
@@ -232,10 +234,10 @@ export class ReturnsService {
     return {
       data,
       meta: {
-        page,
-        limit,
+        page: safePage,
+        limit: safeLimit,
         total,
-        totalPages: Math.ceil(total / limit),
+        totalPages: Math.ceil(total / safeLimit),
       },
     };
   }

@@ -6,6 +6,7 @@ import {
   Body,
   Param,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { CustomerFollowupsService } from './customer-followups.service';
@@ -16,6 +17,7 @@ import { CustomerFollowUpQueryDto } from './dto/customer-follow-up-query.dto';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { RoleType } from '@prisma/client';
+import { WafAntiScrapingGuard } from '../waf/waf-anti-scraping.guard';
 
 @ApiTags('Customer Care & Post-Sales Follow-Up (Bundle 15)')
 @ApiBearerAuth()
@@ -62,21 +64,26 @@ export class CustomerFollowupsController {
   }
 
   @Get('history/clients')
+  @UseGuards(WafAntiScrapingGuard)
   @Roles(RoleType.FOLLOWUP_EXECUTIVE, RoleType.SALESPERSON, RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
-  @ApiOperation({ summary: 'Searchable directory of all clients with last order creator & last follow-up executive' })
+  @ApiOperation({ summary: 'Searchable directory of scoped clients with last order creator & last follow-up executive' })
   @ApiResponse({ status: 200, description: 'Client history directory returned' })
   async getClientHistoryDirectory(
+    @CurrentUser() user: AuthenticatedUser,
     @Query('search') search?: string,
     @Query('filter') filter?: 'ALL' | 'HAS_FOLLOWUP' | 'REPEAT' | 'REFILL_WANTED',
     @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
-    return this.service.getClientHistoryDirectory({
-      search,
-      filter,
-      page: page ? Number(page) : 1,
-      limit: limit ? Number(limit) : 40,
-    });
+    return this.service.getClientHistoryDirectory(
+      {
+        search,
+        filter,
+        page: page ? Number(page) : 1,
+        limit: limit ? Number(limit) : 40,
+      },
+      user,
+    );
   }
 
   @Get('history/clients/:customerId')

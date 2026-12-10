@@ -39,6 +39,18 @@ import {
   reserveOrderInventoryIdempotent,
   restockOrderInventoryIdempotent,
 } from '../operations/utils/inventory-guard.util';
+import {
+  canAccessAllLeads,
+  canApproveOrTransitionOrders,
+  canInspectClinicalLead,
+  canManageAllLeadFollowUps,
+  canManageAllOrders,
+  canViewAllCustomerFollowUps,
+  canViewLeadSources,
+  hasExtraPermission,
+  isPrivilegedAdminOrManagement,
+  stripInternalOrderTags,
+} from '../../common/utils/rbac.util';
 
 @Injectable()
 export class OrdersService {
@@ -130,15 +142,69 @@ export class OrdersService {
    * Create a draft order for a verified customer or lead
    */
   async createDraftOrder(dto: CreateDraftOrderDto, user: AuthenticatedUser) {
-    // STRICT APPROVAL-FIRST PIPELINE: Salesperson orders MUST originate from an assigned Lead,
-    // EXCEPT authorized Customer Care course-continuation refills (`isRefill: true` + customerId/followUpId).
+    // 0. Strictly verify any supplied Customer Care followUpId against the database before granting refill privileges
+    let verifiedCareFollowUp: { id: string; customerId: string; assignedToId: string } | null = null;
+    if (dto.followUpId) {
+      if (this.prisma.customerFollowUp?.findUnique) {
+        verifiedCareFollowUp = await this.prisma.customerFollowUp.findUnique({
+          where: { id: dto.followUpId },
+          select: { id: true, customerId: true, assignedToId: true },
+        });
+      }
+      if (!verifiedCareFollowUp) {
+        throw new ForbiddenException(
+          'Invalid or unknown Customer Care follow-up reference for refill order creation.',
+        );
+      }
+      if (!canViewAllCustomerFollowUps(user) && verifiedCareFollowUp.assignedToId !== user.id) {
+        throw new ForbiddenException(
+          'Access denied: You can only create refill orders for Customer Care follow-ups assigned to your desk.',
+        );
+      }
+      if (dto.customerId && verifiedCareFollowUp.customerId !== dto.customerId) {
+        throw new ForbiddenException(
+          'Access denied: Customer ID does not match the specified Customer Care follow-up.',
+        );
+      }
+      dto.customerId = verifiedCareFollowUp.customerId;
+    }
+
+    const hasCareDeskAccess =
+      user.role === RoleType.FOLLOWUP_EXECUTIVE ||
+      hasExtraPermission(user, 'FOLLOWUP_CARE') ||
+      canViewAllCustomerFollowUps(user);
+
+    let hasVerifiedCustomerCareOwnership = Boolean(verifiedCareFollowUp);
+    if (
+      !hasVerifiedCustomerCareOwnership &&
+      dto.isRefill &&
+      dto.customerId &&
+      hasCareDeskAccess
+    ) {
+      if (canViewAllCustomerFollowUps(user)) {
+        hasVerifiedCustomerCareOwnership = true;
+      } else if (this.prisma.customerFollowUp?.findFirst) {
+        const assignedFollowUp = await this.prisma.customerFollowUp.findFirst({
+          where: { customerId: dto.customerId, assignedToId: user.id },
+          select: { id: true },
+        });
+        hasVerifiedCustomerCareOwnership = Boolean(assignedFollowUp);
+      }
+      if (!hasVerifiedCustomerCareOwnership) {
+        throw new ForbiddenException(
+          'Access denied: You can only create refill orders for clients assigned to your Customer Care desk.',
+        );
+      }
+    }
+
+    // STRICT APPROVAL-FIRST PIPELINE: All non-privileged roles MUST originate orders from an assigned Lead,
+    // an owned resubmission Follow-Up, or a DB-verified Customer Care refill assignment.
     const isAuthorizedSalesRefill =
-      Boolean(dto.isRefill && (dto.customerId || dto.followUpId)) &&
-      ((Array.isArray(user.extraPermissions) && user.extraPermissions.includes('FOLLOWUP_CARE')) ||
-        Boolean(dto.followUpId));
+      Boolean(verifiedCareFollowUp) ||
+      Boolean(dto.isRefill && hasCareDeskAccess && dto.customerId && hasVerifiedCustomerCareOwnership);
 
     if (
-      user.role === RoleType.SALESPERSON &&
+      !canManageAllOrders(user) &&
       !dto.leadId?.trim() &&
       !dto.resubmitFollowUpId &&
       !isAuthorizedSalesRefill
@@ -178,8 +244,8 @@ export class OrdersService {
           );
         }
         if (
-          user.role === RoleType.SALESPERSON &&
-          resubmitFollowUpRecord.assignedToId &&
+          !canManageAllLeadFollowUps(user) &&
+          !canApproveOrTransitionOrders(user) &&
           resubmitFollowUpRecord.assignedToId !== user.id
         ) {
           throw new ForbiddenException(
@@ -203,13 +269,14 @@ export class OrdersService {
         where: { id: dto.leadId },
       });
 
-      if (user.role === RoleType.SALESPERSON) {
+      if (!canAccessAllLeads(user) && !canApproveOrTransitionOrders(user)) {
         if (!leadRecord) {
           throw new NotFoundException(
             'Assigned lead not found. Please select a valid lead before submitting an order for approval.',
           );
         }
-        if (leadRecord.assignedToId && leadRecord.assignedToId !== user.id) {
+        // Strict ownership check: rejects BOTH unassigned leads (assignedToId === null) and other reps' leads
+        if (leadRecord.assignedToId !== user.id) {
           throw new ForbiddenException(
             'Access denied: You can only create approval orders for your own assigned leads.',
           );
@@ -217,11 +284,30 @@ export class OrdersService {
       }
     }
 
+    // Prevent cross-customer tampering when a non-privileged user supplies a customerId alongside a leadId
+    if (customer && leadRecord && !canManageAllOrders(user) && !hasVerifiedCustomerCareOwnership) {
+      const leadDigits = String(leadRecord.phoneNumber || '').replace(/\D/g, '').slice(-10);
+      const custDigits = String(customer.phoneNumber || '').replace(/\D/g, '').slice(-10);
+      const matchesLead =
+        customer.convertedFromId === leadRecord.id ||
+        (leadDigits.length >= 8 && leadDigits === custDigits);
+      if (!matchesLead) {
+        throw new ForbiddenException(
+          'Access denied: Selected customer profile does not belong to the specified lead.',
+        );
+      }
+    }
+
     // Determine target customer name safely, prioritizing lead's registered patient name to avoid autofill mixups
     let targetCustomerName = leadRecord?.customerName?.trim() || dto.customerName?.trim() || 'Valued Patient';
 
     if (!customer && (dto.phoneNumber || dto.leadId || leadRecord)) {
-      const rawPhone = dto.phoneNumber || leadRecord?.phoneNumber;
+      // SECURITY: For non-privileged users creating from a lead, bind phone lookup STRICTLY to the verified lead's
+      // phone number so an arbitrary dto.phoneNumber cannot match and overwrite an unrelated existing Customer profile.
+      const rawPhone =
+        leadRecord && !canManageAllOrders(user)
+          ? leadRecord.phoneNumber
+          : dto.phoneNumber || leadRecord?.phoneNumber;
       const phoneDigits = rawPhone ? rawPhone.replace(/\D/g, '').slice(-10) : null;
 
       if (phoneDigits) {
@@ -332,12 +418,16 @@ export class OrdersService {
       },
     });
 
-    // Auto-resolve unseeded official MEL-* catalog SKUs gracefully while rejecting invalid/inactive IDs
+    // Reject unknown/inactive products for all non-SUPER_ADMIN users (prevents unauthorized catalog injection)
     for (const item of dto.items) {
       const found = products.find((p) => p.id === item.productId || p.sku === item.productId);
       if (!found) {
         const isOfficialCatalogSku = /^MEL-[A-Z0-9-]+$/i.test(item.productId);
-        if (!isOfficialCatalogSku || !this.prisma.productCategory) {
+        if (
+          user.role !== RoleType.SUPER_ADMIN ||
+          !isOfficialCatalogSku ||
+          !this.prisma.productCategory
+        ) {
           throw new BadRequestException(`Formulation "${item.productId}" is invalid or inactive`);
         }
         let defaultCategory = await this.prisma.productCategory.findFirst();
@@ -427,7 +517,7 @@ export class OrdersService {
 
     const taxAmount = gstCalc.totalTax;
     const totalAmount = gstCalc.grandTotal;
-    const isSalesperson = user.role === RoleType.SALESPERSON;
+    const allowLeadSourceMetadata = canViewLeadSources(user);
 
     const resubmissionReasonCode = cleanResubmissionReason || 'RESUBMITTED_BY_SALES';
     const resubmissionSummary = [
@@ -437,15 +527,19 @@ export class OrdersService {
       .filter(Boolean)
       .join(' — ');
 
+    // SECURITY: Strip reserved system tags from user-controlled notes so attackers cannot inject [LEAD:<uuid>]
+    const sanitizedUserNotes = stripInternalOrderTags(dto.notes);
+    const sanitizedCareNotes = stripInternalOrderTags(dto.customerCareNotes);
+
     const composedNotes = [
-      dto.notes?.trim(),
+      sanitizedUserNotes || null,
       dto.leadId ? `[LEAD:${dto.leadId}] [LEAD_CUSTOMER:${targetCustomerName}]` : null,
       isApprovalResubmission
         ? `[RESUBMITTED:${resubmissionReasonCode}]${cleanResubmissionNotes ? ` ${cleanResubmissionNotes}` : ''}`
         : null,
       (dto.isRefill || user.role === RoleType.FOLLOWUP_EXECUTIVE) ? `[REFILL_ORDER] [EXECUTIVE:${user.employeeCode}]` : null,
       dto.followUpId ? `[FOLLOWUP:${dto.followUpId}]` : null,
-      dto.customerCareNotes ? `[CARE_NOTES:${dto.customerCareNotes.trim()}]` : null,
+      sanitizedCareNotes ? `[CARE_NOTES:${sanitizedCareNotes}]` : null,
     ].filter(Boolean).join(' | ');
 
     const orderInclude = {
@@ -470,7 +564,7 @@ export class OrdersService {
           pincode: true,
           convertedFrom: {
             select: {
-              ...(isSalesperson ? {} : { sourceType: true, customSourceName: true }),
+              ...(allowLeadSourceMetadata ? { sourceType: true, customSourceName: true } : {}),
               productInterest: true,
               alternatePhone: true,
               address: true,
@@ -684,8 +778,8 @@ export class OrdersService {
                   ...(dto.shippingAddress?.trim() ? { address: dto.shippingAddress.trim().slice(0, 500) } : {}),
                   ...(dto.city?.trim() ? { city: dto.city.trim().slice(0, 100) } : {}),
                   ...(dto.state?.trim() ? { state: dto.state.trim().slice(0, 100) } : {}),
-                  // If refill order, ensure assignedToId points to this follow-up executive
-                  ...(isRefillOrder ? { assignedToId: user.id } : {}),
+                  // Never hijack a lead already assigned to another consultant during refill creation
+                  ...(isRefillOrder && !lead.assignedToId ? { assignedToId: user.id } : {}),
                 },
               });
 
@@ -1071,18 +1165,20 @@ export class OrdersService {
 
     const where: any = {};
 
-    // Role-based scoping: Salesperson & Follow-Up Executive only view their own scoped orders
-    const isSalesperson = user?.role === RoleType.SALESPERSON;
+    // Positive allowlist role scoping: only privileged order managers see all company orders
+    const allowLeadSourceMetadata = canViewLeadSources(user);
     const andConditions: any[] = [];
-    if (isSalesperson) {
-      andConditions.push({ createdById: user.id });
-    } else if (user?.role === RoleType.FOLLOWUP_EXECUTIVE) {
-      andConditions.push({
-        OR: [
-          { createdById: user.id },
-          { customer: { followUps: { some: { assignedToId: user.id } } } },
-        ],
-      });
+    if (user && !canManageAllOrders(user)) {
+      if (user.role === RoleType.FOLLOWUP_EXECUTIVE || hasExtraPermission(user, 'FOLLOWUP_CARE')) {
+        andConditions.push({
+          OR: [
+            { createdById: user.id },
+            { customer: { followUps: { some: { assignedToId: user.id } } } },
+          ],
+        });
+      } else {
+        andConditions.push({ createdById: user.id });
+      }
     } else if (query.createdById) {
       andConditions.push({ createdById: query.createdById });
     }
@@ -1133,7 +1229,7 @@ export class OrdersService {
               pincode: true,
               convertedFrom: {
                 select: {
-                  ...(isSalesperson ? {} : { sourceType: true, customSourceName: true }),
+                  ...(allowLeadSourceMetadata ? { sourceType: true, customSourceName: true } : {}),
                   productInterest: true,
                   alternatePhone: true,
                   address: true,
@@ -1197,13 +1293,16 @@ export class OrdersService {
    * Retrieves single order by ID with items, invoice, and shipment
    */
   async findById(id: string, user?: AuthenticatedUser) {
+    const canSeeCareAssignments =
+      user?.role === RoleType.FOLLOWUP_EXECUTIVE || hasExtraPermission(user, 'FOLLOWUP_CARE');
+
     const order = await this.prisma.order.findUnique({
       where: { id },
       include: {
         customer: {
           include: {
             followUps:
-              user?.role === RoleType.FOLLOWUP_EXECUTIVE
+              user && !canManageAllOrders(user) && canSeeCareAssignments
                 ? { where: { assignedToId: user.id }, select: { id: true }, take: 1 }
                 : false,
             convertedFrom: {
@@ -1249,16 +1348,14 @@ export class OrdersService {
       throw new NotFoundException(`Order with ID ${id} not found`);
     }
 
-    if (user?.role === RoleType.SALESPERSON && order.createdById !== user.id) {
-      throw new ForbiddenException('Access denied: You can only view your own booked orders');
-    }
-
-    if (
-      user?.role === RoleType.FOLLOWUP_EXECUTIVE &&
-      order.createdById !== user.id &&
-      !((order.customer as any)?.followUps?.length > 0)
-    ) {
-      throw new ForbiddenException('Access denied: You can only view orders for clients assigned to your desk');
+    if (user && !canManageAllOrders(user)) {
+      if (canSeeCareAssignments) {
+        if (order.createdById !== user.id && !((order.customer as any)?.followUps?.length > 0)) {
+          throw new ForbiddenException('Access denied: You can only view orders for clients assigned to your desk');
+        }
+      } else if (order.createdById !== user.id) {
+        throw new ForbiddenException('Access denied: You can only view your own booked orders');
+      }
     }
 
     return order;
@@ -1430,7 +1527,7 @@ export class OrdersService {
     });
     if (!lead) return null;
 
-    if (user?.role === RoleType.SALESPERSON && lead.assignedToId !== user.id) {
+    if (user && !canInspectClinicalLead(user) && lead.assignedToId !== user.id) {
       throw new ForbiddenException('Access denied: You can only view orders linked to your own assigned leads');
     }
 
@@ -1479,14 +1576,15 @@ export class OrdersService {
       throw new NotFoundException(`Order with ID ${orderId} not found`);
     }
 
-    // Role check: Salesperson can ONLY edit their own DRAFT orders (cannot tamper with confirmed/billed/delivered orders)
-    if (user.role === RoleType.SALESPERSON) {
+    // Positive allowlist check: ONLY approval/management roles can edit other users' orders or transition status/paymentStatus
+    const canTransitionAndManageOrder = canApproveOrTransitionOrders(user);
+    if (!canTransitionAndManageOrder) {
       if (order.createdById !== user.id) {
         throw new ForbiddenException('You can only edit orders created by your desk');
       }
       if (order.status !== OrderStatus.DRAFT) {
         throw new ForbiddenException(
-          `Cannot modify order ${order.orderNumber}: sales edits are locked once status is ${order.status}.`,
+          `Cannot modify order ${order.orderNumber}: edits are locked once status is ${order.status}.`,
         );
       }
     }
@@ -1550,25 +1648,36 @@ export class OrdersService {
           },
         });
 
-        // Sync edited client details onto linked Lead as well so Approval/Billing never revert to stale lead data
+        // Sync edited client details onto linked Lead ONLY if authorized for that lead
         const taggedLeadMatch = order.notes?.match(/\[LEAD:([0-9a-f-]{36})\]/i);
         const linkedLeadId = taggedLeadMatch?.[1] || order.customer?.convertedFromId || null;
         if (linkedLeadId && tx.lead?.update) {
-          const leadUpdateData: Record<string, any> = {};
-          if (cleanName) leadUpdateData.customerName = cleanName.slice(0, 150);
-          if (safePhoneToUpdate) leadUpdateData.phoneNumber = safePhoneToUpdate.slice(0, 20);
-          if (cleanAlt !== undefined) leadUpdateData.alternatePhone = cleanAlt ? cleanAlt.slice(0, 20) : null;
-          if (cleanAddr) leadUpdateData.address = cleanAddr.slice(0, 500);
-          if (cleanCity) leadUpdateData.city = cleanCity.slice(0, 100);
-          if (cleanState) leadUpdateData.state = cleanState.slice(0, 100);
+          let canSyncLinkedLead = canTransitionAndManageOrder || canAccessAllLeads(user);
+          if (!canSyncLinkedLead && tx.lead?.findUnique) {
+            const targetLead = await tx.lead.findUnique({
+              where: { id: linkedLeadId },
+              select: { id: true, assignedToId: true },
+            });
+            canSyncLinkedLead = Boolean(targetLead && targetLead.assignedToId === user.id);
+          }
 
-          if (Object.keys(leadUpdateData).length > 0) {
-            await tx.lead
-              .update({
-                where: { id: linkedLeadId },
-                data: leadUpdateData,
-              })
-              .catch(() => {});
+          if (canSyncLinkedLead) {
+            const leadUpdateData: Record<string, any> = {};
+            if (cleanName) leadUpdateData.customerName = cleanName.slice(0, 150);
+            if (safePhoneToUpdate) leadUpdateData.phoneNumber = safePhoneToUpdate.slice(0, 20);
+            if (cleanAlt !== undefined) leadUpdateData.alternatePhone = cleanAlt ? cleanAlt.slice(0, 20) : null;
+            if (cleanAddr) leadUpdateData.address = cleanAddr.slice(0, 500);
+            if (cleanCity) leadUpdateData.city = cleanCity.slice(0, 100);
+            if (cleanState) leadUpdateData.state = cleanState.slice(0, 100);
+
+            if (Object.keys(leadUpdateData).length > 0) {
+              await tx.lead
+                .update({
+                  where: { id: linkedLeadId },
+                  data: leadUpdateData,
+                })
+                .catch(() => {});
+            }
           }
         }
       }
@@ -1606,7 +1715,11 @@ export class OrdersService {
             ? await tx.product.findUnique({ where: { id: itemDto.productId } })
             : await tx.product.findFirst({ where: { sku: itemDto.productId } });
 
-          if (!product && /^MEL-[A-Z0-9-]+$/i.test(itemDto.productId)) {
+          if (
+            !product &&
+            user.role === RoleType.SUPER_ADMIN &&
+            /^MEL-[A-Z0-9-]+$/i.test(itemDto.productId)
+          ) {
             let defaultCategory = await tx.productCategory.findFirst();
             if (!defaultCategory) {
               defaultCategory = await tx.productCategory.create({
@@ -1705,13 +1818,15 @@ export class OrdersService {
         );
       }
       if (dto.notes !== undefined && dto.notes.trim()) {
-        // Keep internal [LEAD:...] / [LEAD_CUSTOMER:...] tags and any active [APPROVAL PENDING:...] banner while still DRAFT
+        // Keep internal [LEAD:...] / [LEAD_CUSTOMER:...] tags and any active [APPROVAL PENDING:...] banner while still DRAFT,
+        // and strip any spoofed system tags from incoming user notes.
         const existingPendingLines = (order.notes || '')
           .split('\n')
           .map((l) => l.trim())
           .filter((l) => l.startsWith('[APPROVAL PENDING:'));
         const internalTags = (formattedNotes.match(/\[(LEAD|LEAD_CUSTOMER|REFILL_ORDER|EXECUTIVE|FOLLOWUP|RESUBMITTED)[^\]]*\]/g) || []).join(' ');
-        const baseNotes = [dto.notes.trim(), internalTags].filter(Boolean).join(' | ');
+        const cleanUserNote = stripInternalOrderTags(dto.notes);
+        const baseNotes = [cleanUserNote, internalTags].filter(Boolean).join(' | ');
         formattedNotes =
           existingPendingLines.length > 0 && order.status === OrderStatus.DRAFT
             ? `${baseNotes}\n${existingPendingLines[existingPendingLines.length - 1]}`
@@ -1723,12 +1838,13 @@ export class OrdersService {
         formattedNotes = formattedNotes ? `${formattedNotes}${remarkEntry}` : remarkEntry.trim();
       }
 
-      // 4. Update order & lifecycle status transitions if specified
+      // 4. Update order & lifecycle status transitions ONLY for approval/management roles (positive allowlist)
       let targetPaymentStatus =
-        user.role === RoleType.SALESPERSON ? undefined : dto.paymentStatus || undefined;
+        canTransitionAndManageOrder ? dto.paymentStatus || undefined : undefined;
       const targetPaymentRef =
-        user.role === RoleType.SALESPERSON ? undefined : dto.paymentRef || undefined;
-      const targetStatus = (user.role !== RoleType.SALESPERSON && dto.status) ? dto.status : undefined;
+        canTransitionAndManageOrder ? dto.paymentRef || undefined : undefined;
+      const targetStatus =
+        canTransitionAndManageOrder && dto.status ? dto.status : undefined;
 
       if (targetStatus === OrderStatus.DELIVERED && order.paymentMode === PaymentMode.CASH_ON_DELIVERY) {
         targetPaymentStatus = PaymentStatus.PAID;
@@ -2141,9 +2257,10 @@ export class OrdersService {
           });
         }
 
-        // 2. Resolve Agent (creator) — Salespersons cannot spoof attribution to another staff member
+        // 2. Resolve Agent (creator) — ONLY SUPER_ADMIN / MANAGEMENT can assign arbitrary creator attribution
+        const isPrivilegedImporter = isPrivilegedAdminOrManagement(user);
         let creatorId = user.id;
-        if (row.agent && user.role !== RoleType.SALESPERSON) {
+        if (row.agent && isPrivilegedImporter) {
           const agentQuery = String(row.agent).toLowerCase();
           const matchedUser = allUsers.find(
             (u) =>
@@ -2209,10 +2326,11 @@ export class OrdersService {
           paymentMode = PaymentMode.PREPAID;
         }
 
-        // 6. Resolve Status (Salesperson imports ALWAYS start in DRAFT so they cannot bypass Confirmation Team)
-        let orderStatus: OrderStatus =
-          user.role === RoleType.SALESPERSON ? OrderStatus.DRAFT : OrderStatus.CONFIRMED;
-        if (user.role !== RoleType.SALESPERSON) {
+        // 6. Resolve Status — ONLY SUPER_ADMIN / MANAGEMENT can import non-DRAFT statuses (blocks approval bypass)
+        let orderStatus: OrderStatus = isPrivilegedImporter
+          ? OrderStatus.CONFIRMED
+          : OrderStatus.DRAFT;
+        if (isPrivilegedImporter) {
           const stStr = String(row.status || '').toUpperCase();
           if (stStr.includes('DELIVERED')) {
             orderStatus = OrderStatus.DELIVERED;

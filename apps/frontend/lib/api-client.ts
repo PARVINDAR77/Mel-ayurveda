@@ -11,42 +11,34 @@ export const apiClient = axios.create({
   timeout: 15000,
 });
 
-// Persistent access token storage with in-memory caching
-const TOKEN_STORAGE_KEY = 'mel_access_token';
+// Strictly in-memory access token storage (never persisted in localStorage to block XSS token theft)
+const LEGACY_TOKEN_STORAGE_KEY = 'mel_access_token';
+const LEGACY_USER_STORAGE_KEY = 'mel_user_profile';
 let inMemoryToken: string | null = null;
 
-export function setAccessToken(token: string | null) {
-  inMemoryToken = token;
+export function clearLegacyAuthStorage() {
   if (typeof window !== 'undefined') {
     try {
-      if (token) {
-        localStorage.setItem(TOKEN_STORAGE_KEY, token);
-        window.dispatchEvent(new CustomEvent('melayurveda:token-refreshed', { detail: { token } }));
-      } else {
-        localStorage.removeItem(TOKEN_STORAGE_KEY);
-      }
+      localStorage.removeItem(LEGACY_TOKEN_STORAGE_KEY);
+      localStorage.removeItem(LEGACY_USER_STORAGE_KEY);
     } catch {
       // Ignore storage errors (e.g. private mode)
     }
   }
 }
 
-export function getAccessToken(): string | null {
-  if (inMemoryToken) {
-    return inMemoryToken;
-  }
+export function setAccessToken(token: string | null) {
+  inMemoryToken = token;
   if (typeof window !== 'undefined') {
-    try {
-      const stored = localStorage.getItem(TOKEN_STORAGE_KEY);
-      if (stored) {
-        inMemoryToken = stored;
-        return stored;
-      }
-    } catch {
-      // Ignore storage errors
+    clearLegacyAuthStorage();
+    if (token) {
+      window.dispatchEvent(new CustomEvent('melayurveda:token-refreshed'));
     }
   }
-  return null;
+}
+
+export function getAccessToken(): string | null {
+  return inMemoryToken;
 }
 
 // Request Interceptor: Attach Bearer Token
@@ -120,9 +112,7 @@ apiClient.interceptors.response.use(
       } catch (refreshError) {
         setAccessToken(null);
         if (typeof window !== 'undefined') {
-          try {
-            localStorage.removeItem('mel_user_profile');
-          } catch {}
+          clearLegacyAuthStorage();
           if (!window.location.pathname.includes('/login')) {
             window.location.href = '/login?expired=true';
           }

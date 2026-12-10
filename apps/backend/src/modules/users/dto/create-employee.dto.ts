@@ -52,16 +52,24 @@ export class CreateEmployeeDto {
   @IsNotEmpty({ message: 'Role is required' })
   role!: RoleType;
 
-  @ApiPropertyOptional({ example: 'RameshSecure@2026', description: 'Optional initial password' })
+  @ApiPropertyOptional({ example: 'RameshSecure@2026', description: 'Optional initial password (min 10 chars, upper, lower, digit, symbol)' })
   @IsOptional()
   @IsString()
-  @MinLength(8, { message: 'Initial password must be at least 8 characters' })
+  @MinLength(10, { message: 'Initial password must be at least 10 characters' })
+  @MaxLength(128)
+  @Matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{10,}$/, {
+    message: 'Password must include uppercase, lowercase, a number, and a special character',
+  })
   initialPassword?: string;
 
   @ApiPropertyOptional({ example: 'RameshSecure@2026', description: 'Alias for initialPassword' })
   @IsOptional()
   @IsString()
-  @MinLength(8, { message: 'Password must be at least 8 characters' })
+  @MinLength(10, { message: 'Password must be at least 10 characters' })
+  @MaxLength(128)
+  @Matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{10,}$/, {
+    message: 'Password must include uppercase, lowercase, a number, and a special character',
+  })
   password?: string;
 
   @ApiPropertyOptional({ example: true, default: true })

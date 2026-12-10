@@ -7,6 +7,18 @@ export class HealthService {
 
   async getHealthStatus() {
     const dbHealth = await this.prisma.checkDatabaseHealth();
+    const isProduction = process.env.NODE_ENV === 'production';
+
+    if (isProduction) {
+      return {
+        status: dbHealth.connected ? 'ok' : 'degraded',
+        timestamp: new Date().toISOString(),
+        database: {
+          connected: dbHealth.connected,
+        },
+      };
+    }
+
     return {
       status: dbHealth.connected ? 'ok' : 'degraded',
       timestamp: new Date().toISOString(),

@@ -17,6 +17,11 @@ import {
   NotificationType,
   RoleType,
 } from '@prisma/client';
+import {
+  canViewAllClientHistory,
+  canViewAllCustomerFollowUps,
+  canViewLeadSources,
+} from '../../common/utils/rbac.util';
 
 @Injectable()
 export class CustomerFollowupsService {
@@ -168,8 +173,8 @@ export class CustomerFollowupsService {
   async getMyFollowUps(query: CustomerFollowUpQueryDto, user: AuthenticatedUser) {
     const where: any = {};
 
-    // Standard follow-up executives and tele-sales agents only see their own queue
-    if (user.role === RoleType.FOLLOWUP_EXECUTIVE || user.role === RoleType.SALESPERSON) {
+    // Positive allowlist: Only SUPER_ADMIN, MANAGEMENT, or RESELLING_ALLOCATION may view other desks' queues
+    if (!canViewAllCustomerFollowUps(user)) {
       where.assignedToId = user.id;
     } else if (query.assignedToId) {
       // Super Admin and Management can optionally filter by a specific executive
@@ -281,7 +286,7 @@ export class CustomerFollowupsService {
     ]);
 
     const sanitizedItems =
-      user.role === RoleType.SALESPERSON
+      !canViewLeadSources(user)
         ? items.map((fu: any) => ({
             ...fu,
             customer: fu.customer
@@ -442,7 +447,7 @@ export class CustomerFollowupsService {
 
     if (
       user &&
-      (user.role === RoleType.FOLLOWUP_EXECUTIVE || user.role === RoleType.SALESPERSON) &&
+      !canViewAllCustomerFollowUps(user) &&
       item.assignedToId !== user.id
     ) {
       throw new ForbiddenException(
@@ -450,7 +455,7 @@ export class CustomerFollowupsService {
       );
     }
 
-    if (user?.role === RoleType.SALESPERSON && item.customer?.orders) {
+    if (user && !canViewLeadSources(user) && item.customer?.orders) {
       item.customer.orders = item.customer.orders.map((o: any) => ({
         ...o,
         notes: this.stripMarketingTagsFromNotes(o.notes),
@@ -474,7 +479,7 @@ export class CustomerFollowupsService {
     }
 
     if (
-      (user.role === RoleType.FOLLOWUP_EXECUTIVE || user.role === RoleType.SALESPERSON) &&
+      !canViewAllCustomerFollowUps(user) &&
       followUp.assignedToId !== user.id
     ) {
       throw new ForbiddenException(
@@ -600,7 +605,7 @@ export class CustomerFollowupsService {
     }
 
     if (
-      (user.role === RoleType.FOLLOWUP_EXECUTIVE || user.role === RoleType.SALESPERSON) &&
+      !canViewAllCustomerFollowUps(user) &&
       followUp.assignedToId !== user.id
     ) {
       throw new ForbiddenException(
@@ -679,35 +684,54 @@ export class CustomerFollowupsService {
   }
 
   /**
-   * Panel 06 History Section: Searchable client directory with last order creator & last follow-up executive
+   * Panel 06 History Section: Searchable client directory with strict least-privilege ownership scoping.
+   * Only SUPER_ADMIN, MANAGEMENT, or explicit CUSTOMER_CRM permission can browse all company clients.
    */
-  async getClientHistoryDirectory(query: {
-    search?: string;
-    filter?: 'ALL' | 'HAS_FOLLOWUP' | 'REPEAT' | 'REFILL_WANTED';
-    page?: number;
-    limit?: number;
-  }) {
-    const where: any = {};
+  async getClientHistoryDirectory(
+    query: {
+      search?: string;
+      filter?: 'ALL' | 'HAS_FOLLOWUP' | 'REPEAT' | 'REFILL_WANTED';
+      page?: number;
+      limit?: number;
+    },
+    user?: AuthenticatedUser,
+  ) {
+    const andConditions: any[] = [];
+
+    // Strict Least Privilege (Option A): scope non-privileged roles to clients linked to their leads, orders, or care desk
+    if (user && !canViewAllClientHistory(user)) {
+      andConditions.push({
+        OR: [
+          { convertedFrom: { assignedToId: user.id } },
+          { orders: { some: { createdById: user.id } } },
+          { followUps: { some: { assignedToId: user.id } } },
+        ],
+      });
+    }
 
     if (query.search?.trim()) {
       const s = query.search.trim();
-      where.OR = [
-        { fullName: { contains: s, mode: 'insensitive' } },
-        { phoneNumber: { contains: s } },
-        { alternatePhone: { contains: s } },
-        { customerCode: { contains: s, mode: 'insensitive' } },
-        { city: { contains: s, mode: 'insensitive' } },
-      ];
+      andConditions.push({
+        OR: [
+          { fullName: { contains: s, mode: 'insensitive' } },
+          { phoneNumber: { contains: s } },
+          { alternatePhone: { contains: s } },
+          { customerCode: { contains: s, mode: 'insensitive' } },
+          { city: { contains: s, mode: 'insensitive' } },
+        ],
+      });
     }
 
     if (query.filter === 'HAS_FOLLOWUP') {
-      where.followUps = { some: {} };
+      andConditions.push({ followUps: { some: {} } });
     } else if (query.filter === 'REFILL_WANTED') {
-      where.followUps = {
-        some: {
-          logs: { some: { refillRequested: true } },
+      andConditions.push({
+        followUps: {
+          some: {
+            logs: { some: { refillRequested: true } },
+          },
         },
-      };
+      });
     }
 
     const page = Math.max(1, Number(query.page || 1));
@@ -721,8 +745,10 @@ export class CustomerFollowupsService {
         _count: { id: true },
         having: { id: { _count: { gte: 2 } } },
       });
-      where.id = { in: grouped.map((g) => g.customerId) };
+      andConditions.push({ id: { in: grouped.map((g) => g.customerId) } });
     }
+
+    const where: any = andConditions.length > 0 ? { AND: andConditions } : {};
 
     const [total, customers] = await Promise.all([
       this.prisma.customer.count({ where }),
@@ -1090,6 +1116,22 @@ export class CustomerFollowupsService {
       throw new NotFoundException(`Client with ID ${customerId} not found`);
     }
 
+    // Strict Least Privilege (Option A): Anti-IDOR check for non-privileged roles
+    if (user && !canViewAllClientHistory(user)) {
+      const ownsLead = customer.convertedFrom?.assignedTo?.id === user.id;
+      const ownsOrder = (customer.orders || []).some((o) => o.createdBy?.id === user.id);
+      const ownsFollowUp = (customer.followUps || []).some((fu) => fu.assignedTo?.id === user.id);
+
+      if (!ownsLead && !ownsOrder && !ownsFollowUp) {
+        this.logger.warn(
+          `IDOR Violation: User ${user.employeeCode} (${user.role}) attempted to view 360° history of unowned customer ${customer.customerCode}`,
+        );
+        throw new ForbiddenException(
+          'Access denied: You can only view 360° history for clients linked to your leads, orders, or care desk.',
+        );
+      }
+    }
+
     const formatUser = (u: any) =>
       u
         ? {
@@ -1100,7 +1142,7 @@ export class CustomerFollowupsService {
           }
         : null;
 
-    const isSalesperson = user?.role === RoleType.SALESPERSON;
+    const shouldStripMarketingTags = user ? !canViewLeadSources(user) : false;
     const orders = (customer.orders || []).map((o) => ({
       id: o.id,
       orderNumber: o.orderNumber,
@@ -1111,7 +1153,7 @@ export class CustomerFollowupsService {
       totalAmount: Number(o.totalAmount || 0),
       paymentMode: o.paymentMode,
       paymentStatus: o.paymentStatus,
-      notes: isSalesperson ? this.stripMarketingTagsFromNotes(o.notes) : o.notes,
+      notes: shouldStripMarketingTags ? this.stripMarketingTagsFromNotes(o.notes) : o.notes,
       createdAt: o.createdAt,
       createdBy: formatUser(o.createdBy),
       invoice: o.invoice

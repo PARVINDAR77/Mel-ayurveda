@@ -10,6 +10,7 @@ import { CreateCallLogDto } from './dto/create-call-log.dto';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { CallOutcome, LeadStatus, RoleType, FollowUpStatus } from '@prisma/client';
 import { getIstDayBounds } from '../../common/utils/ist-date.util';
+import { canAccessAllLeads, canInspectClinicalLead } from '../../common/utils/rbac.util';
 
 @Injectable()
 export class CallingService {
@@ -49,10 +50,10 @@ export class CallingService {
       throw new NotFoundException(`Lead with ID ${dto.leadId} not found`);
     }
 
-    // STRICT INVARIANT: Salesperson can only log calls for leads assigned to them
-    if (user.role === RoleType.SALESPERSON && lead.assignedToId !== user.id) {
+    // STRICT INVARIANT: Only SUPER_ADMIN, MANAGEMENT, or LEAD_DISTRIBUTION may log calls on other reps' leads
+    if (!canAccessAllLeads(user) && lead.assignedToId !== user.id) {
       this.logger.warn(
-        `IDOR Violation attempt: Salesperson ${user.id} (${user.employeeCode}) attempted to log call for lead ${lead.leadCode} owned by ${lead.assignedToId}`,
+        `IDOR Violation attempt: User ${user.id} (${user.employeeCode}, ${user.role}) attempted to log call for lead ${lead.leadCode} owned by ${lead.assignedToId}`,
       );
       throw new ForbiddenException(
         'Access denied: You can only record calls for leads currently assigned to you',
@@ -185,7 +186,7 @@ export class CallingService {
       throw new NotFoundException(`Lead with ID ${leadId} not found`);
     }
 
-    if (user.role === RoleType.SALESPERSON && lead.assignedToId !== user.id) {
+    if (!canInspectClinicalLead(user) && lead.assignedToId !== user.id) {
       throw new ForbiddenException(
         'Access denied: You can only view call history for your assigned leads',
       );

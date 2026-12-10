@@ -35,7 +35,7 @@ export class LeadsController {
     @Body() dto: CreateManualLeadDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.leadsService.createManualLead(dto, user.id, user.role as RoleType);
+    return this.leadsService.createManualLead(dto, user.id, user.role as RoleType, user.extraPermissions);
   }
 
   @Post('bulk-import')
@@ -46,7 +46,7 @@ export class LeadsController {
     @Body() dto: BulkImportLeadsDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.leadsService.bulkImportLeads(dto, user.role as RoleType, user.id);
+    return this.leadsService.bulkImportLeads(dto, user.role as RoleType, user.id, user.extraPermissions);
   }
 
   @Get('check-duplicate')
@@ -68,7 +68,7 @@ export class LeadsController {
     @Query() query: LeadQueryDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.leadsService.findAll(query, user.role as RoleType, user.id);
+    return this.leadsService.findAll(query, user.role as RoleType, user.id, user.extraPermissions);
   }
 
   @Get(':id')
@@ -81,7 +81,7 @@ export class LeadsController {
     @Param('id') id: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.leadsService.findById(id, user.role as RoleType, user.id);
+    return this.leadsService.findById(id, user.role as RoleType, user.id, user.extraPermissions);
   }
 
   @Patch(':id')
@@ -93,6 +93,6 @@ export class LeadsController {
     @Body() dto: UpdateLeadDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.leadsService.updateLead(id, dto, user.role as RoleType, user.id);
+    return this.leadsService.updateLead(id, dto, user.role as RoleType, user.id, user.extraPermissions);
   }
 }

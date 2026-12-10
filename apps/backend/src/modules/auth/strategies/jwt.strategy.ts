@@ -2,7 +2,6 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { ConfigService } from '@nestjs/config';
-import { Request } from 'express';
 import { PrismaService } from '../../../prisma/prisma.service';
 
 export interface JwtPayload {
@@ -10,6 +9,7 @@ export interface JwtPayload {
   email: string;
   role: string;
   employeeCode: string;
+  tv?: number;
 }
 
 @Injectable()
@@ -34,25 +34,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     }
 
     super({
-      jwtFromRequest: ExtractJwt.fromExtractors([
-        // Standard high-security Bearer Token header for all REST APIs
-        ExtractJwt.fromAuthHeaderAsBearerToken(),
-
-        // Strictly restrict query parameter token extraction to the Server-Sent Events (SSE) stream path ONLY
-        // (checks req.path so query string manipulation cannot bypass this restriction on other endpoints)
-        (req: Request) => {
-          const cleanPath = (req?.path || req?.url?.split('?')[0] || '').toLowerCase();
-          if (
-            req &&
-            cleanPath.endsWith('/notifications/stream') &&
-            req.query &&
-            typeof req.query.token === 'string'
-          ) {
-            return req.query.token;
-          }
-          return null;
-        },
-      ]),
+      jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
       secretOrKey: secret || 'dev_jwt_access_secret_key_melayurveda_2026_super_secure',
     });
@@ -72,6 +54,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         extraPermissions: true,
         isActive: true,
         isAcceptingLeads: true,
+        tokenVersion: true,
       },
     });
 
@@ -81,6 +64,12 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
 
     if (!user.isActive) {
       throw new UnauthorizedException('Your employee account has been deactivated. Contact Super Admin.');
+    }
+
+    // Immediate revocation check: rejects tokens issued before logout, password reset, role downgrade, or theft detection
+    const currentVersion = (user as any).tokenVersion ?? 0;
+    if (payload.tv === undefined || payload.tv !== currentVersion) {
+      throw new UnauthorizedException('Session has been revoked or expired. Please sign in again.');
     }
 
     return user;

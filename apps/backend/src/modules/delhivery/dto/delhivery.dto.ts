@@ -1,14 +1,19 @@
 import {
+  ArrayMaxSize,
   IsArray,
   IsBoolean,
   IsIn,
   IsInt,
+  IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
+  IsUUID,
   Max,
+  MaxLength,
   Min,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class UpdateDelhiveryConfigDto {
@@ -354,5 +359,71 @@ export class SubmitDelhiveryNdrDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  @MaxLength(500)
   remarks?: string;
+}
+
+export class PrefetchWaybillsDto {
+  @ApiPropertyOptional({ example: 25, description: 'Number of waybills to pre-fetch (1-500)' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(500)
+  count?: number;
+}
+
+export class CancelDelhiveryShipmentDto {
+  @ApiPropertyOptional({ example: 'Customer requested cancellation before pickup' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}
+
+export class LinkWebhookOrderDto {
+  @ApiProperty({ example: '1234567890123' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  awb!: string;
+
+  @ApiProperty({ description: 'ERP Order UUID' })
+  @IsUUID()
+  orderId!: string;
+}
+
+export class SyncTrackingDto {
+  @ApiPropertyOptional({ description: 'Optional specific Shipment UUID to sync' })
+  @IsOptional()
+  @IsUUID()
+  shipmentId?: string;
+}
+
+export class BatchShippingLabelsDto {
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsUUID(undefined, { each: true })
+  orderIds?: string[];
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsUUID(undefined, { each: true })
+  shipmentIds?: string[];
+
+  @ApiPropertyOptional({ type: [String] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsUUID(undefined, { each: true })
+  invoiceIds?: string[];
+
+  @ApiPropertyOptional({ enum: ['4R', 'A4'] })
+  @IsOptional()
+  @IsIn(['4R', 'A4'])
+  size?: '4R' | 'A4';
 }

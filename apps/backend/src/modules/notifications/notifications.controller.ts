@@ -21,6 +21,7 @@ import { CreateNotificationDto } from './dto/create-notification.dto';
 import { NotificationQueryDto } from './dto/notification-query.dto';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
+import { Public } from '../../common/decorators/public.decorator';
 
 @ApiTags('In-App Notifications Bus (Bundle 15)')
 @ApiBearerAuth()
@@ -28,10 +29,20 @@ import { Roles } from '../../common/decorators/roles.decorator';
 export class NotificationsController {
   constructor(private readonly notificationsService: NotificationsService) {}
 
+  @Post('stream-ticket')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Issue a 30-second single-use ticket for establishing the SSE notifications stream' })
+  @ApiResponse({ status: 200, description: 'Short-lived SSE ticket issued' })
+  async issueStreamTicket(@CurrentUser() user: any) {
+    return this.notificationsService.createStreamTicket(user.id);
+  }
+
+  @Public()
   @Sse('stream')
-  @ApiOperation({ summary: 'Real-time Server-Sent Events stream of user notifications' })
-  streamNotifications(@CurrentUser() user: any): Observable<MessageEvent> {
-    return this.notificationsService.getEventStream(user.id);
+  @ApiOperation({ summary: 'Real-time Server-Sent Events stream authenticated via short-lived single-use ticket' })
+  async streamNotifications(@Query('ticket') ticket?: string): Promise<Observable<MessageEvent>> {
+    const userId = await this.notificationsService.consumeStreamTicket(ticket);
+    return this.notificationsService.getEventStream(userId);
   }
 
   @Get('unread-summary')

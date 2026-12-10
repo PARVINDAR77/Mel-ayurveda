@@ -107,6 +107,19 @@ describe('Geofence Haversine Utilities', () => {
       });
       expect(enforced.allowed).toBe(false);
       expect(enforced.verdict).toBe('LOW_ACCURACY');
+
+      // Omitting accuracyMeters MUST NOT bypass maxAccuracyMeters when configured > 0
+      const omitted = evaluateGeofenceAccess({
+        officeLatitude: OFFICE_LAT,
+        officeLongitude: OFFICE_LNG,
+        radiusMeters: 100,
+        maxAccuracyMeters: 100,
+        userLatitude: OFFICE_LAT,
+        userLongitude: OFFICE_LNG,
+        userAccuracyMeters: null,
+      });
+      expect(omitted.allowed).toBe(false);
+      expect(omitted.verdict).toBe('LOW_ACCURACY');
     });
   });
 });

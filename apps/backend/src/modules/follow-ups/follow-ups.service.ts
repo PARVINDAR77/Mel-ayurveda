@@ -25,6 +25,13 @@ import {
 import { sanitizeLeadForSalesperson } from '../leads/dto/lead-projections';
 import { NotificationsService } from '../notifications/notifications.service';
 import { getIstDayBounds } from '../../common/utils/ist-date.util';
+import {
+  canAccessAllLeads,
+  canInspectClinicalLead,
+  canManageAllLeadFollowUps,
+  canViewAllCustomerFollowUps,
+  canViewLeadSources,
+} from '../../common/utils/rbac.util';
 
 @Injectable()
 export class FollowUpsService {
@@ -48,9 +55,9 @@ export class FollowUpsService {
       throw new NotFoundException(`Lead with ID ${dto.leadId} not found`);
     }
 
-    if (user.role === RoleType.SALESPERSON && lead.assignedToId !== user.id) {
+    if (!canAccessAllLeads(user) && lead.assignedToId !== user.id) {
       this.logger.warn(
-        `IDOR Violation: Salesperson ${user.employeeCode} attempted to schedule follow-up for lead ${lead.leadCode} assigned to ${lead.assignedToId}`,
+        `IDOR Violation: User ${user.employeeCode} (${user.role}) attempted to schedule follow-up for lead ${lead.leadCode} assigned to ${lead.assignedToId}`,
       );
       throw new ForbiddenException(
         'Access denied: You can only schedule follow-ups for leads assigned to you',
@@ -63,7 +70,7 @@ export class FollowUpsService {
     }
 
     const assignedToId =
-      user.role === RoleType.SALESPERSON
+      !canManageAllLeadFollowUps(user)
         ? user.id
         : dto.assignedToId || lead.assignedToId || user.id;
 
@@ -137,9 +144,10 @@ export class FollowUpsService {
       },
     });
 
-    // 2. Build where clause
+    // 2. Build where clause (positive allowlist: only SUPER_ADMIN, MANAGEMENT, or LEAD_DISTRIBUTION may inspect others)
+    const allowAllLeadFollowUps = canManageAllLeadFollowUps(user);
     const where: any = {};
-    if (user.role === RoleType.SALESPERSON) {
+    if (!allowAllLeadFollowUps) {
       where.assignedToId = user.id;
     } else if (query.assignedToId) {
       where.assignedToId = query.assignedToId;
@@ -185,7 +193,7 @@ export class FollowUpsService {
       ];
     }
 
-    const baseUserFilter = user.role === RoleType.SALESPERSON ? { assignedToId: user.id } : query.assignedToId ? { assignedToId: query.assignedToId } : {};
+    const baseUserFilter = !allowAllLeadFollowUps ? { assignedToId: user.id } : query.assignedToId ? { assignedToId: query.assignedToId } : {};
 
     const [total, followUps, verificationCancelledCount, dueTodayCount, overdueCount, completedTodayCount, activeScheduledCount, allCount] =
       await Promise.all([
@@ -378,10 +386,11 @@ export class FollowUpsService {
       };
     };
 
-    // Sanitize leads for salesperson while attaching pre-fill order & cancellation context
+    // Quarantine marketing sources unless user is allowed to see lead sources
+    const allowLeadSources = canViewLeadSources(user);
     const formattedData = followUps.map((f) => ({
       ...f,
-      lead: user.role === RoleType.SALESPERSON ? sanitizeLeadForSalesperson(f.lead) : f.lead,
+      lead: allowLeadSources ? f.lead : sanitizeLeadForSalesperson(f.lead),
       previousOrder: f.leadId ? ordersByLeadId.get(f.leadId) || null : null,
       cancellationContext: parseCancellationContext(f.reminderNotes),
     }));
@@ -418,7 +427,7 @@ export class FollowUpsService {
       throw new NotFoundException(`Lead with ID ${leadId} not found`);
     }
 
-    if (user.role === RoleType.SALESPERSON && lead.assignedToId !== user.id) {
+    if (!canInspectClinicalLead(user) && lead.assignedToId !== user.id) {
       throw new ForbiddenException(
         'Access denied: You can only view follow-ups for your assigned leads',
       );
@@ -452,12 +461,7 @@ export class FollowUpsService {
       throw new NotFoundException(`Follow-up with ID ${id} not found`);
     }
 
-    if (
-      (user.role === RoleType.SALESPERSON ||
-        user.role === RoleType.APPROVAL_OFFICER ||
-        user.role === RoleType.PENDING_REVIEWER) &&
-      followUp.assignedToId !== user.id
-    ) {
+    if (!canManageAllLeadFollowUps(user) && followUp.assignedToId !== user.id) {
       throw new ForbiddenException(
         'Access denied: You can only complete your own scheduled follow-ups',
       );
@@ -493,7 +497,7 @@ export class FollowUpsService {
       throw new NotFoundException(`Follow-up with ID ${id} not found`);
     }
 
-    if (user.role === RoleType.SALESPERSON && followUp.assignedToId !== user.id) {
+    if (!canManageAllLeadFollowUps(user) && followUp.assignedToId !== user.id) {
       throw new ForbiddenException(
         'Access denied: You can only cancel your own scheduled follow-ups',
       );
@@ -535,12 +539,7 @@ export class FollowUpsService {
       throw new NotFoundException(`Follow-up with ID ${id} not found`);
     }
 
-    if (
-      (user.role === RoleType.SALESPERSON ||
-        user.role === RoleType.APPROVAL_OFFICER ||
-        user.role === RoleType.PENDING_REVIEWER) &&
-      followUp.assignedToId !== user.id
-    ) {
+    if (!canManageAllLeadFollowUps(user) && followUp.assignedToId !== user.id) {
       throw new ForbiddenException(
         'Access denied: You can only reschedule your own follow-ups',
       );
@@ -587,12 +586,7 @@ export class FollowUpsService {
       throw new NotFoundException(`Follow-up with ID ${id} not found`);
     }
 
-    if (
-      (user.role === RoleType.SALESPERSON ||
-        user.role === RoleType.APPROVAL_OFFICER ||
-        user.role === RoleType.PENDING_REVIEWER) &&
-      followUp.assignedToId !== user.id
-    ) {
+    if (!canManageAllLeadFollowUps(user) && followUp.assignedToId !== user.id) {
       throw new ForbiddenException('Access denied: You can only snooze your own follow-ups');
     }
 
@@ -640,10 +634,7 @@ export class FollowUpsService {
       throw new NotFoundException(`Customer follow-up with ID ${id} not found`);
     }
 
-    if (
-      (user.role === RoleType.FOLLOWUP_EXECUTIVE || user.role === RoleType.SALESPERSON) &&
-      item.assignedToId !== user.id
-    ) {
+    if (!canViewAllCustomerFollowUps(user) && item.assignedToId !== user.id) {
       throw new ForbiddenException('Access denied: You can only snooze your own assigned follow-ups');
     }
 

@@ -108,6 +108,8 @@ export class DelhiveryService {
   private readonly pincodeCache = new Map<string, { expiresAt: number; data: any }>();
   // In-flight manifestation mutex per orderId to prevent duplicate live Delhivery AWBs on concurrent clicks
   private readonly manifestLocks = new Set<string>();
+  // Bounded 5-minute cooldown map per IP for DELHIVERY_WEBHOOK_AUTH_WARNING DB log sampling
+  private readonly webhookAuthWarnLastLogged = new Map<string, number>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -2146,29 +2148,39 @@ export class DelhiveryService {
       shipmentNodes.length > 0 ? this.extractNormalizedScanFields(shipmentNodes[0]) : null;
 
     if (!isAuthorized) {
-      // Audit-log failed auth attempt with sourceIp & header names so Super Admin can diagnose immediately
-      try {
-        await this.prisma.auditLog.create({
-          data: {
-            action: 'DELHIVERY_WEBHOOK_AUTH_WARNING',
-            entityType: 'DelhiveryWebhook',
-            entityId: firstParsed?.awb || 'AUTH_CHECK',
-            newState: {
-              awb: firstParsed?.awb || null,
-              status: firstParsed?.status || null,
-              statusType: firstParsed?.statusType || 'UD',
-              statusCode: firstParsed?.statusCode || null,
-              scannedLocation: firstParsed?.scannedLocation || null,
-              sourceIp: sourceIp || null,
-              hasSecretHeader: Boolean(explicitProvidedSecret),
-              headerKeys: Object.keys(safeHeaders).slice(0, 20),
-              latencyMs: Date.now() - startedAt,
-              error: `Unauthorized webhook source (IP: ${sourceIp || 'unknown'})`,
+      // Sample unauthorized webhook audit writes (max 1 row per sourceIp every 5 minutes) to prevent DB flooding
+      const warnKey = sourceIp || 'unknown';
+      const nowMs = Date.now();
+      const lastLoggedAt = this.webhookAuthWarnLastLogged.get(warnKey) || 0;
+      const shouldPersistWarn = nowMs - lastLoggedAt >= 5 * 60 * 1000;
+      if (shouldPersistWarn) {
+        if (this.webhookAuthWarnLastLogged.size >= 5000) {
+          this.webhookAuthWarnLastLogged.clear();
+        }
+        this.webhookAuthWarnLastLogged.set(warnKey, nowMs);
+        try {
+          await this.prisma.auditLog.create({
+            data: {
+              action: 'DELHIVERY_WEBHOOK_AUTH_WARNING',
+              entityType: 'DelhiveryWebhook',
+              entityId: firstParsed?.awb || 'AUTH_CHECK',
+              newState: {
+                awb: firstParsed?.awb || null,
+                status: firstParsed?.status || null,
+                statusType: firstParsed?.statusType || 'UD',
+                statusCode: firstParsed?.statusCode || null,
+                scannedLocation: firstParsed?.scannedLocation || null,
+                sourceIp: sourceIp || null,
+                hasSecretHeader: Boolean(explicitProvidedSecret),
+                headerKeys: Object.keys(safeHeaders).slice(0, 20),
+                latencyMs: Date.now() - startedAt,
+                error: `Unauthorized webhook source (IP: ${sourceIp || 'unknown'})`,
+              },
             },
-          },
-        });
-      } catch {
-        // Non-blocking audit log
+          });
+        } catch {
+          // Non-blocking audit log
+        }
       }
       throw new UnauthorizedException('Invalid Delhivery webhook secret or source IP');
     }
@@ -2495,7 +2507,39 @@ export class DelhiveryService {
   /**
    * Batch pulls tracking updates from Delhivery `/api/v1/packages/json/` (50 AWBs per request)
    */
-  async syncActiveShipments(specificShipmentId?: string) {
+  async syncActiveShipments(specificShipmentId?: string, user?: AuthenticatedUser) {
+    const canBatchSync =
+      !user ||
+      user.role === RoleType.SUPER_ADMIN ||
+      user.role === RoleType.MANAGEMENT ||
+      user.role === RoleType.BILLING_EXECUTIVE ||
+      Boolean(
+        user.extraPermissions?.some((p) =>
+          ['COURIER_DISPATCH', 'DELHIVERY_API', 'BILLING_INVOICING'].includes(p),
+        ),
+      );
+
+    if (!specificShipmentId && !canBatchSync) {
+      throw new ForbiddenException(
+        'Access denied: Batch tracking sync is restricted to Management, Billing, or Dispatch personnel.',
+      );
+    }
+
+    if (specificShipmentId && user && !canBatchSync) {
+      const targetShipment = await this.prisma.shipment.findUnique({
+        where: { id: specificShipmentId },
+        include: { order: { select: { createdById: true } } },
+      });
+      if (!targetShipment) {
+        throw new NotFoundException(`Shipment ${specificShipmentId} not found`);
+      }
+      if (targetShipment.order?.createdById !== user.id) {
+        throw new ForbiddenException(
+          'Access denied: You can only sync tracking for shipments belonging to your own orders.',
+        );
+      }
+    }
+
     const { creds } = await this.getActiveCredentials();
     if (!creds.apiToken?.trim()) {
       return { synced: 0, message: 'Delhivery API token not configured' };

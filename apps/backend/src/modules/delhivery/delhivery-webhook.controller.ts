@@ -1,12 +1,12 @@
 import { Controller, Post, Body, Headers, Req, HttpCode, HttpStatus } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
-import { SkipThrottle } from '@nestjs/throttler';
+import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
 import { Public } from '../../common/decorators/public.decorator';
 import { DelhiveryService } from './delhivery.service';
 
 @ApiTags('Delhivery Webhooks (Scan Push)')
-@SkipThrottle()
+@Throttle({ default: { limit: 120, ttl: 60000 } })
 @Controller('webhooks/delhivery')
 export class DelhiveryWebhookController {
   constructor(private readonly delhiveryService: DelhiveryService) {}

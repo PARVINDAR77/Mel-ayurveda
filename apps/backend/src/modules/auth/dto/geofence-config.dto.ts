@@ -51,6 +51,14 @@ export class UpdateGeofenceConfigDto {
   @Min(0)
   @Max(5000)
   maxAccuracyMeters?: number;
+
+  @ApiPropertyOptional({
+    example: false,
+    description: 'Optional: Require non-exempt staff logins and token refreshes to originate from a whitelisted Office IP',
+  })
+  @IsOptional()
+  @IsBoolean()
+  requireOfficeIp?: boolean;
 }
 
 export class TestGeofenceDto {

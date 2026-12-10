@@ -11,7 +11,11 @@ import {
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { FollowUpsService } from './follow-ups.service';
 import { CreateFollowUpDto } from './dto/create-follow-up.dto';
-import { RescheduleFollowUpDto } from './dto/update-follow-up.dto';
+import {
+  CancelFollowUpDto,
+  RescheduleFollowUpDto,
+  SnoozeFollowUpDto,
+} from './dto/update-follow-up.dto';
 import { FollowUpQueryDto } from './dto/follow-up-query.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -121,10 +125,10 @@ export class FollowUpsController {
   @ApiResponse({ status: 200, description: 'Follow-up cancelled' })
   async cancelFollowUp(
     @Param('id') id: string,
-    @Body('reason') reason: string,
+    @Body() dto: CancelFollowUpDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.followUpsService.cancelFollowUp(id, reason, user);
+    return this.followUpsService.cancelFollowUp(id, dto?.reason, user);
   }
 
   @Patch(':id/reschedule')
@@ -157,11 +161,10 @@ export class FollowUpsController {
   @ApiResponse({ status: 200, description: 'Follow-up snoozed' })
   async snoozeFollowUp(
     @Param('id') id: string,
-    @Body('snoozeMinutes') snoozeMinutes: number | undefined,
-    @Body('scheduledTime') scheduledTime: string | undefined,
+    @Body() dto: SnoozeFollowUpDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.followUpsService.snoozeFollowUp(id, snoozeMinutes, scheduledTime, user);
+    return this.followUpsService.snoozeFollowUp(id, dto?.snoozeMinutes, dto?.scheduledTime, user);
   }
 
   @Patch('customer/:id/snooze')
@@ -170,10 +173,9 @@ export class FollowUpsController {
   @ApiResponse({ status: 200, description: 'Customer follow-up snoozed' })
   async snoozeCustomerFollowUp(
     @Param('id') id: string,
-    @Body('snoozeMinutes') snoozeMinutes: number | undefined,
-    @Body('scheduledTime') scheduledTime: string | undefined,
+    @Body() dto: SnoozeFollowUpDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.followUpsService.snoozeCustomerFollowUp(id, snoozeMinutes, scheduledTime, user);
+    return this.followUpsService.snoozeCustomerFollowUp(id, dto?.snoozeMinutes, dto?.scheduledTime, user);
   }
 }

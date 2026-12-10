@@ -351,9 +351,105 @@ describe('AuthService (Bundle 01 Verification)', () => {
         enabled: true,
         officeName: 'Melayurveda Head Office',
         radiusMeters: 100,
+        requireOfficeIp: false,
       });
       expect((status as any).latitude).toBeUndefined();
       expect((status as any).longitude).toBeUndefined();
+    });
+
+    it('omits distanceMeters from 403 GeofenceOutsideRadius response to block coordinate trilateration', async () => {
+      jest.spyOn(prisma.loginGeofenceConfig, 'findFirst').mockResolvedValue(activeGeofence as any);
+      jest.spyOn(prisma.user, 'findUnique').mockResolvedValue(staffUser() as any);
+
+      let caught: any;
+      try {
+        await service.login(
+          {
+            email: 'ramesh@melayurveda.com',
+            password: 'Melayurveda@Admin2026!',
+            latitude: OFFICE_LAT + 0.004,
+            longitude: OFFICE_LNG,
+            accuracyMeters: 10,
+          },
+          '127.0.0.1',
+          'Jest',
+          mockResponse,
+        );
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(HttpException);
+      expect(caught.getStatus()).toBe(403);
+      const body = caught.getResponse() as any;
+      expect(body.error).toBe('GeofenceOutsideRadius');
+      expect(body.distanceMeters).toBeUndefined();
+      expect(body.message).not.toMatch(/\d+\s*m\s+away/i);
+    });
+
+    it('enforces Trusted Office IP when requireOfficeIp=true and blocks untrusted IPs', async () => {
+      const waf = (service as any).wafService;
+      waf.isIpWhitelisted = jest.fn().mockReturnValue(false);
+      jest.spyOn(prisma.loginGeofenceConfig, 'findFirst').mockResolvedValue({
+        ...activeGeofence,
+        requireOfficeIp: true,
+      } as any);
+      jest.spyOn(prisma.user, 'findUnique').mockResolvedValue(staffUser() as any);
+
+      await expect(
+        service.login(
+          {
+            email: 'ramesh@melayurveda.com',
+            password: 'Melayurveda@Admin2026!',
+            latitude: OFFICE_LAT,
+            longitude: OFFICE_LNG,
+            accuracyMeters: 10,
+          },
+          '203.0.113.42',
+          'Jest',
+          mockResponse,
+        ),
+      ).rejects.toMatchObject({
+        status: 403,
+        response: expect.objectContaining({ error: 'GeofenceUntrustedNetwork' }),
+      });
+    });
+
+    it('eliminates SUPER_ADMIN email oracle when IP has a temporary AUTH_BRUTE_FORCE ban and password is wrong', async () => {
+      const waf = (service as any).wafService;
+      jest.spyOn(waf, 'isIpBanned').mockReturnValue({
+        isBanned: true,
+        remainingSeconds: 600,
+        reason: 'Exceeded 30 failed login attempts',
+        banScope: 'AUTH_BRUTE_FORCE',
+      });
+      jest.spyOn(prisma.user, 'findUnique').mockResolvedValue(mockUser as any);
+
+      await expect(
+        service.login(
+          { email: 'admin@melayurveda.com', password: 'WrongPassword123!' },
+          '150.129.206.131',
+          'Jest',
+          mockResponse,
+        ),
+      ).rejects.toMatchObject({
+        status: 429,
+        response: expect.objectContaining({ error: 'WafIpBanned' }),
+      });
+    });
+
+    it('increments tokenVersion on logout() to immediately invalidate outstanding JWTs', async () => {
+      jest.spyOn(prisma.user, 'update').mockResolvedValue({} as any);
+      jest.spyOn(prisma.refreshToken, 'updateMany').mockResolvedValue({ count: 1 } as any);
+
+      await service.logout('test-user-uuid-1', undefined, mockResponse);
+
+      expect(prisma.user.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'test-user-uuid-1' },
+          data: { tokenVersion: { increment: 1 } },
+        }),
+      );
     });
   });
 

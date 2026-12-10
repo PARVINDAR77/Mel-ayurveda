@@ -35,6 +35,7 @@ interface GeofenceConfig {
   longitude: number | null;
   radiusMeters: number;
   maxAccuracyMeters: number;
+  requireOfficeIp?: boolean;
   updatedAt?: string;
 }
 
@@ -99,6 +100,7 @@ export default function LocationAccessAdminPage() {
   const [longitudeStr, setLongitudeStr] = useState('');
   const [radiusMeters, setRadiusMeters] = useState<number>(100);
   const [maxAccuracyMeters, setMaxAccuracyMeters] = useState<number>(0);
+  const [requireOfficeIp, setRequireOfficeIp] = useState<boolean>(false);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
   const [capturedAccuracy, setCapturedAccuracy] = useState<number | null>(null);
 
@@ -137,6 +139,7 @@ export default function LocationAccessAdminPage() {
         setLongitudeStr(cfg.longitude !== null && cfg.longitude !== undefined ? String(cfg.longitude) : '');
         setRadiusMeters(Number(cfg.radiusMeters) || 100);
         setMaxAccuracyMeters(Number(cfg.maxAccuracyMeters) || 0);
+        setRequireOfficeIp(Boolean(cfg.requireOfficeIp));
         setLastUpdatedAt(cfg.updatedAt || null);
       }
       setExemptEmployees(Array.isArray(res.data?.exemptEmployees) ? res.data.exemptEmployees : []);
@@ -223,6 +226,7 @@ export default function LocationAccessAdminPage() {
         longitude: hasValidCoords ? parsedLng : null,
         radiusMeters: Math.max(10, Math.min(5000, Math.round(Number(radiusMeters) || 100))),
         maxAccuracyMeters: Math.max(0, Math.min(5000, Math.round(Number(maxAccuracyMeters) || 0))),
+        requireOfficeIp,
       });
       setIsEnabled(Boolean(res.data?.isEnabled));
       setLastUpdatedAt(res.data?.updatedAt || new Date().toISOString());
@@ -629,6 +633,26 @@ export default function LocationAccessAdminPage() {
                 </p>
               </div>
             </div>
+
+            {/* Optional Trusted Office IP Enforcement (Anti-GPS-Spoofing) */}
+            <label className="flex items-start gap-3 rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-3.5 cursor-pointer hover:bg-emerald-50 transition">
+              <input
+                type="checkbox"
+                checked={requireOfficeIp}
+                onChange={(e) => setRequireOfficeIp(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-emerald-400 text-emerald-800 focus:ring-emerald-700"
+              />
+              <div>
+                <div className="font-bold text-slate-800 flex items-center gap-1.5">
+                  <Wifi className="h-3.5 w-3.5 text-emerald-700" />
+                  <span>Require Trusted Office IP (Anti-GPS-Spoofing)</span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-600 leading-snug">
+                  When enabled alongside Location-Based Login, non-exempt staff must also connect from an IP listed in your{' '}
+                  <strong>Office IP Whitelist</strong> (blocks spoofed browser GPS logins and token refreshes from home).
+                </p>
+              </div>
+            </label>
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">

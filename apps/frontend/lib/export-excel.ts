@@ -14,6 +14,17 @@ export interface ExportToExcelOptions<T = any> {
 }
 
 /**
+ * Neutralizes CSV / Excel Formula Injection (DDE / CWE-1236) by prefixing dangerous
+ * leading formula characters (=, +, -, @) with an explicit apostrophe while preserving pure numbers.
+ */
+export function sanitizeExcelCellValue(value: any): any {
+  if (typeof value === 'string' && /^[\s\t\r\n]*[=+\-@]/.test(value)) {
+    return `'${value}`;
+  }
+  return value;
+}
+
+/**
  * Universal Excel (.xlsx) Exporter for Melayurveda CRM
  * Features:
  * - Generates clean native Microsoft Excel .xlsx workbooks using ExcelJS
@@ -92,14 +103,16 @@ export async function exportToExcel<T = any>({
           return value ? 'YES' : 'NO';
         } else if (typeof value === 'object') {
           if (Array.isArray(value)) {
-            return value
-              .map((v) => (v?.name || v?.product?.name ? `${v.name || v.product.name} (x${v.quantity || 1})` : JSON.stringify(v)))
-              .join('; ');
+            return sanitizeExcelCellValue(
+              value
+                .map((v) => (v?.name || v?.product?.name ? `${v.name || v.product.name} (x${v.quantity || 1})` : JSON.stringify(v)))
+                .join('; '),
+            );
           } else {
-            return JSON.stringify(value);
+            return sanitizeExcelCellValue(JSON.stringify(value));
           }
         }
-        return value;
+        return sanitizeExcelCellValue(value);
       });
 
       worksheet.addRow(rowValues);

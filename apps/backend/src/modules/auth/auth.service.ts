@@ -13,7 +13,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { LoginDto } from './dto/login.dto';
 import { TestGeofenceDto, UpdateGeofenceConfigDto } from './dto/geofence-config.dto';
 import { LoginResponseDto, UserSummaryDto } from './dto/auth-response.dto';
-import { verifyPassword, generateSecureToken, hashToken } from '../../common/utils/password.util';
+import { hashPassword, verifyPassword, generateSecureToken, hashToken } from '../../common/utils/password.util';
 import {
   calculateHaversineDistanceMeters,
   evaluateGeofenceAccess,
@@ -23,10 +23,15 @@ import { RoleType } from '@prisma/client';
 import { WafService } from '../waf/waf.service';
 
 const HTTP_STATUS_LOCKED = 423;
+const GEOFENCE_MAX_SESSION_AGE_MS = 12 * 60 * 60 * 1000; // 12h max non-sliding shift lifetime when geofence is enabled
+const GEOFENCE_FAIL_WINDOW_MS = 15 * 60 * 1000;
+const GEOFENCE_MAX_FAILS_PER_WINDOW = 12;
 
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
+  private dummyPasswordHashPromise: Promise<string> | null = null;
+  private readonly geofenceFailures = new Map<string, { count: number; windowStart: number }>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -34,6 +39,32 @@ export class AuthService {
     private readonly configService: ConfigService,
     private readonly wafService: WafService,
   ) {}
+
+  private async runDummyPasswordVerify(plainText: string): Promise<void> {
+    if (!this.dummyPasswordHashPromise) {
+      this.dummyPasswordHashPromise = hashPassword(generateSecureToken(24));
+    }
+    const dummyHash = await this.dummyPasswordHashPromise;
+    await verifyPassword(dummyHash, plainText || 'invalid_password_placeholder');
+  }
+
+  private recordGeofenceFailure(userId: string): boolean {
+    const now = Date.now();
+    if (this.geofenceFailures.size > 5000) {
+      for (const [k, v] of this.geofenceFailures.entries()) {
+        if (now - v.windowStart > GEOFENCE_FAIL_WINDOW_MS) {
+          this.geofenceFailures.delete(k);
+        }
+      }
+    }
+    const entry = this.geofenceFailures.get(userId);
+    if (!entry || now - entry.windowStart > GEOFENCE_FAIL_WINDOW_MS) {
+      this.geofenceFailures.set(userId, { count: 1, windowStart: now });
+      return false;
+    }
+    entry.count += 1;
+    return entry.count > GEOFENCE_MAX_FAILS_PER_WINDOW;
+  }
 
   /**
    * Progressive backoff calculation:
@@ -126,25 +157,44 @@ export class AuthService {
       where: { email: normalizedEmail },
     });
 
+    const throwTemporaryIpBan = () => {
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.TOO_MANY_REQUESTS,
+          error: 'WafIpBanned',
+          message: `Melayurveda WAF: Your IP [${safeIp}] is temporarily banned: ${ipBan.reason}. Retry in ${ipBan.remainingSeconds || 0} seconds.`,
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    };
+
+    // SECURITY: Eliminate SUPER_ADMIN email oracle on temporary IP bans.
+    // Only allow SUPER_ADMIN recovery through a temporary AUTH_BRUTE_FORCE ban AFTER verifying the real password!
+    let passwordAlreadyVerified = false;
     if (ipBan.isBanned) {
-      if (user?.role === RoleType.SUPER_ADMIN) {
+      if (user && user.isActive && user.role === RoleType.SUPER_ADMIN) {
+        const superAdminValid = await verifyPassword(user.passwordHash, dto.password);
+        if (!superAdminValid) {
+          throwTemporaryIpBan();
+        }
+        passwordAlreadyVerified = true;
         this.logger.warn(
-          `SUPER_ADMIN ${user.employeeCode} bypassing temporary AUTH_BRUTE_FORCE IP ban on [${safeIp}] for recovery login.`,
+          `SUPER_ADMIN ${user.employeeCode} authenticated through temporary AUTH_BRUTE_FORCE IP ban on [${safeIp}] for recovery login.`,
         );
       } else {
-        throw new HttpException(
-          {
-            statusCode: HttpStatus.TOO_MANY_REQUESTS,
-            error: 'WafIpBanned',
-            message: `Melayurveda WAF: Your IP [${safeIp}] is temporarily banned: ${ipBan.reason}. Retry in ${ipBan.remainingSeconds || 0} seconds.`,
-          },
-          HttpStatus.TOO_MANY_REQUESTS,
-        );
+        await this.runDummyPasswordVerify(dto.password);
+        throwTemporaryIpBan();
       }
     }
 
-    if (!user) {
-      this.logger.warn(`Failed login attempt for nonexistent user: ${normalizedEmail} from ${safeIp}`);
+    if (!user || !user.isActive) {
+      // Constant-cost dummy Argon2id check eliminates timing side-channels & account enumeration
+      await this.runDummyPasswordVerify(dto.password);
+      this.logger.warn(
+        !user
+          ? `Failed login attempt for nonexistent user: ${normalizedEmail} from ${safeIp}`
+          : `Login rejected: inactive employee account ${user.employeeCode} from ${safeIp}`,
+      );
       const wafBan = this.wafService.recordFailedAuth(safeIp, 'INVALID_CREDENTIALS');
       if (wafBan.isBanned) {
         throw new HttpException(
@@ -152,11 +202,6 @@ export class AuthService {
           HttpStatus.TOO_MANY_REQUESTS,
         );
       }
-      throw new UnauthorizedException('Invalid email or password');
-    }
-
-    if (!user.isActive) {
-      this.logger.warn(`Login rejected: inactive employee account ${user.employeeCode}`);
       throw new UnauthorizedException('Invalid email or password');
     }
 
@@ -185,7 +230,9 @@ export class AuthService {
       );
     }
 
-    const isPasswordValid = await verifyPassword(user.passwordHash, dto.password);
+    const isPasswordValid = passwordAlreadyVerified
+      ? true
+      : await verifyPassword(user.passwordHash, dto.password);
     if (!isPasswordValid) {
       // Decay old lockout cycles after 24h without failures to prevent permanent 24h lockout DoS
       const lastFailMs = user.lastFailedLoginAt ? new Date(user.lastFailedLoginAt).getTime() : 0;
@@ -269,21 +316,12 @@ export class AuthService {
         );
       }
 
-      const remainingAttempts = Math.max(0, 5 - newFailedAttempts);
       this.logger.warn(
         `Failed password attempt ${newFailedAttempts}/5 for user ${user.employeeCode} from ${safeIp}`,
       );
 
-      throw new HttpException(
-        {
-          statusCode: HttpStatus.UNAUTHORIZED,
-          error: 'InvalidCredentials',
-          message: `Invalid email or password. You have ${remainingAttempts} attempt(s) remaining before temporary lockout.`,
-          remainingAttempts,
-          failedAttempts: newFailedAttempts,
-        },
-        HttpStatus.UNAUTHORIZED,
-      );
+      // SECURITY: Uniform 401 message prevents unauthenticated account enumeration
+      throw new UnauthorizedException('Invalid email or password');
     }
 
     // Real-time Location-Based Login (Geofence) Check — strictly AFTER password succeeds so
@@ -330,10 +368,63 @@ export class AuthService {
           },
         };
       } else if (!isValidCoordinate(geofenceConfig.latitude, geofenceConfig.longitude)) {
-        this.logger.warn(
-          `Geofence is enabled but office coordinates are invalid/missing; allowing ${user.employeeCode} fail-safe login.`,
+        // FAIL CLOSED for non-exempt staff when geofence is enabled with invalid/missing office coordinates
+        this.logger.error(
+          `Geofence is enabled but office coordinates are invalid/missing; blocking non-exempt user ${user.employeeCode}.`,
+        );
+        throw new HttpException(
+          {
+            statusCode: HttpStatus.FORBIDDEN,
+            error: 'GeofenceConfigurationInvalid',
+            message:
+              'Location-based login is active, but office coordinates are not configured. Contact Super Admin.',
+            officeName,
+          },
+          HttpStatus.FORBIDDEN,
         );
       } else {
+        // Optional Trusted Office IP Enforcement (Option A): prevents remote browser GPS spoofing from outside office Wi-Fi
+        const requireOfficeIp = Boolean((geofenceConfig as any).requireOfficeIp);
+        if (
+          requireOfficeIp &&
+          typeof this.wafService.isIpWhitelisted === 'function' &&
+          !this.wafService.isIpWhitelisted(safeIp)
+        ) {
+          try {
+            if (this.prisma.auditLog?.create) {
+              await this.prisma.auditLog.create({
+                data: {
+                  userId: user.id,
+                  action: 'LOGIN_GEOFENCE_BLOCKED',
+                  entityType: 'LoginGeofence',
+                  entityId: geofenceConfig.id,
+                  ipAddress: safeIp,
+                  newState: {
+                    employeeCode: user.employeeCode,
+                    role: user.role,
+                    verdict: 'UNTRUSTED_OFFICE_IP',
+                    officeName,
+                    requireOfficeIp: true,
+                    sourceIp: safeIp,
+                  },
+                },
+              });
+            }
+          } catch (auditErr: any) {
+            this.logger.warn(`Could not write geofence IP block audit log: ${auditErr.message}`);
+          }
+          throw new HttpException(
+            {
+              statusCode: HttpStatus.FORBIDDEN,
+              error: 'GeofenceUntrustedNetwork',
+              message:
+                'Login blocked: You must be connected to an authorized office network IP in addition to location verification.',
+              officeName,
+            },
+            HttpStatus.FORBIDDEN,
+          );
+        }
+
         const evaluation = evaluateGeofenceAccess({
           officeLatitude: geofenceConfig.latitude as number,
           officeLongitude: geofenceConfig.longitude as number,
@@ -345,6 +436,7 @@ export class AuthService {
         });
 
         if (!evaluation.allowed) {
+          const exceededGeoLimit = this.recordGeofenceFailure(user.id);
           try {
             if (this.prisma.auditLog?.create) {
               await this.prisma.auditLog.create({
@@ -374,6 +466,18 @@ export class AuthService {
             this.logger.warn(`Could not write geofence block audit log: ${auditErr.message}`);
           }
 
+          if (exceededGeoLimit) {
+            throw new HttpException(
+              {
+                statusCode: HttpStatus.TOO_MANY_REQUESTS,
+                error: 'GeofenceRateLimited',
+                message:
+                  'Too many failed location verification attempts. Please wait 15 minutes before trying again.',
+              },
+              HttpStatus.TOO_MANY_REQUESTS,
+            );
+          }
+
           if (evaluation.verdict === 'MISSING_LOCATION' || evaluation.verdict === 'INVALID_COORDINATES') {
             const locHint =
               dto.locationError === 'PERMISSION_DENIED'
@@ -401,16 +505,18 @@ export class AuthService {
 
           if (evaluation.verdict === 'LOW_ACCURACY') {
             this.logger.warn(
-              `Geofence login blocked (LOW_ACCURACY: ±${evaluation.accuracyMeters}m > ${evaluation.maxAccuracyMeters}m) for ${user.employeeCode}`,
+              `Geofence login blocked (LOW_ACCURACY: ±${evaluation.accuracyMeters ?? 'missing'}m > ${evaluation.maxAccuracyMeters}m) for ${user.employeeCode}`,
             );
             throw new HttpException(
               {
                 statusCode: HttpStatus.FORBIDDEN,
                 error: 'GeofenceLowAccuracy',
-                message: `Your device GPS accuracy (±${Math.round(evaluation.accuracyMeters || 0)}m) is too coarse (maximum allowed: ±${evaluation.maxAccuracyMeters}m). Please enable precise GPS/Location and retry.`,
+                message:
+                  evaluation.accuracyMeters === null
+                    ? `Precise device GPS accuracy telemetry is required (maximum allowed: ±${evaluation.maxAccuracyMeters}m). Please enable precise GPS/Location and retry.`
+                    : `Your device GPS accuracy (±${Math.round(evaluation.accuracyMeters)}m) is too coarse (maximum allowed: ±${evaluation.maxAccuracyMeters}m). Please enable precise GPS/Location and retry.`,
                 officeName,
                 radiusMeters: evaluation.radiusMeters,
-                distanceMeters: evaluation.distanceMeters,
                 accuracyMeters: evaluation.accuracyMeters,
                 maxAccuracyMeters: evaluation.maxAccuracyMeters,
               },
@@ -418,13 +524,8 @@ export class AuthService {
             );
           }
 
-          const distLabel =
-            evaluation.distanceMeters !== null
-              ? evaluation.distanceMeters >= 1000
-                ? `${(evaluation.distanceMeters / 1000).toFixed(2)} km (${Math.round(evaluation.distanceMeters)}m)`
-                : `${Math.round(evaluation.distanceMeters)}m`
-              : 'unknown distance';
-
+          // SECURITY: Keep exact distanceMeters strictly in server logs/audit logs — NEVER return it in 403 body
+          // so attackers cannot trilaterate secret office coordinates using 3 probe requests!
           this.logger.warn(
             `Geofence login blocked (OUTSIDE_RADIUS: ${evaluation.distanceMeters}m > ${evaluation.radiusMeters}m) for ${user.employeeCode} from ${safeIp}`,
           );
@@ -433,16 +534,15 @@ export class AuthService {
             {
               statusCode: HttpStatus.FORBIDDEN,
               error: 'GeofenceOutsideRadius',
-              message: `Login blocked: You are ${distLabel} away from ${officeName} (allowed radius: ${evaluation.radiusMeters}m).`,
+              message: `Login blocked: You are outside the authorized ${officeName} zone (allowed radius: ${evaluation.radiusMeters}m).`,
               officeName,
-              distanceMeters: evaluation.distanceMeters,
               radiusMeters: evaluation.radiusMeters,
-              accuracyMeters: evaluation.accuracyMeters,
             },
             HttpStatus.FORBIDDEN,
           );
         }
 
+        this.geofenceFailures.delete(user.id);
         geofenceAuditPayload = {
           action: 'LOGIN_GEOFENCE_ALLOWED',
           data: {
@@ -459,12 +559,13 @@ export class AuthService {
       }
     }
 
-    // Generate short-lived JWT Access Token (15m)
+    // Generate short-lived JWT Access Token (15m) with tokenVersion for instant revocation
     const payload = {
       sub: user.id,
       email: user.email,
       role: user.role,
       employeeCode: user.employeeCode,
+      tv: (user as any).tokenVersion ?? 0,
     };
     const accessToken = this.jwtService.sign(payload);
 
@@ -579,7 +680,7 @@ export class AuthService {
       throw new UnauthorizedException('Invalid refresh token');
     }
 
-    // THEFT DETECTION: If a previously revoked token is reused, revoke ALL tokens & active sessions for this user!
+    // THEFT DETECTION: If a previously revoked token is reused, revoke ALL tokens, sessions & active JWTs immediately!
     if (tokenRecord.isRevoked) {
       this.logger.error(
         `SECURITY ALERT: Reused revoked refresh token detected for user ${tokenRecord.user.employeeCode}. Revoking all sessions!`,
@@ -588,6 +689,14 @@ export class AuthService {
         where: { userId: tokenRecord.userId },
         data: { isRevoked: true },
       });
+      if (this.prisma.user?.update) {
+        await this.prisma.user
+          .update({
+            where: { id: tokenRecord.userId },
+            data: { tokenVersion: { increment: 1 } } as any,
+          })
+          .catch(() => {});
+      }
       if (this.prisma.userSession?.updateMany) {
         await this.prisma.userSession
           .updateMany({
@@ -607,6 +716,43 @@ export class AuthService {
 
     if (!tokenRecord.user.isActive) {
       throw new UnauthorizedException('Account is inactive.');
+    }
+
+    // GEOFENCE REFRESH ENFORCEMENT: prevent infinite remote sliding sessions when geofence is enabled
+    const activeGeoConfig = this.prisma.loginGeofenceConfig?.findFirst
+      ? await this.prisma.loginGeofenceConfig.findFirst({ orderBy: { updatedAt: 'desc' } })
+      : null;
+
+    if (activeGeoConfig?.isEnabled) {
+      const isExemptFromGeo =
+        tokenRecord.user.role === RoleType.SUPER_ADMIN ||
+        Boolean((tokenRecord.user as any).geofenceExempt);
+
+      if (!isExemptFromGeo) {
+        if (
+          Boolean((activeGeoConfig as any).requireOfficeIp) &&
+          typeof this.wafService.isIpWhitelisted === 'function' &&
+          !this.wafService.isIpWhitelisted(safeIp)
+        ) {
+          res.clearCookie('refreshToken', clearOpts);
+          throw new UnauthorizedException(
+            'Session refresh requires an authorized office network IP. Please sign in again from the office.',
+          );
+        }
+
+        const lastLoginTs = tokenRecord.user.lastLoginAt
+          ? new Date(tokenRecord.user.lastLoginAt).getTime()
+          : 0;
+        if (lastLoginTs > 0 && Date.now() - lastLoginTs > GEOFENCE_MAX_SESSION_AGE_MS) {
+          await this.prisma.refreshToken
+            .updateMany({ where: { id: tokenRecord.id }, data: { isRevoked: true } })
+            .catch(() => {});
+          res.clearCookie('refreshToken', clearOpts);
+          throw new UnauthorizedException(
+            'Office shift session expired (12h limit while geofence is active). Please sign in again to re-verify your location.',
+          );
+        }
+      }
     }
 
     // ATOMIC ROTATION: Prevent concurrent token-cloning races using conditional updateMany
@@ -640,12 +786,13 @@ export class AuthService {
       }
     });
 
-    // Issue new access token
+    // Issue new access token with current tokenVersion
     const payload = {
       sub: tokenRecord.user.id,
       email: tokenRecord.user.email,
       role: tokenRecord.user.role,
       employeeCode: tokenRecord.user.employeeCode,
+      tv: (tokenRecord.user as any).tokenVersion ?? 0,
     };
     const newAccessToken = this.jwtService.sign(payload);
 
@@ -656,7 +803,7 @@ export class AuthService {
   }
 
   /**
-   * Explicit session logout, session deactivation, and cookie clearing
+   * Explicit session logout, immediate JWT revocation via tokenVersion++, session deactivation, and cookie clearing
    */
   async logout(userId: string, rawToken: string | undefined, res: Response): Promise<{ message: string }> {
     if (rawToken) {
@@ -665,6 +812,23 @@ export class AuthService {
         .update({
           where: { tokenHash: hashedToken },
           data: { isRevoked: true },
+        })
+        .catch(() => {});
+    } else if (this.prisma.refreshToken?.updateMany) {
+      await this.prisma.refreshToken
+        .updateMany({
+          where: { userId, isRevoked: false },
+          data: { isRevoked: true },
+        })
+        .catch(() => {});
+    }
+
+    // Immediately invalidate all outstanding stateless JWT access tokens for this user
+    if (this.prisma.user?.update) {
+      await this.prisma.user
+        .update({
+          where: { id: userId },
+          data: { tokenVersion: { increment: 1 } } as any,
         })
         .catch(() => {});
     }
@@ -679,7 +843,7 @@ export class AuthService {
     }
 
     res.clearCookie('refreshToken', this.getRefreshCookieOptions());
-    this.logger.log(`User ${userId} logged out.`);
+    this.logger.log(`User ${userId} logged out (access tokens immediately revoked).`);
     return { message: 'Logged out successfully' };
   }
 
@@ -728,6 +892,7 @@ export class AuthService {
       enabled,
       officeName: config?.officeName || 'Melayurveda Head Office',
       radiusMeters: config?.radiusMeters || 100,
+      requireOfficeIp: Boolean((config as any)?.requireOfficeIp),
     };
   }
 
@@ -748,7 +913,8 @@ export class AuthService {
           longitude: null,
           radiusMeters: 100,
           maxAccuracyMeters: 0,
-        },
+          requireOfficeIp: false,
+        } as any,
       });
     }
 
@@ -817,6 +983,10 @@ export class AuthService {
       dto.officeName?.trim() || existing?.officeName || 'Melayurveda Head Office — Ahmedabad';
     const nextRadius = dto.radiusMeters ?? existing?.radiusMeters ?? 100;
     const nextMaxAccuracy = dto.maxAccuracyMeters ?? existing?.maxAccuracyMeters ?? 0;
+    const nextRequireOfficeIp =
+      dto.requireOfficeIp !== undefined
+        ? dto.requireOfficeIp
+        : Boolean((existing as any)?.requireOfficeIp);
 
     if (dto.isEnabled && !isValidCoordinate(nextLat, nextLng)) {
       throw new BadRequestException(
@@ -840,8 +1010,9 @@ export class AuthService {
             longitude: nextLng,
             radiusMeters: nextRadius,
             maxAccuracyMeters: nextMaxAccuracy,
+            requireOfficeIp: nextRequireOfficeIp,
             updatedById: actorId,
-          },
+          } as any,
         })
       : await this.prisma.loginGeofenceConfig.create({
           data: {
@@ -851,8 +1022,9 @@ export class AuthService {
             longitude: nextLng,
             radiusMeters: nextRadius,
             maxAccuracyMeters: nextMaxAccuracy,
+            requireOfficeIp: nextRequireOfficeIp,
             updatedById: actorId,
-          },
+          } as any,
         });
 
     try {

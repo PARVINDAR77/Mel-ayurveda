@@ -13,6 +13,11 @@ import { LeadQueryDto } from './dto/lead-query.dto';
 import { BulkImportLeadsDto } from './dto/bulk-import-leads.dto';
 import { sanitizeLeadForSalesperson, formatLeadForAdmin } from './dto/lead-projections';
 import { getIstDateKey } from '../../common/utils/ist-date.util';
+import {
+  canAccessAllLeads,
+  canInspectClinicalLead,
+  canViewLeadSources,
+} from '../../common/utils/rbac.util';
 
 @Injectable()
 export class LeadsService {
@@ -70,7 +75,10 @@ export class LeadsService {
    * Deduplication Check: Look up active lead with same phone number within 30 days.
    * For SALESPERSON, masks cross-rep customer/owner details to prevent duplicate-probe PII leakage.
    */
-  async checkDuplicate(phone: string, user?: { id: string; role: RoleType | string }) {
+  async checkDuplicate(
+    phone: string,
+    user?: { id: string; role: RoleType | string; extraPermissions?: string[] },
+  ) {
     const normalized = this.normalizePhoneNumber(phone);
     if (!normalized || normalized.length < 7) {
       return {
@@ -95,10 +103,11 @@ export class LeadsService {
     });
 
     const isOtherRepLead =
-      user?.role === RoleType.SALESPERSON &&
+      Boolean(user) &&
+      !canAccessAllLeads(user) &&
       existing &&
       existing.assignedToId &&
-      existing.assignedToId !== user.id;
+      existing.assignedToId !== user!.id;
 
     return {
       isDuplicate: !!existing,
@@ -126,7 +135,12 @@ export class LeadsService {
   /**
    * Create Manual Lead with creator session attribution & deduplication check
    */
-  async createManualLead(dto: CreateManualLeadDto, creatorId: string, creatorRole?: RoleType) {
+  async createManualLead(
+    dto: CreateManualLeadDto,
+    creatorId: string,
+    creatorRole?: RoleType,
+    extraPermissions?: string[],
+  ) {
     const normalizedPhone = this.normalizePhoneNumber(dto.phoneNumber);
 
     // Duplicate check
@@ -137,14 +151,16 @@ export class LeadsService {
 
     const creator = await this.prisma.user.findUnique({ where: { id: creatorId } });
     const effectiveRole = creatorRole || (creator?.role as RoleType | undefined);
-    const isSalespersonCreator = effectiveRole === RoleType.SALESPERSON;
+    const effectiveExtraPerms = extraPermissions ?? (creator as any)?.extraPermissions ?? [];
+    const allowAllLeadAccess = canAccessAllLeads(effectiveRole, effectiveExtraPerms);
+    const allowLeadSources = canViewLeadSources(effectiveRole, effectiveExtraPerms);
 
     let assignedToId: string | null = null;
     let assignedAt: Date | null = null;
     let initialStatus: LeadStatus = LeadStatus.NEW;
 
-    if (isSalespersonCreator) {
-      // SECURITY: Salespersons cannot spoof assignToEmployeeId to dump leads onto another rep's desk
+    if (!allowAllLeadAccess) {
+      // SECURITY: Non-privileged staff cannot spoof assignToEmployeeId to dump leads onto another rep's desk
       assignedToId = creatorId;
       assignedAt = new Date();
       initialStatus = LeadStatus.ASSIGNED;
@@ -345,21 +361,29 @@ export class LeadsService {
     }
 
     this.logger.log(`Manual Lead ${newLead.leadCode} created by user ${creatorId}. Status: ${newLead.status}`);
-    return isSalespersonCreator ? sanitizeLeadForSalesperson(newLead) : formatLeadForAdmin(newLead);
+    return allowLeadSources ? formatLeadForAdmin(newLead) : sanitizeLeadForSalesperson(newLead);
   }
 
   /**
-   * Retrieves leads with strict role-based Lead Source Privacy
+   * Retrieves leads with strict positive-allowlist Lead Source Privacy & ownership scoping
    */
-  async findAll(query: LeadQueryDto, userRole: RoleType, currentUserId: string) {
+  async findAll(
+    query: LeadQueryDto,
+    userRole: RoleType,
+    currentUserId: string,
+    extraPermissions?: string[],
+  ) {
     const page = Math.max(1, Number(query.page) || 1);
     const limit = Math.max(1, Math.min(100, Number(query.limit) || 20));
     const skip = (page - 1) * limit;
 
+    const allowAllLeadAccess = canAccessAllLeads(userRole, extraPermissions);
+    const allowLeadSources = canViewLeadSources(userRole, extraPermissions);
+
     const where: any = {};
 
-    // STRICT INVARIANT: Salesperson can ONLY see their own assigned leads!
-    if (userRole === RoleType.SALESPERSON) {
+    // STRICT INVARIANT: Only SUPER_ADMIN, MANAGEMENT, or LEAD_DISTRIBUTION may view other consultants' leads
+    if (!allowAllLeadAccess) {
       where.assignedToId = currentUserId;
     } else if (query.assignedToId) {
       where.assignedToId = query.assignedToId;
@@ -373,8 +397,8 @@ export class LeadsService {
       where.priority = query.priority;
     }
 
-    // Only Admin & Management can filter by sourceType
-    if (query.sourceType && userRole !== RoleType.SALESPERSON) {
+    // Only Admin, Management, or LEAD_SOURCES_ADS can filter by sourceType
+    if (query.sourceType && allowLeadSources) {
       where.sourceType = query.sourceType;
     }
 
@@ -403,8 +427,8 @@ export class LeadsService {
           assignedTo: {
             select: { id: true, employeeCode: true, firstName: true, lastName: true },
           },
-          source: userRole !== RoleType.SALESPERSON,
-          createdBy: userRole !== RoleType.SALESPERSON
+          source: allowLeadSources,
+          createdBy: allowLeadSources
             ? { select: { id: true, employeeCode: true, firstName: true, lastName: true } }
             : false,
           callLogs: {
@@ -592,11 +616,11 @@ export class LeadsService {
       }
     }
 
-    // STRICT INVARIANT: Sanitize response for Salesperson (quarantine marketing sources)
+    // STRICT INVARIANT: Quarantine marketing sources unless positive allowlist grants LEAD_SOURCES_ADS
     const formattedData = enrichedLeads.map((lead) =>
-      userRole === RoleType.SALESPERSON
-        ? sanitizeLeadForSalesperson(lead)
-        : formatLeadForAdmin(lead),
+      allowLeadSources
+        ? formatLeadForAdmin(lead)
+        : sanitizeLeadForSalesperson(lead),
     );
 
     return {
@@ -611,17 +635,25 @@ export class LeadsService {
   }
 
   /**
-   * Retrieves single lead by ID with strict Anti-IDOR ownership validation
+   * Retrieves single lead by ID with strict positive-allowlist Anti-IDOR & source masking
    */
-  async findById(id: string, userRole: RoleType, currentUserId: string) {
+  async findById(
+    id: string,
+    userRole: RoleType,
+    currentUserId: string,
+    extraPermissions?: string[],
+  ) {
+    const allowLeadSources = canViewLeadSources(userRole, extraPermissions);
+    const allowClinicalRead = canInspectClinicalLead(userRole, extraPermissions);
+
     const lead = await this.prisma.lead.findUnique({
       where: { id },
       include: {
         assignedTo: {
           select: { id: true, employeeCode: true, firstName: true, lastName: true, phoneNumber: true },
         },
-        source: userRole !== RoleType.SALESPERSON,
-        createdBy: userRole !== RoleType.SALESPERSON
+        source: allowLeadSources,
+        createdBy: allowLeadSources
           ? { select: { id: true, employeeCode: true, firstName: true, lastName: true } }
           : false,
         callLogs: {
@@ -648,31 +680,40 @@ export class LeadsService {
       throw new NotFoundException(`Lead with ID ${id} not found`);
     }
 
-    // STRICT INVARIANT (Anti-IDOR): Salesperson can only view their own assigned lead!
-    if (userRole === RoleType.SALESPERSON && lead.assignedToId !== currentUserId) {
+    // STRICT INVARIANT (Anti-IDOR): Non-clinical/non-privileged users can only view their own assigned lead
+    if (!allowClinicalRead && lead.assignedToId !== currentUserId) {
       this.logger.warn(
-        `IDOR Violation attempt: Salesperson ${currentUserId} attempted to view lead ${lead.leadCode} owned by ${lead.assignedToId}`,
+        `IDOR Violation attempt: User ${currentUserId} (${userRole}) attempted to view lead ${lead.leadCode} owned by ${lead.assignedToId}`,
       );
       throw new ForbiddenException('Access denied: You are not authorized to view this lead');
     }
 
-    // Quarantine lead source for Salesperson
-    return userRole === RoleType.SALESPERSON
-      ? sanitizeLeadForSalesperson(lead)
-      : formatLeadForAdmin(lead);
+    // Quarantine marketing sources/CPL for ALL roles except SUPER_ADMIN, MANAGEMENT, or LEAD_SOURCES_ADS
+    return allowLeadSources
+      ? formatLeadForAdmin(lead)
+      : sanitizeLeadForSalesperson(lead);
   }
 
   /**
    * Updates permitted lead details
    */
-  async updateLead(id: string, dto: UpdateLeadDto, userRole: RoleType, currentUserId: string) {
+  async updateLead(
+    id: string,
+    dto: UpdateLeadDto,
+    userRole: RoleType,
+    currentUserId: string,
+    extraPermissions?: string[],
+  ) {
     const lead = await this.prisma.lead.findUnique({ where: { id } });
     if (!lead) {
       throw new NotFoundException(`Lead with ID ${id} not found`);
     }
 
-    // Salesperson can only update their own assigned lead
-    if (userRole === RoleType.SALESPERSON && lead.assignedToId !== currentUserId) {
+    const allowAllLeadAccess = canAccessAllLeads(userRole, extraPermissions);
+    const allowLeadSources = canViewLeadSources(userRole, extraPermissions);
+
+    // Non-privileged staff can only update their own assigned lead
+    if (!allowAllLeadAccess && lead.assignedToId !== currentUserId) {
       throw new ForbiddenException('Access denied: You are not authorized to update this lead');
     }
 
@@ -692,15 +733,20 @@ export class LeadsService {
       },
     });
 
-    return userRole === RoleType.SALESPERSON
-      ? sanitizeLeadForSalesperson(updated)
-      : formatLeadForAdmin(updated);
+    return allowLeadSources
+      ? formatLeadForAdmin(updated)
+      : sanitizeLeadForSalesperson(updated);
   }
 
   /**
    * Bulk import historical leads from Excel / CSV spreadsheet
    */
-  async bulkImportLeads(dto: BulkImportLeadsDto, userRole: RoleType, currentUserId: string) {
+  async bulkImportLeads(
+    dto: BulkImportLeadsDto,
+    userRole: RoleType,
+    currentUserId: string,
+    extraPermissions?: string[],
+  ) {
     if (!dto.leads || dto.leads.length === 0) {
       return { success: true, count: 0, imported: 0, skipped: 0, errors: [] };
     }
@@ -761,9 +807,9 @@ export class LeadsService {
         // Track in map to prevent duplicate entries inside the same imported spreadsheet
         existingPhoneMap.set(phoneDigits, 'CURRENT_BATCH');
 
-        // Resolve Assigned To (SECURITY: SALESPERSON cannot spoof row.agent to assign to other reps)
+        // Resolve Assigned To (SECURITY: ONLY SUPER_ADMIN / MANAGEMENT / LEAD_DISTRIBUTION can assign to other reps)
         let assignedToId: string | null = currentUserId;
-        if (userRole !== RoleType.SALESPERSON && row.agent) {
+        if (canAccessAllLeads(userRole, extraPermissions) && row.agent) {
           const agentQuery = String(row.agent).toLowerCase();
           const matchedUser = allUsers.find(
             (u) =>

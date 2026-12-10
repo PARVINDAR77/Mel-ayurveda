@@ -118,7 +118,7 @@ export function evaluateGeofenceAccess(
     input.userLongitude as number,
   );
 
-  if (safeMaxAccuracy > 0 && safeAccuracy !== null && safeAccuracy > safeMaxAccuracy) {
+  if (safeMaxAccuracy > 0 && (safeAccuracy === null || safeAccuracy > safeMaxAccuracy)) {
     return {
       allowed: false,
       verdict: 'LOW_ACCURACY',

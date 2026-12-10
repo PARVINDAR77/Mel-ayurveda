@@ -184,7 +184,12 @@ function LoginContent() {
   });
   const [isAcquiringLocation, setIsAcquiringLocation] = useState(false);
   const [geofenceDenial, setGeofenceDenial] = useState<{
-    code: 'GeofenceLocationRequired' | 'GeofenceOutsideRadius' | 'GeofenceLowAccuracy';
+    code:
+      | 'GeofenceLocationRequired'
+      | 'GeofenceOutsideRadius'
+      | 'GeofenceLowAccuracy'
+      | 'GeofenceUntrustedNetwork'
+      | 'GeofenceConfigurationInvalid';
     message: string;
     distanceMeters?: number | null;
     radiusMeters?: number;

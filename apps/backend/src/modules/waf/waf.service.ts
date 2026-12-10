@@ -137,7 +137,7 @@ export class WafService implements OnModuleInit, OnModuleDestroy {
     if (!this.prisma?.auditLog?.findMany) return;
     try {
       const windowStart = new Date(Date.now() - WAF_CONFIG.IP_BAN_DURATION_MS);
-      const [activeAuditBans, recentUnbans, whitelistEvents] = await Promise.all([
+      const [activeAuditBans, recentUnbans, whitelistEvents, permanentBlacklistHistory] = await Promise.all([
         this.prisma.auditLog.findMany({
           where: {
             action: 'WAF_IP_BANNED',
@@ -163,6 +163,15 @@ export class WafService implements OnModuleInit, OnModuleDestroy {
           },
           orderBy: { createdAt: 'asc' },
           take: 500,
+        }),
+        // Chronological replay of permanent MANUAL_BLACKLIST bans + unbans WITHOUT 15m window cutoff
+        this.prisma.auditLog.findMany({
+          where: {
+            action: { in: ['WAF_IP_BANNED', 'WAF_IP_UNBANNED'] },
+            entityType: 'SECURITY_FIREWALL',
+          },
+          orderBy: { createdAt: 'asc' },
+          take: 1000,
         }),
       ]);
 
@@ -192,6 +201,44 @@ export class WafService implements OnModuleInit, OnModuleDestroy {
         this.failedLogins.delete(ip);
       }
 
+      // Replay permanent MANUAL_BLACKLIST history chronologically so permanent blacklists NEVER vanish after 15 minutes
+      const now = Date.now();
+      let newBansCount = 0;
+      const replayedBlacklist = new Map<string, BannedIpRecord>();
+      for (const evt of permanentBlacklistHistory || []) {
+        const targetIp = String(evt.entityId || '').trim().replace(/^::ffff:/, '');
+        if (!targetIp || this.ipWhitelist.has(targetIp)) continue;
+        if (evt.action === 'WAF_IP_UNBANNED') {
+          replayedBlacklist.delete(targetIp);
+        } else if (evt.action === 'WAF_IP_BANNED') {
+          const state = evt.newState as any;
+          if (state?.banScope === 'MANUAL_BLACKLIST') {
+            const expiresAt = state?.expiresAt
+              ? new Date(state.expiresAt)
+              : new Date(now + 100 * 365 * 24 * 60 * 60 * 1000);
+            if (expiresAt.getTime() > now) {
+              replayedBlacklist.set(targetIp, {
+                ip: targetIp,
+                bannedAt: evt.createdAt,
+                expiresAt,
+                reason: state?.reason || 'Permanently Blacklisted by Administrator',
+                banScope: 'MANUAL_BLACKLIST',
+              });
+            }
+          }
+        }
+      }
+
+      for (const [ip, rec] of replayedBlacklist.entries()) {
+        const localUnbanTs = this.unbannedAt.get(ip) || 0;
+        if (localUnbanTs >= rec.bannedAt.getTime()) continue;
+        if (!this.ipBlacklist.has(ip)) {
+          newBansCount++;
+        }
+        this.ipBlacklist.add(ip);
+        this.bannedIps.set(ip, rec);
+      }
+
       for (const unban of recentUnbans) {
         const prevTs = this.unbannedAt.get(unban.entityId) || 0;
         const ts = unban.createdAt.getTime();
@@ -200,8 +247,6 @@ export class WafService implements OnModuleInit, OnModuleDestroy {
         }
       }
 
-      const now = Date.now();
-      let newBansCount = 0;
       for (const log of activeAuditBans) {
         const state = log.newState as any;
         const ip = log.entityId;
@@ -274,6 +319,14 @@ export class WafService implements OnModuleInit, OnModuleDestroy {
     }
 
     return rawRemote.slice(0, 45) || '127.0.0.1';
+  }
+
+  /**
+   * Returns true if the normalized client IP is on the trusted Office IP Whitelist.
+   */
+  isIpWhitelisted(ip: string): boolean {
+    const cleanIp = String(ip || '').trim().replace(/^::ffff:/, '');
+    return Boolean(cleanIp) && this.ipWhitelist.has(cleanIp);
   }
 
   /**

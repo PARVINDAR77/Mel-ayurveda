@@ -13,7 +13,7 @@ import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { EmployeeQueryDto } from './dto/employee-query.dto';
 import { ToggleStatusDto } from './dto/toggle-status.dto';
-import { hashPassword } from '../../common/utils/password.util';
+import { generateSecureToken, hashPassword } from '../../common/utils/password.util';
 import { sanitizeExtraPermissions } from '../../common/constants/permissions.registry';
 
 const ROLE_CODE_PREFIX_MAP: Record<RoleType, string> = {
@@ -82,8 +82,13 @@ export class UsersService {
       throw new ConflictException(`An employee with email ${email} already exists`);
     }
 
-    // Initial password
-    const rawPassword = dto.initialPassword || dto.password || 'Melayurveda@2026';
+    // Initial password — NEVER fall back to a hardcoded default password.
+    // If omitted by Super Admin, generate a one-time cryptographic password returned once in the response.
+    const suppliedPassword = (dto.initialPassword || dto.password || '').trim();
+    const generatedTemporaryPassword = suppliedPassword
+      ? undefined
+      : `Mel!${generateSecureToken(6)}A9`;
+    const rawPassword = suppliedPassword || generatedTemporaryPassword!;
     const passwordHash = await hashPassword(rawPassword);
 
     let newUser: any;
@@ -159,7 +164,9 @@ export class UsersService {
       this.logger.warn(`Failed to dispatch employee creation notification: ${notifErr}`);
     }
 
-    return newUser;
+    return generatedTemporaryPassword
+      ? { ...newUser, generatedTemporaryPassword }
+      : newUser;
   }
 
   /**
@@ -305,6 +312,16 @@ export class UsersService {
       }
     }
 
+    const roleChanged = Boolean(dto.role && dto.role !== existing.role);
+    const nextExtraPermissions =
+      dto.extraPermissions !== undefined
+        ? sanitizeExtraPermissions(dto.extraPermissions)
+        : undefined;
+    const permissionsChanged =
+      nextExtraPermissions !== undefined &&
+      JSON.stringify([...nextExtraPermissions].sort()) !==
+        JSON.stringify([...((existing as any).extraPermissions || [])].sort());
+
     const updated = await this.prisma.$transaction(async (tx) => {
       const user = await tx.user.update({
         where: { id },
@@ -314,12 +331,13 @@ export class UsersService {
           email: dto.email?.trim().toLowerCase(),
           phoneNumber: dto.phoneNumber?.trim(),
           role: dto.role,
-          ...(dto.extraPermissions !== undefined
-            ? { extraPermissions: sanitizeExtraPermissions(dto.extraPermissions) }
+          ...(nextExtraPermissions !== undefined
+            ? { extraPermissions: nextExtraPermissions }
             : {}),
           ...(dto.geofenceExempt !== undefined ? { geofenceExempt: dto.geofenceExempt } : {}),
           isAcceptingLeads: dto.isAcceptingLeads,
-        },
+          ...(roleChanged || permissionsChanged ? { tokenVersion: { increment: 1 } } : {}),
+        } as any,
         select: {
           id: true,
           employeeCode: true,
@@ -373,7 +391,10 @@ export class UsersService {
     const updated = await this.prisma.$transaction(async (tx) => {
       const user = await tx.user.update({
         where: { id },
-        data: { isActive: dto.isActive },
+        data: {
+          isActive: dto.isActive,
+          ...(!dto.isActive ? { tokenVersion: { increment: 1 } } : {}),
+        } as any,
         select: {
           id: true,
           employeeCode: true,
@@ -435,7 +456,8 @@ export class UsersService {
           failedLoginAttempts: 0,
           lockoutUntil: null,
           lockoutCycle: 0,
-        },
+          tokenVersion: { increment: 1 },
+        } as any,
       });
 
       // Revoke all existing sessions and refresh tokens to force fresh login with new password

@@ -379,7 +379,22 @@ async function main() {
 
   if (superAdminCount === 0) {
     const adminEmail = (process.env.INITIAL_ADMIN_EMAIL || 'admin@melayurveda.com').toLowerCase();
-    const adminPass = process.env.INITIAL_ADMIN_PASSWORD || 'Melayurveda@Admin2026!';
+    const configuredAdminPass = (process.env.INITIAL_ADMIN_PASSWORD || '').trim();
+    const isProduction = process.env.NODE_ENV === 'production';
+
+    if (
+      isProduction &&
+      (!configuredAdminPass ||
+        configuredAdminPass.length < 10 ||
+        configuredAdminPass === 'Melayurveda@Admin2026!' ||
+        configuredAdminPass.startsWith('GENERATE_'))
+    ) {
+      throw new Error(
+        'FATAL SECURITY ERROR: INITIAL_ADMIN_PASSWORD (>=10 chars, non-default) must be set in .env before bootstrapping Super Admin in production.',
+      );
+    }
+
+    const adminPass = configuredAdminPass || 'Melayurveda@Admin2026!';
     const passwordHash = await hashPassword(adminPass);
     const adminUser = await prisma.user.upsert({
       where: { email: adminEmail },

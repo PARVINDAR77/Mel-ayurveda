@@ -41,6 +41,7 @@ model User {
   lockoutUntil        DateTime?       @db.Timestamptz
   lockoutCycle        Int             @default(0)
   lastFailedLoginAt   DateTime?       @db.Timestamptz
+  tokenVersion        Int             @default(0)
 
   createdAt          DateTime         @default(now()) @db.Timestamptz
   updatedAt          DateTime         @updatedAt @db.Timestamptz
@@ -1033,6 +1034,7 @@ model LoginGeofenceConfig {
   longitude         Float?
   radiusMeters      Int       @default(100)
   maxAccuracyMeters Int       @default(0)
+  requireOfficeIp   Boolean   @default(false)
   updatedById       String?   @db.Uuid
   createdAt         DateTime  @default(now()) @db.Timestamptz
   updatedAt         DateTime  @updatedAt @db.Timestamptz

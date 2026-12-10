@@ -82,10 +82,16 @@ if [ -z "${CURRENT_ADMIN_PASS}" ] || echo "${CURRENT_ADMIN_PASS}" | grep -qE '^G
 fi
 chmod 600 .env 2>/dev/null || true
 
-# 4. Make scripts executable
+# 4. Preserve HTTPS SSL Nginx config automatically when Let's Encrypt cert exists
+if [ -f "/etc/letsencrypt/live/melayurveda.cloud/fullchain.pem" ]; then
+    upsert_env_key "NGINX_CONF_FILE" "./docker/nginx/nginx-ssl.conf"
+    echo "🔒 Detected existing SSL certificate — pinning NGINX_CONF_FILE=./docker/nginx/nginx-ssl.conf"
+fi
+
+# 5. Make scripts executable
 chmod +x docker/backend-entrypoint.sh setup-ssl.sh fix-all.sh scripts/*.sh 2>/dev/null || true
 
-# 5. Build and launch multi-container stack
+# 6. Build and launch multi-container stack
 echo "🚀 Building and starting Melayurveda CRM containers..."
 docker compose -f docker-compose.prod.yml down --remove-orphans 2>/dev/null || true
 docker compose -f docker-compose.prod.yml up -d --build

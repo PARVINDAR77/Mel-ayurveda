@@ -188,10 +188,13 @@ export default function EmployeesAdminPage() {
 
       const res = await apiClient.post('/employees', payload);
       const extraCount = payload.extraPermissions.length;
+      const tempPassNotice = res.data?.generatedTemporaryPassword
+        ? ` | One-time temporary password: ${res.data.generatedTemporaryPassword}`
+        : '';
       setSuccessMsg(
         `Employee ${res.data.firstName} ${res.data.lastName} created with ID: ${res.data.employeeCode}${
           extraCount > 0 ? ` (+${extraCount} extra custom right${extraCount > 1 ? 's' : ''})` : ''
-        }`,
+        }${tempPassNotice}`,
       );
       setIsAddModalOpen(false);
       setFormData({
@@ -996,7 +999,7 @@ export default function EmployeesAdminPage() {
             type="password"
             value={formData.password}
             onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-            placeholder="Minimum 8 characters with upper, lower, symbol"
+            placeholder="Minimum 10 characters with upper, lower, number, symbol"
             leftIcon={<Lock className="h-4 w-4" />}
             required
           />
@@ -1196,7 +1199,7 @@ export default function EmployeesAdminPage() {
             type="password"
             value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)}
-            placeholder="Enter new strong password"
+            placeholder="Min 10 chars: uppercase, lowercase, number & symbol"
             leftIcon={<KeyRound className="h-4 w-4" />}
             required
           />

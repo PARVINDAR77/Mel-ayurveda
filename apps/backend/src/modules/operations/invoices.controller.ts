@@ -3,6 +3,7 @@ import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagg
 import { InvoicesService } from './invoices.service';
 import {
   CancelBillingOrderDto,
+  GenerateBulkInvoicesDto,
   GenerateInvoiceWithGstDto,
   UpdateGstConfigDto,
 } from './dto/gst-config.dto';
@@ -49,9 +50,6 @@ export class InvoicesController {
     RoleType.SUPER_ADMIN,
     RoleType.MANAGEMENT,
     RoleType.BILLING_EXECUTIVE,
-    RoleType.SALESPERSON,
-    RoleType.APPROVAL_OFFICER,
-    RoleType.FOLLOWUP_EXECUTIVE,
   )
   @ApiOperation({ summary: 'Retrieve confirmed formulation orders awaiting GST tax billing' })
   @ApiResponse({ status: 200, description: 'Billing queue returned' })
@@ -76,9 +74,6 @@ export class InvoicesController {
     RoleType.SUPER_ADMIN,
     RoleType.MANAGEMENT,
     RoleType.BILLING_EXECUTIVE,
-    RoleType.SALESPERSON,
-    RoleType.APPROVAL_OFFICER,
-    RoleType.FOLLOWUP_EXECUTIVE,
   )
   @ApiOperation({ summary: 'KPI metrics for the Billing Workspace' })
   @ApiResponse({ status: 200, description: 'Billing KPI metrics returned' })
@@ -94,10 +89,10 @@ export class InvoicesController {
   })
   @ApiResponse({ status: 201, description: 'Bulk invoices & shipping labels generated' })
   async generateBulkInvoices(
-    @Body('orderIds') orderIds: string[],
+    @Body() dto: GenerateBulkInvoicesDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.invoicesService.generateBulkInvoices(orderIds, user);
+    return this.invoicesService.generateBulkInvoices(dto.orderIds, user);
   }
 
   @Post('generate/:orderId')

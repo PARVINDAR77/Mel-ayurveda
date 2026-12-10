@@ -204,17 +204,22 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4100/api/v1';
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let consecutiveErrors = 0;
+    let isCancelled = false;
 
-    const connectEventSource = (overrideToken?: string | null) => {
+    const connectEventSource = async () => {
       if (eventSourceRef.current) {
         eventSourceRef.current.close();
         eventSourceRef.current = null;
       }
-      const token = overrideToken ?? getAccessToken();
-      if (!token || typeof window === 'undefined' || !window.EventSource) return;
+      if (isCancelled || !getAccessToken() || typeof window === 'undefined' || !window.EventSource) return;
 
       try {
-        const streamUrl = `${apiUrl}/notifications/stream?token=${encodeURIComponent(token)}`;
+        // Exchange Bearer token via POST for a 30-second single-use SSE ticket (never put reusable JWTs in URLs)
+        const ticketRes = await apiClient.post('/notifications/stream-ticket');
+        const ticket = ticketRes.data?.ticket;
+        if (isCancelled || !ticket) return;
+
+        const streamUrl = `${apiUrl}/notifications/stream?ticket=${encodeURIComponent(ticket)}`;
         const es = new EventSource(streamUrl);
         eventSourceRef.current = es;
 
@@ -261,30 +266,37 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
         };
 
         es.onerror = () => {
-          // Close stale EventSource (e.g. expired 15m JWT) and retry cleanly with latest token using bounded backoff
+          // Close stale EventSource and request a fresh single-use SSE ticket with bounded backoff
           es.close();
           if (eventSourceRef.current === es) {
             eventSourceRef.current = null;
           }
+          if (isCancelled) return;
           consecutiveErrors += 1;
           const delayMs = Math.min(30_000, 3000 * Math.pow(2, Math.min(consecutiveErrors - 1, 3)));
           if (reconnectTimer) clearTimeout(reconnectTimer);
           reconnectTimer = setTimeout(() => {
-            connectEventSource(getAccessToken());
+            void connectEventSource();
           }, delayMs);
         };
       } catch {
-        // SSE not supported or blocked
+        // SSE not supported, ticket expired, or transient network hiccup — retry with bounded backoff
+        if (isCancelled) return;
+        consecutiveErrors += 1;
+        const delayMs = Math.min(30_000, 3000 * Math.pow(2, Math.min(consecutiveErrors - 1, 3)));
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(() => {
+          void connectEventSource();
+        }, delayMs);
       }
     };
 
-    connectEventSource();
+    void connectEventSource();
 
-    const handleTokenRefreshed = (ev: Event) => {
-      const freshToken = (ev as CustomEvent)?.detail?.token || getAccessToken();
-      if (freshToken) {
+    const handleTokenRefreshed = () => {
+      if (getAccessToken() && !eventSourceRef.current) {
         if (reconnectTimer) clearTimeout(reconnectTimer);
-        connectEventSource(freshToken);
+        void connectEventSource();
       }
     };
     window.addEventListener('melayurveda:token-refreshed', handleTokenRefreshed);
@@ -295,6 +307,7 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
     }, 12000);
 
     return () => {
+      isCancelled = true;
       window.removeEventListener('melayurveda:token-refreshed', handleTokenRefreshed);
       clearInterval(pollInterval);
       if (reconnectTimer) clearTimeout(reconnectTimer);

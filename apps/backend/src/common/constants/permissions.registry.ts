@@ -54,7 +54,7 @@ export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
       { prefix: '/calling' },
       { prefix: '/follow-ups' },
       { prefix: '/products', methods: ['GET'] },
-      { prefix: '/orders', methods: ['GET', 'POST', 'PATCH'], excludeSubpaths: ['/confirm', '/decide', '/cancel'] },
+      { prefix: '/orders', methods: ['GET', 'POST', 'PATCH'], excludeSubpaths: ['/confirm', '/decide', '/cancel', '/bulk-import'] },
       { prefix: '/analytics/dashboard/sales', methods: ['GET'] },
     ],
   },
@@ -90,7 +90,7 @@ export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
     apiRules: [
       { prefix: '/customer-followups', excludeSubpaths: ['/batch', '/all'] },
       { prefix: '/products', methods: ['GET'] },
-      { prefix: '/orders', methods: ['GET', 'POST'], excludeSubpaths: ['/confirm', '/decide', '/cancel'] },
+      { prefix: '/orders', methods: ['GET', 'POST'], excludeSubpaths: ['/confirm', '/decide', '/cancel', '/bulk-import'] },
     ],
   },
   {
@@ -146,7 +146,7 @@ export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
     description: 'View, edit, and manage formulation orders',
     apiPrefixes: ['/orders', '/products', '/customers'],
     apiRules: [
-      { prefix: '/orders' },
+      { prefix: '/orders', methods: ['GET', 'POST', 'PATCH'], excludeSubpaths: ['/confirm', '/decide', '/cancel', '/bulk-import'] },
       { prefix: '/products', methods: ['GET'] },
       { prefix: '/customers', methods: ['GET'] },
     ],
@@ -369,6 +369,8 @@ export function hasApiPermission(
     cleanPath.startsWith('/waf/') ||
     cleanPath === '/employees' ||
     cleanPath.startsWith('/employees/') ||
+    cleanPath === '/roles' ||
+    cleanPath.startsWith('/roles/') ||
     cleanPath.startsWith('/auth/geofence-config') ||
     (cleanPath.startsWith('/users') && !cleanPath.startsWith('/users/salespersons'))
   ) {

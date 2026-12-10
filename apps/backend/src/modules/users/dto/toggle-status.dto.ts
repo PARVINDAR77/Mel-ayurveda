@@ -1,4 +1,4 @@
-import { IsBoolean, IsNotEmpty, IsOptional, IsString, MinLength } from 'class-validator';
+import { IsBoolean, IsNotEmpty, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class ToggleStatusDto {
@@ -10,19 +10,28 @@ export class ToggleStatusDto {
   @ApiPropertyOptional({ example: 'Employee on extended medical leave' })
   @IsOptional()
   @IsString()
+  @MaxLength(500)
   reason?: string;
 }
 
 export class ResetPasswordDto {
-  @ApiPropertyOptional({ example: 'NewSuperPass2026!', description: 'New password for the employee account (min 8 chars)' })
+  @ApiPropertyOptional({ example: 'NewSuperPass2026!', description: 'New strong password for the employee account (min 10 chars)' })
   @IsOptional()
   @IsString()
-  @MinLength(8, { message: 'Password must be at least 8 characters long' })
+  @MinLength(10, { message: 'Password must be at least 10 characters long' })
+  @MaxLength(128)
+  @Matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{10,}$/, {
+    message: 'Password must include uppercase, lowercase, a number, and a special character',
+  })
   newPassword?: string;
 
-  @ApiPropertyOptional({ example: 'NewSuperPass2026!', description: 'Alias for newPassword (min 8 chars)' })
+  @ApiPropertyOptional({ example: 'NewSuperPass2026!', description: 'Alias for newPassword (min 10 chars)' })
   @IsOptional()
   @IsString()
-  @MinLength(8, { message: 'Password must be at least 8 characters long' })
+  @MinLength(10, { message: 'Password must be at least 10 characters long' })
+  @MaxLength(128)
+  @Matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{10,}$/, {
+    message: 'Password must include uppercase, lowercase, a number, and a special character',
+  })
   password?: string;
 }

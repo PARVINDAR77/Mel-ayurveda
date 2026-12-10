@@ -2,10 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { apiClient, setAccessToken, getAccessToken, refreshAuthToken, getErrorMessage } from '../lib/api-client';
-
-const USER_STORAGE_KEY = 'mel_user_profile';
-const TOKEN_STORAGE_KEY = 'mel_access_token';
+import { apiClient, clearLegacyAuthStorage, setAccessToken, getAccessToken, refreshAuthToken, getErrorMessage } from '../lib/api-client';
 
 export type RoleType =
   | 'SUPER_ADMIN'
@@ -44,7 +41,12 @@ export interface LoginResult {
   remainingSeconds?: number;
   lockoutCycle?: number;
   remainingAttempts?: number;
-  geofenceError?: 'GeofenceLocationRequired' | 'GeofenceOutsideRadius' | 'GeofenceLowAccuracy';
+  geofenceError?:
+    | 'GeofenceLocationRequired'
+    | 'GeofenceOutsideRadius'
+    | 'GeofenceLowAccuracy'
+    | 'GeofenceUntrustedNetwork'
+    | 'GeofenceConfigurationInvalid';
   distanceMeters?: number | null;
   radiusMeters?: number;
   officeName?: string;
@@ -86,26 +88,21 @@ export function getPanelRoute(role?: RoleType): string {
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  // Initialize deterministically on SSR and CSR to avoid React hydration mismatches;
-  // localStorage hydration runs safely in useEffect on mount.
+  // Strictly in-memory auth state: on page reload, silently restore session via HttpOnly refresh cookie + /auth/me
   const [user, setUser] = useState<UserProfile | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   const router = useRouter();
 
   const refreshUser = useCallback(async () => {
+    clearLegacyAuthStorage();
     let token = getAccessToken();
     if (!token) {
       try {
         token = await refreshAuthToken();
       } catch {
         setUser(null);
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.removeItem(USER_STORAGE_KEY);
-            localStorage.removeItem(TOKEN_STORAGE_KEY);
-          } catch {}
-        }
+        setAccessToken(null);
         setIsLoading(false);
         return;
       }
@@ -113,12 +110,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     if (!token) {
       setUser(null);
-      if (typeof window !== 'undefined') {
-        try {
-          localStorage.removeItem(USER_STORAGE_KEY);
-          localStorage.removeItem(TOKEN_STORAGE_KEY);
-        } catch {}
-      }
+      setAccessToken(null);
       setIsLoading(false);
       return;
     }
@@ -126,22 +118,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await apiClient.get('/auth/me');
       setUser(res.data);
-      if (typeof window !== 'undefined') {
-        try {
-          localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(res.data));
-        } catch {}
-      }
     } catch (err: any) {
       // Only clear credentials if backend explicitly reports 401 unauthorized
       if (err?.response?.status === 401) {
         setUser(null);
         setAccessToken(null);
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.removeItem(USER_STORAGE_KEY);
-            localStorage.removeItem(TOKEN_STORAGE_KEY);
-          } catch {}
-        }
       }
     } finally {
       setIsLoading(false);
@@ -149,17 +130,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    // Synchronously ensure state is populated from localStorage on client mount
-    if (typeof window !== 'undefined') {
-      try {
-        const savedUser = localStorage.getItem(USER_STORAGE_KEY);
-        const savedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
-        if (savedUser && savedToken) {
-          setUser((prev) => prev || JSON.parse(savedUser));
-          setIsLoading(false);
-        }
-      } catch {}
-    }
+    clearLegacyAuthStorage();
     refreshUser();
   }, [refreshUser]);
 
@@ -183,11 +154,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setAccessToken(accessToken);
       setUser(loggedUser);
       setIsLoading(false);
-      if (typeof window !== 'undefined') {
-        try {
-          localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(loggedUser));
-        } catch {}
-      }
 
       const targetPath = getPanelRoute(loggedUser.role);
       router.replace(targetPath);
@@ -202,7 +168,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const geoErr =
         responseData?.error === 'GeofenceLocationRequired' ||
         responseData?.error === 'GeofenceOutsideRadius' ||
-        responseData?.error === 'GeofenceLowAccuracy'
+        responseData?.error === 'GeofenceLowAccuracy' ||
+        responseData?.error === 'GeofenceUntrustedNetwork' ||
+        responseData?.error === 'GeofenceConfigurationInvalid'
           ? responseData.error
           : undefined;
 
@@ -232,12 +200,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setAccessToken(null);
       setUser(null);
-      if (typeof window !== 'undefined') {
-        try {
-          localStorage.removeItem(USER_STORAGE_KEY);
-          localStorage.removeItem(TOKEN_STORAGE_KEY);
-        } catch {}
-      }
+      clearLegacyAuthStorage();
       router.push('/login');
     }
   };

@@ -9,6 +9,7 @@ import { AnalyticsService } from './analytics.service';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { RoleType } from '@prisma/client';
+import { canViewAllSalesDashboards } from '../../common/utils/rbac.util';
 
 @ApiTags('Executive Dashboards & Analytics (Bundle 14)')
 @ApiBearerAuth()
@@ -44,11 +45,10 @@ export class AnalyticsController {
     @CurrentUser() user: any,
     @Query('salespersonId') salespersonId?: string,
   ) {
-    if (user.role === RoleType.SALESPERSON) {
-      // Anti-IDOR: Salesperson can only view their own dashboard
+    if (!canViewAllSalesDashboards(user)) {
+      // Anti-IDOR: Only SUPER_ADMIN, MANAGEMENT, or STAFF_PERFORMANCE may view another rep's dashboard
       return this.analyticsService.getSalesDashboard(user.id);
     }
-    // Admin can view specific salesperson or default to first/none
     const targetId = salespersonId || user.id;
     return this.analyticsService.getSalesDashboard(targetId);
   }

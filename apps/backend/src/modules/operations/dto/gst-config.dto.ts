@@ -1,10 +1,14 @@
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
   IsBoolean,
   IsEnum,
   IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
+  IsUUID,
   Max,
   MaxLength,
   Min,
@@ -90,4 +94,13 @@ export class CancelBillingOrderDto {
   @MinLength(3, { message: 'Please provide a valid cancellation remark (at least 3 characters).' })
   @MaxLength(500)
   reason!: string;
+}
+
+export class GenerateBulkInvoicesDto {
+  @ApiProperty({ type: [String], description: 'Array of Order UUIDs to invoice in bulk (1-100)' })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
+  @IsUUID(undefined, { each: true })
+  orderIds!: string[];
 }

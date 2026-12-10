@@ -39,6 +39,7 @@ import {
   GstModeType,
 } from '../operations/utils/gst-calculator.util';
 import { getIstDayBounds } from '../../common/utils/ist-date.util';
+import { canInspectClinicalLead } from '../../common/utils/rbac.util';
 
 @Injectable()
 export class ApprovalsService {
@@ -60,7 +61,7 @@ export class ApprovalsService {
       throw new NotFoundException(`Lead with ID ${dto.leadId} not found`);
     }
 
-    if (user.role === RoleType.SALESPERSON && lead.assignedToId !== user.id) {
+    if (!canInspectClinicalLead(user) && lead.assignedToId !== user.id) {
       throw new ForbiddenException('Access denied: You can only submit your own assigned leads for approval');
     }
 

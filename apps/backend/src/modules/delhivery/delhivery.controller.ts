@@ -9,6 +9,7 @@ import {
   Query,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { RoleType } from '@prisma/client';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser, AuthenticatedUser } from '../../common/decorators/current-user.decorator';
@@ -23,6 +24,11 @@ import {
   EditDelhiveryShipmentDto,
   RaiseDelhiveryPickupDto,
   SubmitDelhiveryNdrDto,
+  PrefetchWaybillsDto,
+  CancelDelhiveryShipmentDto,
+  LinkWebhookOrderDto,
+  SyncTrackingDto,
+  BatchShippingLabelsDto,
 } from './dto/delhivery.dto';
 
 @ApiTags('Delhivery One B2C Logistics Automation')
@@ -95,8 +101,8 @@ export class DelhiveryController {
   @Post('waybills/prefetch')
   @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
   @ApiOperation({ summary: 'Pre-fetch waybills into ERP waybill pool' })
-  async prefetchWaybills(@Body('count') count?: number) {
-    return this.delhiveryService.prefetchWaybills(Number(count) || 25);
+  async prefetchWaybills(@Body() dto: PrefetchWaybillsDto) {
+    return this.delhiveryService.prefetchWaybills(dto.count || 25);
   }
 
   // Step 4: Shipping Rate Calculator
@@ -165,9 +171,9 @@ export class DelhiveryController {
   async cancelShipment(
     @Param('shipmentId') shipmentId: string,
     @CurrentUser() user: AuthenticatedUser,
-    @Body('reason') reason?: string,
+    @Body() dto?: CancelDelhiveryShipmentDto,
   ) {
-    return this.delhiveryService.cancelShipment(shipmentId, user, reason);
+    return this.delhiveryService.cancelShipment(shipmentId, user, dto?.reason);
   }
 
   // Step 6: Live Tracking Sync, Webhook Diagnostics & Timeline
@@ -189,22 +195,26 @@ export class DelhiveryController {
   @Roles(RoleType.SUPER_ADMIN, RoleType.MANAGEMENT)
   @ApiOperation({ summary: 'Link an unmatched live Delhivery Webhook AWB to an ERP Order and replay its scan status' })
   async linkWebhookAwbToOrder(
-    @Body() body: { awb: string; orderId: string },
+    @Body() body: LinkWebhookOrderDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.delhiveryService.linkWebhookAwbToOrder(body.awb, body.orderId, user);
   }
 
   @Post('sync-tracking')
+  @Throttle({ default: { limit: 6, ttl: 60000 } })
   @Roles(
     RoleType.SUPER_ADMIN,
     RoleType.MANAGEMENT,
     RoleType.SALESPERSON,
     RoleType.BILLING_EXECUTIVE,
   )
-  @ApiOperation({ summary: 'Pull latest Delhivery tracking scans (single shipment or batch 50)' })
-  async syncTracking(@Body('shipmentId') shipmentId?: string) {
-    return this.delhiveryService.syncActiveShipments(shipmentId);
+  @ApiOperation({ summary: 'Pull latest Delhivery tracking scans (single shipment or privileged batch)' })
+  async syncTracking(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto?: SyncTrackingDto,
+  ) {
+    return this.delhiveryService.syncActiveShipments(dto?.shipmentId, user);
   }
 
   @Get('shipment/:shipmentId/scans')
@@ -239,13 +249,7 @@ export class DelhiveryController {
     summary: 'Generate batch 4-Up A4 / 4R Delhivery shipping labels for selected billed orders/invoices',
   })
   async getBatchShippingLabels(
-    @Body()
-    body: {
-      orderIds?: string[];
-      shipmentIds?: string[];
-      invoiceIds?: string[];
-      size?: '4R' | 'A4';
-    },
+    @Body() body: BatchShippingLabelsDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.delhiveryService.getBatchShippingLabels(body, user);

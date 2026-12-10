@@ -32,6 +32,7 @@ import {
   reserveOrderInventoryIdempotent,
   restockOrderInventoryIdempotent,
 } from './utils/inventory-guard.util';
+import { canViewAllInvoices } from '../../common/utils/rbac.util';
 
 @Injectable()
 export class InvoicesService {
@@ -774,8 +775,8 @@ export class InvoicesService {
     const skip = (safePage - 1) * safeLimit;
     const where: any = {};
 
-    // Anti-IDOR: Salespersons may only view invoices for orders they created
-    if (user?.role === RoleType.SALESPERSON) {
+    // Positive allowlist Anti-IDOR: Only SUPER_ADMIN, MANAGEMENT, BILLING_EXECUTIVE, or BILLING_INVOICING see all invoices
+    if (user && !canViewAllInvoices(user)) {
       where.order = { createdById: user.id };
     }
 
@@ -864,10 +865,10 @@ export class InvoicesService {
     return {
       data: invoices,
       meta: {
-        page,
-        limit,
+        page: safePage,
+        limit: safeLimit,
         total,
-        totalPages: Math.ceil(total / limit),
+        totalPages: Math.ceil(total / safeLimit),
       },
     };
   }
@@ -895,7 +896,7 @@ export class InvoicesService {
       throw new NotFoundException(`Invoice for order ID ${orderId} not found`);
     }
 
-    if (user?.role === RoleType.SALESPERSON && invoice.order?.createdById !== user.id) {
+    if (user && !canViewAllInvoices(user) && invoice.order?.createdById !== user.id) {
       throw new ForbiddenException('Access denied: You can only view invoices for your own orders');
     }
 
@@ -925,7 +926,7 @@ export class InvoicesService {
       throw new NotFoundException(`Invoice with ID ${id} not found`);
     }
 
-    if (user?.role === RoleType.SALESPERSON && invoice.order?.createdById !== user.id) {
+    if (user && !canViewAllInvoices(user) && invoice.order?.createdById !== user.id) {
       throw new ForbiddenException('Access denied: You can only view invoices for your own orders');
     }
 
@@ -948,7 +949,7 @@ export class InvoicesService {
     const where: any = {
       status: { in: [OrderStatus.CONFIRMED, OrderStatus.PROCESSING] },
       invoice: null,
-      ...(user?.role === RoleType.SALESPERSON ? { createdById: user.id } : {}),
+      ...(user && !canViewAllInvoices(user) ? { createdById: user.id } : {}),
     };
 
     if (date && date.trim()) {
@@ -978,7 +979,7 @@ export class InvoicesService {
       this.prisma.order.findMany({
         where,
         skip,
-        take: limit,
+        take: safeLimit,
         orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }, { orderNumber: 'desc' }],
         include: {
           customer: {
@@ -1025,10 +1026,10 @@ export class InvoicesService {
     return {
       data: orders,
       meta: {
-        page,
-        limit,
+        page: safePage,
+        limit: safeLimit,
         total,
-        totalPages: Math.ceil(total / limit),
+        totalPages: Math.ceil(total / safeLimit),
       },
     };
   }
