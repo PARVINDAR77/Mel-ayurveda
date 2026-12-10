@@ -4,7 +4,8 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/auth-context';
 import { getRoleDisplayName } from '../../lib/role-labels';
 import { NotificationPopover } from './notification-popover';
-import { LogOut, Menu, Clock } from 'lucide-react';
+import { MfaSettingsModal } from '../auth/mfa-settings-modal';
+import { LogOut, Menu, Clock, ShieldCheck, ShieldAlert } from 'lucide-react';
 
 interface HeaderProps {
   title?: string;
@@ -15,6 +16,7 @@ interface HeaderProps {
 export function Header({ title, headerAction, onMenuToggle }: HeaderProps) {
   const { user, logout } = useAuth();
   const [currentTime, setCurrentTime] = useState<string>('');
+  const [isMfaModalOpen, setIsMfaModalOpen] = useState(false);
 
   useEffect(() => {
     const updateTime = () => {
@@ -91,6 +93,30 @@ export function Header({ title, headerAction, onMenuToggle }: HeaderProps) {
             </span>
 
             <button
+              type="button"
+              onClick={() => setIsMfaModalOpen(true)}
+              className={`inline-flex items-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-bold uppercase tracking-wider border transition ${
+                user.totpEnabled
+                  ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/40 hover:bg-emerald-900/70'
+                  : user.role === 'SUPER_ADMIN'
+                  ? 'bg-amber-950/70 text-amber-300 border-amber-400/50 hover:bg-amber-900/70'
+                  : 'bg-slate-900/70 text-slate-300 border-slate-700 hover:bg-slate-800 hover:text-white'
+              }`}
+              title={
+                user.totpEnabled
+                  ? 'Two-Factor Authentication (2FA) Active — Click to manage'
+                  : 'Set up Two-Factor Authentication (Authenticator App 2FA)'
+              }
+            >
+              {user.totpEnabled ? (
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+              ) : (
+                <ShieldAlert className="h-3.5 w-3.5 text-amber-400" />
+              )}
+              <span className="hidden lg:inline">{user.totpEnabled ? '2FA On' : '2FA'}</span>
+            </button>
+
+            <button
               onClick={logout}
               className="rounded-xl p-2 text-slate-400 hover:bg-red-950/40 hover:text-red-400 transition"
               title="Sign Out"
@@ -100,6 +126,8 @@ export function Header({ title, headerAction, onMenuToggle }: HeaderProps) {
           </div>
         )}
       </div>
+
+      <MfaSettingsModal isOpen={isMfaModalOpen} onClose={() => setIsMfaModalOpen(false)} />
     </header>
   );
 }

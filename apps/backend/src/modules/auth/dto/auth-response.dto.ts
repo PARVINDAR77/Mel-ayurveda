@@ -34,12 +34,27 @@ export class UserSummaryDto {
 
   @ApiProperty({ example: '2026-11-20T12:00:00.000Z', nullable: true })
   lastLoginAt?: Date | null;
+
+  @ApiProperty({ example: false, required: false })
+  totpEnabled?: boolean;
 }
 
 export class LoginResponseDto {
-  @ApiProperty({ example: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...' })
-  accessToken!: string;
+  @ApiProperty({ example: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...', required: false })
+  accessToken?: string;
 
-  @ApiProperty({ type: UserSummaryDto })
-  user!: UserSummaryDto;
+  @ApiProperty({ type: UserSummaryDto, required: false })
+  user?: UserSummaryDto;
+
+  @ApiProperty({ example: false, required: false })
+  mfaRequired?: boolean;
+
+  @ApiProperty({ required: false })
+  mfaToken?: string;
+
+  @ApiProperty({ example: 300, required: false })
+  expiresInSeconds?: number;
+
+  @ApiProperty({ example: 'ad***@melayurveda.com', required: false })
+  maskedEmail?: string;
 }

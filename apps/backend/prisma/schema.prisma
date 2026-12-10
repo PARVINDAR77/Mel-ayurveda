@@ -43,6 +43,13 @@ model User {
   lastFailedLoginAt   DateTime?       @db.Timestamptz
   tokenVersion        Int             @default(0)
 
+  // Phase 4: Authenticator App Two-Factor Authentication (RFC 6238 TOTP)
+  totpEnabled         Boolean         @default(false)
+  totpSecretEncrypted String?         @db.VarChar(255)
+  totpBackupCodesHash String[]        @default([])
+  totpEnabledAt       DateTime?       @db.Timestamptz
+  totpLastUsedStep    Int?
+
   createdAt          DateTime         @default(now()) @db.Timestamptz
   updatedAt          DateTime         @updatedAt @db.Timestamptz
 

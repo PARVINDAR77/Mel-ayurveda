@@ -215,6 +215,7 @@ export class UsersService {
           role: true,
           extraPermissions: true,
           geofenceExempt: true,
+          totpEnabled: true,
           isActive: true,
           isAcceptingLeads: true,
           lastLoginAt: true,
@@ -260,6 +261,8 @@ export class UsersService {
         role: true,
         extraPermissions: true,
         geofenceExempt: true,
+        totpEnabled: true,
+        totpEnabledAt: true,
         isActive: true,
         isAcceptingLeads: true,
         lastLoginAt: true,
@@ -348,6 +351,7 @@ export class UsersService {
           role: true,
           extraPermissions: true,
           geofenceExempt: true,
+          totpEnabled: true,
           isActive: true,
           isAcceptingLeads: true,
           updatedAt: true,
@@ -526,6 +530,67 @@ export class UsersService {
     return {
       success: true,
       message: `Account for employee ${existing.employeeCode} (${existing.firstName} ${existing.lastName}) has been successfully unlocked.`,
+    };
+  }
+
+  /**
+   * Super Admin emergency recovery: Reset an employee's TOTP 2FA if they lost their Authenticator device.
+   * Blocks self-reset (Super Admin must use Account Security /auth/mfa/disable or recovery backup codes).
+   */
+  async resetUserMfa(id: string, actorId: string) {
+    if (id === actorId) {
+      throw new BadRequestException(
+        'Use Account Security (/auth/mfa/disable) with your password and backup/TOTP code to disable your own 2FA.',
+      );
+    }
+
+    const existing = await this.prisma.user.findUnique({ where: { id } });
+    if (!existing) {
+      throw new NotFoundException(`Employee with ID ${id} not found`);
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id },
+        data: {
+          totpEnabled: false,
+          totpSecretEncrypted: null,
+          totpBackupCodesHash: [],
+          totpEnabledAt: null,
+          totpLastUsedStep: null,
+          tokenVersion: { increment: 1 },
+        } as any,
+      });
+
+      await tx.refreshToken.updateMany({
+        where: { userId: id, isRevoked: false },
+        data: { isRevoked: true },
+      });
+
+      await tx.userSession.updateMany({
+        where: { userId: id, isActive: true },
+        data: { isActive: false },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          action: 'ADMIN_RESET_USER_MFA',
+          entityType: 'User',
+          entityId: id,
+          newState: {
+            employeeCode: existing.employeeCode,
+            email: existing.email,
+            sessionsRevoked: true,
+          },
+        },
+      });
+    });
+
+    this.logger.warn(`2FA reset executed for employee ${existing.employeeCode} by admin ${actorId}`);
+    return {
+      success: true,
+      message: `Two-factor authentication has been reset for ${existing.employeeCode} (${existing.firstName} ${existing.lastName}). Active sessions were revoked.`,
     };
   }
 
@@ -728,6 +793,8 @@ export class UsersService {
         role: true,
         extraPermissions: true,
         geofenceExempt: true,
+        totpEnabled: true,
+        totpEnabledAt: true,
         isActive: true,
         isAcceptingLeads: true,
         lastLoginAt: true,

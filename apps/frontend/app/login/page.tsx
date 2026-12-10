@@ -145,7 +145,7 @@ const SEEDED_PERSONAS: SeededPersona[] = SHOW_DEMO_LOGINS
   : [];
 
 function LoginContent() {
-  const { login, user, isAuthenticated, isLoading: authLoading, getPanelRoute } = useAuth();
+  const { login, verifyMfaLogin, user, isAuthenticated, isLoading: authLoading, getPanelRoute } = useAuth();
   const searchParams = useSearchParams();
   const router = useRouter();
   const isExpired = searchParams?.get('expired') === 'true';
@@ -163,6 +163,13 @@ function LoginContent() {
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [showExpiredNotice, setShowExpiredNotice] = useState(isExpired);
+
+  // Two-Factor Authentication (TOTP 2FA) Step-2 Challenge State
+  const [mfaChallenge, setMfaChallenge] = useState<{
+    mfaToken: string;
+    maskedEmail: string;
+  } | null>(null);
+  const [mfaCode, setMfaCode] = useState('');
 
   // Progressive Login Attempt & Lockout State
   const [isLocked, setIsLocked] = useState(false);
@@ -281,6 +288,17 @@ function LoginContent() {
 
     const result = await login(email, password, locationPayload);
     if (!result.success) {
+      if (result.mfaRequired && result.mfaToken) {
+        setError(null);
+        setRemainingAttempts(null);
+        setMfaCode('');
+        setMfaChallenge({
+          mfaToken: result.mfaToken,
+          maskedEmail: result.maskedEmail || email,
+        });
+        setIsLoading(false);
+        return;
+      }
       if (result.isLocked) {
         setIsLocked(true);
         const secs = result.remainingSeconds || 300;
@@ -305,6 +323,25 @@ function LoginContent() {
           setRemainingAttempts(result.remainingAttempts);
         }
         setError(result.error || 'Invalid email or password. Please verify credentials.');
+      }
+      setIsLoading(false);
+    }
+  };
+
+  const handleVerifyMfa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mfaChallenge || !mfaCode.trim()) return;
+    setError(null);
+    setIsLoading(true);
+    const result = await verifyMfaLogin(mfaChallenge.mfaToken, mfaCode.trim());
+    if (!result.success) {
+      setError(result.error || 'Invalid verification code. Please check your Authenticator app.');
+      if (
+        result.error?.toLowerCase().includes('expired') ||
+        result.error?.toLowerCase().includes('sign in again')
+      ) {
+        setMfaChallenge(null);
+        setMfaCode('');
       }
       setIsLoading(false);
     }
@@ -636,7 +673,62 @@ function LoginContent() {
               </div>
             )}
 
-            {/* Credentials Inputs */}
+            {/* Step 2: Two-Factor Authentication (TOTP / Backup Recovery Code) Challenge */}
+            {mfaChallenge ? (
+              <form onSubmit={handleVerifyMfa} className="mt-4 space-y-4">
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-3.5 text-xs text-emerald-950 space-y-1">
+                  <div className="flex items-center gap-2 font-extrabold uppercase tracking-wider text-[11px] text-emerald-800">
+                    <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0" />
+                    <span>Two-Factor Verification Required</span>
+                  </div>
+                  <p className="text-[11px] text-emerald-900 leading-relaxed">
+                    Enter the 6-digit code from your Authenticator app for{' '}
+                    <strong className="font-mono">{mfaChallenge.maskedEmail}</strong> (or an 8-character one-time recovery code).
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
+                    Authenticator Code or Backup Code
+                  </label>
+                  <input
+                    type="text"
+                    autoFocus
+                    autoComplete="one-time-code"
+                    maxLength={16}
+                    value={mfaCode}
+                    onChange={(e) => setMfaCode(e.target.value.replace(/[^a-zA-Z0-9\s-]/g, ''))}
+                    placeholder="123456 or XXXX-XXXX"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-center font-mono text-lg font-bold tracking-[0.25em] text-slate-900 placeholder:text-xs placeholder:tracking-normal placeholder:font-normal placeholder:text-slate-400 focus:border-forest-700 focus:outline-none focus:ring-2 focus:ring-forest-700/20"
+                    required
+                  />
+                </div>
+
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="md"
+                  isLoading={isLoading}
+                  className="w-full text-white font-bold py-2.5 rounded-xl shadow-md bg-gradient-to-r from-[#0d4a2d] via-[#0f5434] to-[#0a3a23] hover:from-[#0b3e26] hover:to-[#082e1c] shadow-emerald-950/15"
+                  icon={<ShieldCheck className="h-4 w-4 text-amber-300" />}
+                >
+                  Verify &amp; Sign In
+                </Button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMfaChallenge(null);
+                    setMfaCode('');
+                    setError(null);
+                  }}
+                  className="w-full text-center text-xs font-semibold text-slate-500 hover:text-slate-800 transition py-1"
+                >
+                  ← Back to Email &amp; Password
+                </button>
+              </form>
+            ) : (
+            /* Credentials Inputs */
             <form onSubmit={handleSubmit} className="mt-4 space-y-3">
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
@@ -741,6 +833,7 @@ function LoginContent() {
                   : 'Sign In to Panel'}
               </Button>
             </form>
+            )}
 
             {/* Quick Switch Persona — strictly Development / QA only (never rendered in production) */}
             {SHOW_DEMO_LOGINS && SEEDED_PERSONAS.length > 0 && (

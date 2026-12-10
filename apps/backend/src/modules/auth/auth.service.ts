@@ -9,11 +9,27 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { Response } from 'express';
+import * as crypto from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { LoginDto } from './dto/login.dto';
+import {
+  DisableMfaDto,
+  EnableMfaDto,
+  RegenerateBackupCodesDto,
+  VerifyMfaLoginDto,
+} from './dto/mfa.dto';
 import { TestGeofenceDto, UpdateGeofenceConfigDto } from './dto/geofence-config.dto';
 import { LoginResponseDto, UserSummaryDto } from './dto/auth-response.dto';
 import { hashPassword, verifyPassword, generateSecureToken, hashToken } from '../../common/utils/password.util';
+import { decryptSecret, encryptSecret } from '../../common/utils/crypto.util';
+import {
+  buildOtpAuthUri,
+  findMatchingBackupCodeIndex,
+  generateBackupCodes,
+  generateTotpSecret,
+  hashBackupCode,
+  verifyTotpCode,
+} from '../../common/utils/totp.util';
 import {
   calculateHaversineDistanceMeters,
   evaluateGeofenceAccess,
@@ -26,12 +42,19 @@ const HTTP_STATUS_LOCKED = 423;
 const GEOFENCE_MAX_SESSION_AGE_MS = 12 * 60 * 60 * 1000; // 12h max non-sliding shift lifetime when geofence is enabled
 const GEOFENCE_FAIL_WINDOW_MS = 15 * 60 * 1000;
 const GEOFENCE_MAX_FAILS_PER_WINDOW = 12;
+const MFA_CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const MFA_SETUP_TTL_MS = 10 * 60 * 1000;
+const MFA_MAX_ATTEMPTS_PER_CHALLENGE = 5;
 
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
   private dummyPasswordHashPromise: Promise<string> | null = null;
   private readonly geofenceFailures = new Map<string, { count: number; windowStart: number }>();
+  private readonly mfaChallengeState = new Map<
+    string,
+    { attempts: number; consumed: boolean; expiresAt: number }
+  >();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -39,6 +62,91 @@ export class AuthService {
     private readonly configService: ConfigService,
     private readonly wafService: WafService,
   ) {}
+
+  private getMfaSigningKey(purpose: 'mfa_challenge' | 'mfa_setup'): Buffer {
+    const rawSecret =
+      this.configService.get<string>('JWT_ACCESS_SECRET') ||
+      process.env.JWT_ACCESS_SECRET ||
+      'melayurveda-dev-mfa-signing-secret-fallback';
+    const derived = crypto.hkdfSync(
+      'sha256',
+      Buffer.from(rawSecret, 'utf8'),
+      Buffer.from('melayurveda-mfa-token-salt-v1', 'utf8'),
+      Buffer.from(`melayurveda:${purpose}`, 'utf8'),
+      32,
+    );
+    return Buffer.from(derived);
+  }
+
+  private signMfaEnvelope(
+    purpose: 'mfa_challenge' | 'mfa_setup',
+    payload: Record<string, any>,
+  ): string {
+    const body = Buffer.from(JSON.stringify({ ...payload, purpose }), 'utf8').toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', this.getMfaSigningKey(purpose))
+      .update(body)
+      .digest('base64url');
+    return `${body}.${sig}`;
+  }
+
+  private verifyMfaEnvelope<T extends Record<string, any>>(
+    purpose: 'mfa_challenge' | 'mfa_setup',
+    token: string,
+  ): T {
+    const parts = String(token || '').split('.');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) {
+      throw new UnauthorizedException('Invalid or expired verification session. Please start again.');
+    }
+    const [body, providedSig] = parts;
+    const expectedSig = crypto
+      .createHmac('sha256', this.getMfaSigningKey(purpose))
+      .update(body)
+      .digest('base64url');
+
+    const providedBuf = Buffer.from(providedSig, 'utf8');
+    const expectedBuf = Buffer.from(expectedSig, 'utf8');
+    if (
+      providedBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(providedBuf, expectedBuf)
+    ) {
+      throw new UnauthorizedException('Invalid or tampered verification session. Please start again.');
+    }
+
+    let parsed: any;
+    try {
+      parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    } catch {
+      throw new UnauthorizedException('Malformed verification session.');
+    }
+
+    if (
+      !parsed ||
+      parsed.purpose !== purpose ||
+      typeof parsed.exp !== 'number' ||
+      Date.now() > parsed.exp
+    ) {
+      throw new UnauthorizedException('Verification session has expired. Please sign in again.');
+    }
+
+    return parsed as T;
+  }
+
+  private pruneMfaChallengeState(): void {
+    const now = Date.now();
+    if (this.mfaChallengeState.size > 5000) {
+      for (const [k, v] of this.mfaChallengeState.entries()) {
+        if (v.expiresAt < now) this.mfaChallengeState.delete(k);
+      }
+    }
+  }
+
+  private maskEmail(email: string): string {
+    const [local = '', domain = ''] = String(email || '').split('@');
+    if (!domain) return '***';
+    const visible = local.slice(0, Math.min(2, local.length));
+    return `${visible}***@${domain}`;
+  }
 
   private async runDummyPasswordVerify(plainText: string): Promise<void> {
     if (!this.dummyPasswordHashPromise) {
@@ -559,6 +667,56 @@ export class AuthService {
       }
     }
 
+    // Phase 4: Two-Factor Authentication (RFC 6238 TOTP) Challenge Step
+    // When enabled on this account, withhold access & refresh tokens until Authenticator/Backup verification completes.
+    if (Boolean((user as any).totpEnabled) && Boolean((user as any).totpSecretEncrypted)) {
+      this.pruneMfaChallengeState();
+      const jti = generateSecureToken(16);
+      const expiresAt = Date.now() + MFA_CHALLENGE_TTL_MS;
+      this.mfaChallengeState.set(jti, { attempts: 0, consumed: false, expiresAt });
+
+      const mfaToken = this.signMfaEnvelope('mfa_challenge', {
+        sub: user.id,
+        tv: (user as any).tokenVersion ?? 0,
+        jti,
+        exp: expiresAt,
+        geoAudit: geofenceAuditPayload,
+        geoConfigId: geofenceConfig?.id || null,
+      });
+
+      this.logger.log(
+        `Primary credentials verified for ${user.employeeCode}; awaiting TOTP 2FA verification from ${safeIp}`,
+      );
+
+      return {
+        mfaRequired: true,
+        mfaToken,
+        expiresInSeconds: Math.floor(MFA_CHALLENGE_TTL_MS / 1000),
+        maskedEmail: this.maskEmail(user.email),
+      };
+    }
+
+    return this.issueAuthenticatedSession(
+      user,
+      safeIp,
+      safeUa,
+      res,
+      geofenceAuditPayload,
+      geofenceConfig?.id || null,
+    );
+  }
+
+  private async issueAuthenticatedSession(
+    user: any,
+    safeIp: string,
+    safeUa: string,
+    res: Response,
+    geofenceAuditPayload: {
+      action: 'LOGIN_GEOFENCE_ALLOWED' | 'LOGIN_GEOFENCE_BYPASSED';
+      data: Record<string, any>;
+    } | null,
+    geofenceConfigId: string | null,
+  ): Promise<LoginResponseDto> {
     // Generate short-lived JWT Access Token (15m) with tokenVersion for instant revocation
     const payload = {
       sub: user.id,
@@ -611,14 +769,14 @@ export class AuthService {
     this.wafService.recordSuccessfulAuth(safeIp);
 
     // Record geofence verification audit log if active
-    if (geofenceAuditPayload && this.prisma.auditLog?.create && geofenceConfig) {
+    if (geofenceAuditPayload && this.prisma.auditLog?.create && geofenceConfigId) {
       try {
         await this.prisma.auditLog.create({
           data: {
             userId: user.id,
             action: geofenceAuditPayload.action,
             entityType: 'LoginGeofence',
-            entityId: geofenceConfig.id,
+            entityId: geofenceConfigId,
             ipAddress: safeIp,
             newState: geofenceAuditPayload.data,
           },
@@ -645,11 +803,451 @@ export class AuthService {
       isActive: user.isActive,
       isAcceptingLeads: user.isAcceptingLeads,
       lastLoginAt: loginTimestamp,
+      totpEnabled: Boolean((user as any).totpEnabled),
     };
 
     return {
       accessToken,
       user: userSummary,
+    };
+  }
+
+  /**
+   * Step 2 of 2FA login: Verify Authenticator 6-digit TOTP code or one-time backup recovery code.
+   */
+  async completeMfaLogin(
+    dto: VerifyMfaLoginDto,
+    ipAddress: string,
+    userAgent: string,
+    res: Response,
+  ): Promise<LoginResponseDto> {
+    const safeIp =
+      String(ipAddress || '127.0.0.1')
+        .split(',')[0]
+        .trim()
+        .replace(/^::ffff:/, '')
+        .slice(0, 45) || '127.0.0.1';
+    const safeUa = String(userAgent || 'Unknown Client').slice(0, 500);
+
+    const ipBan = this.wafService.isIpBanned(safeIp);
+    if (ipBan.isBanned && ipBan.banScope === 'MANUAL_BLACKLIST') {
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.TOO_MANY_REQUESTS,
+          error: 'WafIpBanned',
+          message: `Melayurveda WAF: Your IP [${safeIp}] is blocked: ${ipBan.reason}.`,
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    const challenge = this.verifyMfaEnvelope<{
+      sub: string;
+      tv: number;
+      jti: string;
+      exp: number;
+      geoAudit?: {
+        action: 'LOGIN_GEOFENCE_ALLOWED' | 'LOGIN_GEOFENCE_BYPASSED';
+        data: Record<string, any>;
+      } | null;
+      geoConfigId?: string | null;
+    }>('mfa_challenge', dto.mfaToken);
+
+    this.pruneMfaChallengeState();
+    const state = this.mfaChallengeState.get(challenge.jti) || {
+      attempts: 0,
+      consumed: false,
+      expiresAt: challenge.exp,
+    };
+
+    if (state.consumed || state.attempts >= MFA_MAX_ATTEMPTS_PER_CHALLENGE) {
+      throw new UnauthorizedException(
+        'This 2FA challenge has expired or reached maximum attempts. Please sign in again.',
+      );
+    }
+
+    const user = await this.prisma.user.findUnique({ where: { id: challenge.sub } });
+    if (
+      !user ||
+      !user.isActive ||
+      !Boolean((user as any).totpEnabled) ||
+      !(user as any).totpSecretEncrypted ||
+      ((user as any).tokenVersion ?? 0) !== challenge.tv
+    ) {
+      throw new UnauthorizedException('Authentication session is no longer valid. Please sign in again.');
+    }
+
+    const now = new Date();
+    if (user.lockoutUntil && user.lockoutUntil > now) {
+      throw new HttpException(
+        {
+          statusCode: HTTP_STATUS_LOCKED,
+          error: 'AccountLocked',
+          message: 'Account is temporarily locked. Please wait before trying again.',
+          lockoutUntil: user.lockoutUntil.toISOString(),
+        },
+        HTTP_STATUS_LOCKED,
+      );
+    }
+
+    const rawSecret = decryptSecret((user as any).totpSecretEncrypted, 'totp-mfa');
+    const totpCheck = verifyTotpCode(rawSecret, dto.code, {
+      lastUsedStep: (user as any).totpLastUsedStep ?? null,
+    });
+
+    let usedMethod: 'TOTP' | 'BACKUP_CODE' | null = null;
+    let remainingBackupHashes: string[] | null = null;
+
+    if (totpCheck.valid && totpCheck.matchedStep !== null) {
+      usedMethod = 'TOTP';
+    } else {
+      const existingHashes: string[] = Array.isArray((user as any).totpBackupCodesHash)
+        ? (user as any).totpBackupCodesHash
+        : [];
+      const matchedIdx = findMatchingBackupCodeIndex(user.id, dto.code, existingHashes);
+      if (matchedIdx !== -1) {
+        usedMethod = 'BACKUP_CODE';
+        remainingBackupHashes = existingHashes.filter((_, idx) => idx !== matchedIdx);
+      }
+    }
+
+    if (!usedMethod) {
+      state.attempts += 1;
+      if (state.attempts >= MFA_MAX_ATTEMPTS_PER_CHALLENGE) {
+        state.consumed = true;
+      }
+      this.mfaChallengeState.set(challenge.jti, state);
+      this.wafService.recordFailedAuth(safeIp, 'MFA_INVALID_CODE');
+      const remaining = Math.max(0, MFA_MAX_ATTEMPTS_PER_CHALLENGE - state.attempts);
+      throw new UnauthorizedException(
+        remaining > 0
+          ? `Invalid 6-digit authenticator or backup code (${remaining} attempt${remaining === 1 ? '' : 's'} remaining for this challenge).`
+          : 'Too many invalid 2FA attempts. Please sign in again.',
+      );
+    }
+
+    // Consume challenge token strictly once (single-use)
+    state.consumed = true;
+    this.mfaChallengeState.set(challenge.jti, state);
+
+    // Persist replay-protection step or consume one-time backup code before issuing session
+    if (usedMethod === 'TOTP' && totpCheck.matchedStep !== null) {
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: { totpLastUsedStep: totpCheck.matchedStep } as any,
+      });
+    } else if (usedMethod === 'BACKUP_CODE' && remainingBackupHashes !== null) {
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: { totpBackupCodesHash: remainingBackupHashes } as any,
+      });
+    }
+
+    try {
+      if (this.prisma.auditLog?.create) {
+        await this.prisma.auditLog.create({
+          data: {
+            userId: user.id,
+            action: usedMethod === 'BACKUP_CODE' ? 'MFA_BACKUP_CODE_USED' : 'MFA_LOGIN_VERIFIED',
+            entityType: 'User',
+            entityId: user.id,
+            ipAddress: safeIp,
+            newState: {
+              employeeCode: user.employeeCode,
+              method: usedMethod,
+              backupCodesRemaining:
+                remainingBackupHashes !== null
+                  ? remainingBackupHashes.length
+                  : Array.isArray((user as any).totpBackupCodesHash)
+                  ? (user as any).totpBackupCodesHash.length
+                  : 0,
+            },
+          },
+        });
+      }
+    } catch (auditErr: any) {
+      this.logger.warn(`Could not write MFA login audit log: ${auditErr.message}`);
+    }
+
+    return this.issueAuthenticatedSession(
+      user,
+      safeIp,
+      safeUa,
+      res,
+      challenge.geoAudit || null,
+      challenge.geoConfigId || null,
+    );
+  }
+
+  /**
+   * Returns current 2FA enrollment state for the authenticated user.
+   */
+  async getMfaStatus(userId: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new UnauthorizedException('User not found');
+
+    const backupHashes = Array.isArray((user as any).totpBackupCodesHash)
+      ? (user as any).totpBackupCodesHash
+      : [];
+
+    return {
+      totpEnabled: Boolean((user as any).totpEnabled),
+      totpEnabledAt: (user as any).totpEnabledAt || null,
+      backupCodesRemaining: backupHashes.length,
+      role: user.role,
+      recommended: user.role === RoleType.SUPER_ADMIN || user.role === RoleType.MANAGEMENT,
+      email: user.email,
+      employeeCode: user.employeeCode,
+    };
+  }
+
+  /**
+   * Generates a pending TOTP secret & otpauth URI for Authenticator app enrollment.
+   * Does not modify the database until the user confirms with password + live 6-digit code.
+   */
+  async beginMfaSetup(userId: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user || !user.isActive) throw new UnauthorizedException('User not found');
+
+    if (Boolean((user as any).totpEnabled)) {
+      throw new BadRequestException(
+        'Two-factor authentication is already active on this account. Disable it first to re-enroll a new authenticator.',
+      );
+    }
+
+    const secret = generateTotpSecret(20);
+    const encryptedSecret = encryptSecret(secret, 'totp-mfa');
+    const otpauthUri = buildOtpAuthUri(user.email, secret, 'Melayurveda CRM');
+    const expiresAt = Date.now() + MFA_SETUP_TTL_MS;
+
+    const setupToken = this.signMfaEnvelope('mfa_setup', {
+      sub: user.id,
+      tv: (user as any).tokenVersion ?? 0,
+      sec: encryptedSecret,
+      exp: expiresAt,
+    });
+
+    return {
+      setupToken,
+      secret,
+      otpauthUri,
+      issuer: 'Melayurveda CRM',
+      accountName: user.email,
+      expiresInSeconds: Math.floor(MFA_SETUP_TTL_MS / 1000),
+    };
+  }
+
+  /**
+   * Verifies password + live 6-digit Authenticator code to activate 2FA and return 8 one-time recovery codes.
+   */
+  async enableMfa(userId: string, dto: EnableMfaDto, ipAddress: string) {
+    const setup = this.verifyMfaEnvelope<{
+      sub: string;
+      tv: number;
+      sec: string;
+      exp: number;
+    }>('mfa_setup', dto.setupToken);
+
+    if (setup.sub !== userId) {
+      throw new UnauthorizedException('MFA setup session does not belong to the current user.');
+    }
+
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user || !user.isActive || ((user as any).tokenVersion ?? 0) !== setup.tv) {
+      throw new UnauthorizedException('User session is no longer valid.');
+    }
+
+    const passwordOk = await verifyPassword(user.passwordHash, dto.password);
+    if (!passwordOk) {
+      throw new UnauthorizedException('Current password is incorrect.');
+    }
+
+    const rawSecret = decryptSecret(setup.sec, 'totp-mfa');
+    const verification = verifyTotpCode(rawSecret, dto.code);
+    if (!verification.valid || verification.matchedStep === null) {
+      throw new BadRequestException(
+        'Invalid 6-digit code from your Authenticator app. Check your device clock and try the latest code.',
+      );
+    }
+
+    const backupCodes = generateBackupCodes(8);
+    const backupHashes = backupCodes.map((code) => hashBackupCode(user.id, code));
+    const enabledAt = new Date();
+
+    await this.prisma.user.update({
+      where: { id: user.id },
+      data: {
+        totpEnabled: true,
+        totpSecretEncrypted: setup.sec,
+        totpBackupCodesHash: backupHashes,
+        totpEnabledAt: enabledAt,
+        totpLastUsedStep: verification.matchedStep,
+      } as any,
+    });
+
+    try {
+      if (this.prisma.auditLog?.create) {
+        await this.prisma.auditLog.create({
+          data: {
+            userId: user.id,
+            action: 'MFA_ENABLED',
+            entityType: 'User',
+            entityId: user.id,
+            ipAddress: ipAddress || '127.0.0.1',
+            newState: {
+              employeeCode: user.employeeCode,
+              role: user.role,
+              backupCodesGenerated: backupCodes.length,
+            },
+          },
+        });
+      }
+    } catch (auditErr: any) {
+      this.logger.warn(`Could not write MFA_ENABLED audit log: ${auditErr.message}`);
+    }
+
+    this.logger.log(`TOTP 2FA enabled for ${user.employeeCode} (${user.role})`);
+
+    return {
+      enabled: true,
+      totpEnabledAt: enabledAt,
+      backupCodes,
+      message:
+        'Two-factor authentication is now active. Save your 8 one-time recovery codes in a secure place — they will not be shown again.',
+    };
+  }
+
+  /**
+   * Disables 2FA after re-authenticating with current password AND valid TOTP or backup recovery code.
+   */
+  async disableMfa(userId: string, dto: DisableMfaDto, ipAddress: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user || !user.isActive) throw new UnauthorizedException('User not found');
+
+    if (!Boolean((user as any).totpEnabled) || !(user as any).totpSecretEncrypted) {
+      throw new BadRequestException('Two-factor authentication is not currently enabled.');
+    }
+
+    const passwordOk = await verifyPassword(user.passwordHash, dto.password);
+    if (!passwordOk) {
+      throw new UnauthorizedException('Current password is incorrect.');
+    }
+
+    const rawSecret = decryptSecret((user as any).totpSecretEncrypted, 'totp-mfa');
+    const totpOk = verifyTotpCode(rawSecret, dto.code, {
+      lastUsedStep: (user as any).totpLastUsedStep ?? null,
+    }).valid;
+    const backupIdx = totpOk
+      ? -1
+      : findMatchingBackupCodeIndex(user.id, dto.code, (user as any).totpBackupCodesHash);
+
+    if (!totpOk && backupIdx === -1) {
+      throw new UnauthorizedException('Invalid 6-digit authenticator or backup recovery code.');
+    }
+
+    await this.prisma.user.update({
+      where: { id: user.id },
+      data: {
+        totpEnabled: false,
+        totpSecretEncrypted: null,
+        totpBackupCodesHash: [],
+        totpEnabledAt: null,
+        totpLastUsedStep: null,
+      } as any,
+    });
+
+    try {
+      if (this.prisma.auditLog?.create) {
+        await this.prisma.auditLog.create({
+          data: {
+            userId: user.id,
+            action: 'MFA_DISABLED',
+            entityType: 'User',
+            entityId: user.id,
+            ipAddress: ipAddress || '127.0.0.1',
+            newState: {
+              employeeCode: user.employeeCode,
+              role: user.role,
+              disabledWithBackupCode: backupIdx !== -1,
+            },
+          },
+        });
+      }
+    } catch (auditErr: any) {
+      this.logger.warn(`Could not write MFA_DISABLED audit log: ${auditErr.message}`);
+    }
+
+    this.logger.warn(`TOTP 2FA disabled for ${user.employeeCode} (${user.role})`);
+
+    return {
+      enabled: false,
+      message: 'Two-factor authentication has been disabled for your account.',
+    };
+  }
+
+  /**
+   * Regenerates 8 fresh one-time backup codes after confirming password + live 6-digit Authenticator code.
+   */
+  async regenerateMfaBackupCodes(
+    userId: string,
+    dto: RegenerateBackupCodesDto,
+    ipAddress: string,
+  ) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user || !user.isActive) throw new UnauthorizedException('User not found');
+
+    if (!Boolean((user as any).totpEnabled) || !(user as any).totpSecretEncrypted) {
+      throw new BadRequestException('Enable two-factor authentication before generating recovery codes.');
+    }
+
+    const passwordOk = await verifyPassword(user.passwordHash, dto.password);
+    if (!passwordOk) {
+      throw new UnauthorizedException('Current password is incorrect.');
+    }
+
+    const rawSecret = decryptSecret((user as any).totpSecretEncrypted, 'totp-mfa');
+    const verification = verifyTotpCode(rawSecret, dto.code, {
+      lastUsedStep: (user as any).totpLastUsedStep ?? null,
+    });
+    if (!verification.valid || verification.matchedStep === null) {
+      throw new UnauthorizedException('Invalid 6-digit code from your Authenticator app.');
+    }
+
+    const backupCodes = generateBackupCodes(8);
+    const backupHashes = backupCodes.map((code) => hashBackupCode(user.id, code));
+
+    await this.prisma.user.update({
+      where: { id: user.id },
+      data: {
+        totpBackupCodesHash: backupHashes,
+        totpLastUsedStep: verification.matchedStep,
+      } as any,
+    });
+
+    try {
+      if (this.prisma.auditLog?.create) {
+        await this.prisma.auditLog.create({
+          data: {
+            userId: user.id,
+            action: 'MFA_BACKUP_CODES_REGENERATED',
+            entityType: 'User',
+            entityId: user.id,
+            ipAddress: ipAddress || '127.0.0.1',
+            newState: {
+              employeeCode: user.employeeCode,
+              backupCodesGenerated: backupCodes.length,
+            },
+          },
+        });
+      }
+    } catch (auditErr: any) {
+      this.logger.warn(`Could not write MFA_BACKUP_CODES_REGENERATED audit log: ${auditErr.message}`);
+    }
+
+    return {
+      backupCodes,
+      remainingCount: backupCodes.length,
+      message: 'Generated 8 new one-time recovery codes. Previous unused codes are now invalid.',
     };
   }
 
@@ -871,6 +1469,7 @@ export class AuthService {
       isActive: user.isActive,
       isAcceptingLeads: user.isAcceptingLeads,
       lastLoginAt: user.lastLoginAt,
+      totpEnabled: Boolean((user as any).totpEnabled),
     };
   }
 

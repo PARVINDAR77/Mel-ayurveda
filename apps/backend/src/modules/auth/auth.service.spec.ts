@@ -122,8 +122,8 @@ describe('AuthService (Bundle 01 Verification)', () => {
       );
 
       expect(result).toHaveProperty('accessToken', 'mock_jwt_access_token');
-      expect(result.user.employeeCode).toBe('MEL-ADM-001');
-      expect(result.user.email).toBe('admin@melayurveda.com');
+      expect(result.user?.employeeCode).toBe('MEL-ADM-001');
+      expect(result.user?.email).toBe('admin@melayurveda.com');
       expect(mockResponse.cookie).toHaveBeenCalledWith(
         'refreshToken',
         expect.any(String),

@@ -76,6 +76,11 @@ if [ -z "${CURRENT_JWT_REFRESH}" ] || [ "${#CURRENT_JWT_REFRESH}" -lt 32 ] || ec
     upsert_env_key "JWT_REFRESH_SECRET" "$(gen_secret)"
 fi
 
+CURRENT_APP_ENC_KEY="$(grep -E '^APP_ENCRYPTION_KEY=' .env | head -n1 | cut -d'=' -f2- | tr -d '[:space:]' || true)"
+if [ -z "${CURRENT_APP_ENC_KEY}" ] || [ "${#CURRENT_APP_ENC_KEY}" -lt 32 ] || echo "${CURRENT_APP_ENC_KEY}" | grep -qE '^GENERATE_'; then
+    upsert_env_key "APP_ENCRYPTION_KEY" "$(gen_secret)"
+fi
+
 CURRENT_ADMIN_PASS="$(grep -E '^INITIAL_ADMIN_PASSWORD=' .env | head -n1 | cut -d'=' -f2- | tr -d '[:space:]' || true)"
 if [ -z "${CURRENT_ADMIN_PASS}" ] || echo "${CURRENT_ADMIN_PASS}" | grep -qE '^GENERATE_'; then
     upsert_env_key "INITIAL_ADMIN_PASSWORD" "Mel@$(gen_secret | cut -c1-16)!"

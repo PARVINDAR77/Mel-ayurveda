@@ -160,4 +160,16 @@ export class UsersController {
   ) {
     return this.usersService.unlockAccount(id, actorId);
   }
+
+  @Post(':id/reset-mfa')
+  @Roles(RoleType.SUPER_ADMIN)
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Super Admin emergency recovery: Disable employee 2FA and revoke active sessions' })
+  @ApiResponse({ status: 200, description: 'Employee 2FA reset successfully' })
+  async resetEmployeeMfa(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser('id') actorId: string,
+  ) {
+    return this.usersService.resetUserMfa(id, actorId);
+  }
 }

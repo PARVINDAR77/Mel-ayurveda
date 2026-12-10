@@ -330,6 +330,26 @@ export default function EmployeesAdminPage() {
     }
   };
 
+  const handleResetEmployeeMfa = async (employee: any) => {
+    if (
+      !window.confirm(
+        `Reset Two-Factor Authentication (2FA) for ${employee.firstName} ${employee.lastName} (${employee.employeeCode})? Their active sessions will be revoked and they can log in with password to re-enroll 2FA.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      setError(null);
+      const res = await apiClient.post(`/employees/${employee.id}/reset-mfa`, {});
+      setSuccessMsg(
+        res.data?.message || `2FA has been reset for ${employee.employeeCode}.`,
+      );
+      fetchEmployees();
+    } catch (err: any) {
+      setError(getErrorMessage(err));
+    }
+  };
+
   const handleDeleteEmployee = async () => {
     if (!deleteEmployee) return;
 
@@ -455,6 +475,13 @@ export default function EmployeesAdminPage() {
               {item.isActive ? 'Active' : 'Deactivated'}
             </span>
 
+            {item.totpEnabled && (
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                <ShieldCheck className="h-3 w-3 text-emerald-600" />
+                2FA Active
+              </span>
+            )}
+
             {isLocked && (
               <span className="flex items-center gap-1 text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md font-mono animate-pulse">
                 🔒 Locked ({remainingMinutes}m left)
@@ -473,6 +500,13 @@ export default function EmployeesAdminPage() {
 
         return (
           <div className="flex items-center justify-end gap-1.5">
+            {item.totpEnabled && (
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
+                <ShieldCheck className="h-3 w-3 text-emerald-600" />
+                2FA Active
+              </span>
+            )}
+
             {isLocked && (
               <button
                 onClick={() => handleUnlockEmployee(item)}
@@ -519,6 +553,17 @@ export default function EmployeesAdminPage() {
                   <span className="hidden sm:inline">Rights</span>
                 </button>
               </>
+            )}
+            {item.totpEnabled && item.role !== 'SUPER_ADMIN' && (
+              <button
+                type="button"
+                onClick={() => handleResetEmployeeMfa(item)}
+                className="flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition shadow-2xs cursor-pointer"
+                title="Emergency Recovery: Reset Employee 2FA (lost Authenticator device)"
+              >
+                <Shield className="h-3.5 w-3.5 text-amber-700" />
+                <span className="hidden xl:inline">Reset 2FA</span>
+              </button>
             )}
             <button
               onClick={() => setResetEmployee(item)}

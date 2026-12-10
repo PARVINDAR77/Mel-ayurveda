@@ -6,6 +6,7 @@ import {
   ConflictException,
   UnauthorizedException,
   ForbiddenException,
+  OnModuleInit,
 } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -43,6 +44,12 @@ import {
   isNonDelhiveryPaymentMode,
   getPaymentModeDisplayName,
 } from '../../common/utils/payment-mode.util';
+import {
+  decryptSecret,
+  encryptSecret,
+  hasDedicatedEncryptionKey,
+  isEncryptedSecret,
+} from '../../common/utils/crypto.util';
 import {
   fulfillOrderInventoryIdempotent,
   restockOrderInventoryIdempotent,
@@ -101,7 +108,7 @@ const INDIAN_STATE_CODE_MAP: Record<string, string> = {
 };
 
 @Injectable()
-export class DelhiveryService {
+export class DelhiveryService implements OnModuleInit {
   private readonly logger = new Logger(DelhiveryService.name);
 
   // 30-minute bounded in-memory pincode serviceability cache
@@ -117,14 +124,42 @@ export class DelhiveryService {
     private readonly notificationsService: NotificationsService,
   ) {}
 
+  async onModuleInit(): Promise<void> {
+    if (process.env.NODE_ENV === 'test') return;
+    try {
+      await this.getOrCreateConfig();
+    } catch (err: any) {
+      this.logger.warn(`Startup Delhivery secret encryption check deferred: ${err?.message || err}`);
+    }
+  }
+
   private maskSecret(token?: string | null): string {
     if (!token) return '';
     if (token.length <= 8) return '••••••••';
     return `••••••••••••${token.slice(-6)}`;
   }
 
+  private encryptDelhiverySecret(raw?: string | null): string | null {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return null;
+    const encrypted = encryptSecret(trimmed, 'delhivery-secrets');
+    // Self-verify decrypt round-trip before persisting so a live token can never be corrupted
+    if (decryptSecret(encrypted, 'delhivery-secrets') !== trimmed) {
+      throw new Error('AES-256-GCM round-trip verification failed for Delhivery secret');
+    }
+    return encrypted;
+  }
+
+  private decryptDelhiverySecret(stored?: string | null): string | null {
+    if (!stored) return null;
+    const decrypted = decryptSecret(stored, 'delhivery-secrets').trim();
+    return decrypted || null;
+  }
+
   /**
-   * Retrieves or initializes the singleton DelhiveryConfig row
+   * Retrieves or initializes the singleton DelhiveryConfig row.
+   * Automatically upgrades any legacy plaintext DB secrets to AES-256-GCM at rest
+   * and returns plaintext secrets strictly in-memory for runtime operations.
    */
   async getOrCreateConfig() {
     let config = await this.prisma.delhiveryConfig.findFirst({
@@ -134,11 +169,12 @@ export class DelhiveryService {
     if (!config) {
       const envFromProcess =
         process.env.DELHIVERY_ENV === 'production' ? 'production' : 'staging';
+      const generatedWebhookSecret = `dlv_wh_${crypto.randomBytes(20).toString('hex')}`;
       config = await this.prisma.delhiveryConfig.create({
         data: {
           environment: envFromProcess,
-          stagingApiToken: process.env.DELHIVERY_STAGING_TOKEN || null,
-          productionApiToken: process.env.DELHIVERY_API_TOKEN || null,
+          stagingApiToken: this.encryptDelhiverySecret(process.env.DELHIVERY_STAGING_TOKEN || null),
+          productionApiToken: this.encryptDelhiverySecret(process.env.DELHIVERY_API_TOKEN || null),
           clientName: process.env.DELHIVERY_CLIENT_NAME || '5e7e60-AMRITKALASHAYURVEDA-do',
           pickupWarehouseName:
             process.env.DELHIVERY_WAREHOUSE_NAME || 'Mel Ayurveda ( India ) Private Limited',
@@ -149,12 +185,45 @@ export class DelhiveryService {
           returnState: 'Gujarat',
           returnPincode: '382345',
           returnPhone: '9974918282',
-          webhookSecret: `dlv_wh_${crypto.randomBytes(20).toString('hex')}`,
+          webhookSecret: this.encryptDelhiverySecret(generatedWebhookSecret) as string,
         },
       });
+    } else if (this.prisma.delhiveryConfig?.update) {
+      // Seamless zero-downtime upgrade: encrypt legacy plaintext DB secrets in-place
+      const migrationPatch: Record<string, string> = {};
+      if (config.stagingApiToken && !isEncryptedSecret(config.stagingApiToken)) {
+        const enc = this.encryptDelhiverySecret(config.stagingApiToken);
+        if (enc) migrationPatch.stagingApiToken = enc;
+      }
+      if (config.productionApiToken && !isEncryptedSecret(config.productionApiToken)) {
+        const enc = this.encryptDelhiverySecret(config.productionApiToken);
+        if (enc) migrationPatch.productionApiToken = enc;
+      }
+      if (config.webhookSecret && !isEncryptedSecret(config.webhookSecret)) {
+        const enc = this.encryptDelhiverySecret(config.webhookSecret);
+        if (enc) migrationPatch.webhookSecret = enc;
+      }
+      if (Object.keys(migrationPatch).length > 0) {
+        try {
+          config = await this.prisma.delhiveryConfig.update({
+            where: { id: config.id },
+            data: migrationPatch,
+          });
+          this.logger.log(
+            `Migrated ${Object.keys(migrationPatch).length} legacy plaintext Delhivery secret(s) to AES-256-GCM at rest.`,
+          );
+        } catch (err: any) {
+          this.logger.warn(`Deferred in-place Delhivery secret encryption migration: ${err.message}`);
+        }
+      }
     }
 
-    return config;
+    return {
+      ...config,
+      stagingApiToken: this.decryptDelhiverySecret(config.stagingApiToken),
+      productionApiToken: this.decryptDelhiverySecret(config.productionApiToken),
+      webhookSecret: this.decryptDelhiverySecret(config.webhookSecret) || '',
+    };
   }
 
   async getActiveCredentials(): Promise<{
@@ -251,6 +320,8 @@ export class DelhiveryService {
       hasStagingToken: Boolean(effectiveStagingToken),
       hasProductionToken: Boolean(effectiveProductionToken),
       isTokenConfigured: Boolean(activeToken),
+      secretsEncryptedAtRest: true,
+      hasDedicatedEncryptionKey: hasDedicatedEncryptionKey(),
       baseUrl: this.delhiveryClient.getBaseUrl(
         config.environment === 'production' ? 'production' : 'staging',
       ),
@@ -282,13 +353,13 @@ export class DelhiveryService {
       dto.stagingApiToken !== undefined &&
       !dto.stagingApiToken.startsWith('••••')
     ) {
-      data.stagingApiToken = dto.stagingApiToken.trim() || null;
+      data.stagingApiToken = this.encryptDelhiverySecret(dto.stagingApiToken);
     }
     if (
       dto.productionApiToken !== undefined &&
       !dto.productionApiToken.startsWith('••••')
     ) {
-      data.productionApiToken = dto.productionApiToken.trim() || null;
+      data.productionApiToken = this.encryptDelhiverySecret(dto.productionApiToken);
     }
     if (dto.clientName !== undefined) data.clientName = dto.clientName.trim();
     if (dto.pickupWarehouseName !== undefined) {
@@ -314,7 +385,8 @@ export class DelhiveryService {
     if (dto.autoPickupEnabled !== undefined) data.autoPickupEnabled = dto.autoPickupEnabled;
     if (dto.isActive !== undefined) data.isActive = dto.isActive;
     if (dto.regenerateWebhookSecret) {
-      data.webhookSecret = `dlv_wh_${crypto.randomBytes(20).toString('hex')}`;
+      const nextRawSecret = `dlv_wh_${crypto.randomBytes(20).toString('hex')}`;
+      data.webhookSecret = this.encryptDelhiverySecret(nextRawSecret);
     }
 
     await this.prisma.delhiveryConfig.update({

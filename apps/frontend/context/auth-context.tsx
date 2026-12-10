@@ -24,6 +24,7 @@ export interface UserProfile {
   extraPermissions?: string[];
   isActive: boolean;
   isAcceptingLeads?: boolean;
+  totpEnabled?: boolean;
 }
 
 export interface LoginLocationPayload {
@@ -36,6 +37,10 @@ export interface LoginLocationPayload {
 export interface LoginResult {
   success: boolean;
   error?: string;
+  mfaRequired?: boolean;
+  mfaToken?: string;
+  mfaExpiresInSeconds?: number;
+  maskedEmail?: string;
   isLocked?: boolean;
   lockoutUntil?: string;
   remainingSeconds?: number;
@@ -59,6 +64,7 @@ interface AuthContextType {
   isAuthenticated: boolean;
   isLoading: boolean;
   login: (email: string, password: string, location?: LoginLocationPayload) => Promise<LoginResult>;
+  verifyMfaLogin: (mfaToken: string, code: string) => Promise<LoginResult>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
   getPanelRoute: (role?: RoleType) => string;
@@ -149,6 +155,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       const res = await apiClient.post('/auth/login', payload);
+      if (res.data?.mfaRequired && res.data?.mfaToken) {
+        return {
+          success: false,
+          mfaRequired: true,
+          mfaToken: res.data.mfaToken,
+          mfaExpiresInSeconds: res.data.expiresInSeconds,
+          maskedEmail: res.data.maskedEmail,
+        };
+      }
+
       const { accessToken, user: loggedUser } = res.data;
 
       setAccessToken(accessToken);
@@ -192,6 +208,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const verifyMfaLogin = async (mfaToken: string, code: string): Promise<LoginResult> => {
+    try {
+      const res = await apiClient.post('/auth/login/mfa', { mfaToken, code: code.trim() });
+      const { accessToken, user: loggedUser } = res.data;
+
+      setAccessToken(accessToken);
+      setUser(loggedUser);
+      setIsLoading(false);
+
+      const targetPath = getPanelRoute(loggedUser.role);
+      router.replace(targetPath);
+      return { success: true };
+    } catch (err: any) {
+      const responseData = err.response?.data;
+      const isLocked =
+        err.response?.status === 423 ||
+        responseData?.error === 'AccountLocked' ||
+        responseData?.statusCode === 423;
+
+      return {
+        success: false,
+        error: getErrorMessage(err),
+        isLocked,
+        lockoutUntil: responseData?.lockoutUntil,
+      };
+    }
+  };
+
   const logout = async () => {
     try {
       await apiClient.post('/auth/logout', {});
@@ -212,6 +256,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isAuthenticated: !!user,
         isLoading,
         login,
+        verifyMfaLogin,
         logout,
         refreshUser,
         getPanelRoute: (role) => getPanelRoute(role || user?.role),

@@ -15,6 +15,12 @@ import { Throttle } from '@nestjs/throttler';
 import { Request, Response } from 'express';
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
+import {
+  DisableMfaDto,
+  EnableMfaDto,
+  RegenerateBackupCodesDto,
+  VerifyMfaLoginDto,
+} from './dto/mfa.dto';
 import { TestGeofenceDto, UpdateGeofenceConfigDto } from './dto/geofence-config.dto';
 import { LoginResponseDto, UserSummaryDto } from './dto/auth-response.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
@@ -53,6 +59,78 @@ export class AuthController {
     const ipAddress = this.extractSafeClientIp(req);
     const userAgent = this.extractSafeUserAgent(req);
     return this.authService.login(dto, ipAddress, userAgent, res);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Post('login/mfa')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Complete 2-step login by verifying Authenticator TOTP or backup recovery code' })
+  @ApiResponse({ status: 200, description: 'MFA verified and authentication completed', type: LoginResponseDto })
+  @ApiResponse({ status: 401, description: 'Invalid or expired MFA challenge or code' })
+  async verifyMfaLogin(
+    @Body() dto: VerifyMfaLoginDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<LoginResponseDto> {
+    const ipAddress = this.extractSafeClientIp(req);
+    const userAgent = this.extractSafeUserAgent(req);
+    return this.authService.completeMfaLogin(dto, ipAddress, userAgent, res);
+  }
+
+  @Get('mfa/status')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Get Two-Factor Authentication (TOTP 2FA) enrollment status for current user' })
+  async getMfaStatus(@CurrentUser('id') userId: string) {
+    return this.authService.getMfaStatus(userId);
+  }
+
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Post('mfa/setup')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Generate a fresh TOTP secret and otpauth URI for Authenticator app enrollment' })
+  async beginMfaSetup(@CurrentUser('id') userId: string) {
+    return this.authService.beginMfaSetup(userId);
+  }
+
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Post('mfa/enable')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Confirm Authenticator code + password to activate 2FA and receive one-time recovery codes' })
+  async enableMfa(
+    @CurrentUser('id') userId: string,
+    @Body() dto: EnableMfaDto,
+    @Req() req: Request,
+  ) {
+    return this.authService.enableMfa(userId, dto, this.extractSafeClientIp(req));
+  }
+
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Post('mfa/disable')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Disable 2FA after confirming current password and valid TOTP/backup code' })
+  async disableMfa(
+    @CurrentUser('id') userId: string,
+    @Body() dto: DisableMfaDto,
+    @Req() req: Request,
+  ) {
+    return this.authService.disableMfa(userId, dto, this.extractSafeClientIp(req));
+  }
+
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @Post('mfa/backup-codes')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Regenerate 8 one-time recovery backup codes (replaces previous codes)' })
+  async regenerateBackupCodes(
+    @CurrentUser('id') userId: string,
+    @Body() dto: RegenerateBackupCodesDto,
+    @Req() req: Request,
+  ) {
+    return this.authService.regenerateMfaBackupCodes(userId, dto, this.extractSafeClientIp(req));
   }
 
   @Public()
