@@ -248,6 +248,15 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
               // Trigger real-time refresh for Billing, Dispatch, Admin Invoices & Sales Orders on Delhivery / cancellation events
               emitOrderStatusSyncEvent(newNotif);
 
+              // Trigger instant chat refresh if an internal Sales <-> Approval message arrived
+              if (newNotif.link && newNotif.link.includes('/messages')) {
+                window.dispatchEvent(
+                  new CustomEvent('melayurveda:internal-message', {
+                    detail: { notification: newNotif },
+                  }),
+                );
+              }
+
               // Scheduled follow-up reminders are sounded & rendered exclusively by the matching panel's popup
               const followUpPanel = detectFollowUpReminderPanel(newNotif);
               if (followUpPanel) {

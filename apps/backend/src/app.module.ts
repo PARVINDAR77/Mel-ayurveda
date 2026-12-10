@@ -25,6 +25,7 @@ import { CustomerFollowupsModule } from './modules/customer-followups/customer-f
 import { RecycleBinModule } from './modules/recycle-bin/recycle-bin.module';
 import { WafModule } from './modules/waf/waf.module';
 import { DelhiveryModule } from './modules/delhivery/delhivery.module';
+import { MessagesModule } from './modules/messages/messages.module';
 import { WafMiddleware } from './modules/waf/waf.middleware';
 
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
@@ -65,6 +66,7 @@ import { RolesGuard } from './common/guards/roles.guard';
     RecycleBinModule,
     WafModule,
     DelhiveryModule,
+    MessagesModule,
   ],
   providers: [
     {

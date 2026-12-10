@@ -25,7 +25,9 @@ function SalesScopeGuard({ children }: { children: React.ReactNode }) {
 
   // 2. Block FOLLOWUP_EXECUTIVE from sales-only routes unless explicitly granted via extraPermissions.
   const isCustomerCareRoute =
-    cleanPath === '/sales/customer-care' || cleanPath.startsWith('/sales/customer-care/');
+    cleanPath === '/sales/customer-care' ||
+    cleanPath.startsWith('/sales/customer-care/') ||
+    cleanPath === '/sales/messages';
   const isBlockedSalesDesk =
     user?.role === 'FOLLOWUP_EXECUTIVE' &&
     !isCustomerCareRoute &&

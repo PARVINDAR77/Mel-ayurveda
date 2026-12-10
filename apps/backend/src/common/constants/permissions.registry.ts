@@ -48,7 +48,7 @@ export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
     label: 'Sales Leads & Calling',
     category: 'Sales & Leads',
     description: 'View leads, log calls, manage follow-up agenda, and create orders',
-    apiPrefixes: ['/leads', '/calling', '/follow-ups', '/products', '/orders', '/analytics/dashboard/sales'],
+    apiPrefixes: ['/leads', '/calling', '/follow-ups', '/products', '/orders', '/analytics/dashboard/sales', '/messages'],
     apiRules: [
       { prefix: '/leads' },
       { prefix: '/calling' },
@@ -56,6 +56,7 @@ export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
       { prefix: '/products', methods: ['GET'] },
       { prefix: '/orders', methods: ['GET', 'POST', 'PATCH'], excludeSubpaths: ['/confirm', '/decide', '/cancel', '/bulk-import'] },
       { prefix: '/analytics/dashboard/sales', methods: ['GET'] },
+      { prefix: '/messages' },
     ],
   },
   {
@@ -130,13 +131,14 @@ export const STAFF_PERMISSIONS: StaffPermissionDef[] = [
     label: 'Doctor Approval Queue',
     category: 'Clinical & Orders',
     description: 'Approve/reject clinical prescriptions and verification follow-ups',
-    apiPrefixes: ['/approvals', '/pending-reviews', '/orders', '/analytics/dashboard/approval'],
+    apiPrefixes: ['/approvals', '/pending-reviews', '/orders', '/analytics/dashboard/approval', '/messages'],
     apiRules: [
       { prefix: '/approvals' },
       { prefix: '/pending-reviews' },
       { prefix: '/orders' },
       { prefix: '/products', methods: ['GET'] },
       { prefix: '/analytics/dashboard/approval', methods: ['GET'] },
+      { prefix: '/messages' },
     ],
   },
   {

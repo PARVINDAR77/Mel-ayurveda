@@ -47,6 +47,7 @@ import {
   Calendar,
   ArrowRight,
   Phone,
+  MessageSquare,
 } from 'lucide-react';
 
 function formatCleanPersonName(person: any): string {
@@ -960,6 +961,18 @@ function ApprovalDashboardContent() {
                                     >
                                       Cancel Deal
                                     </Button>
+                                    {(req.order?.createdById || req.lead?.assignedToId) && (
+                                      <Link
+                                        href={`/approval/messages?with=${req.order?.createdById || req.lead?.assignedToId}${
+                                          req.order?.id ? `&orderId=${req.order.id}` : ''
+                                        }`}
+                                        className="inline-flex items-center gap-1 rounded-lg border border-teal-300 bg-teal-50 px-2 py-1 h-7 text-xs font-semibold text-teal-900 hover:bg-teal-100 transition whitespace-nowrap"
+                                        title="Message booking salesperson directly about this order"
+                                      >
+                                        <MessageSquare className="h-3 w-3 text-teal-700" />
+                                        <span>Chat</span>
+                                      </Link>
+                                    )}
                                   </div>
 
                                   <div className="flex flex-wrap items-center gap-1">

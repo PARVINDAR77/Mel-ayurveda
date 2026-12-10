@@ -36,6 +36,7 @@ import {
   Sparkles,
   BarChart3,
   MapPin,
+  MessageSquare,
 } from 'lucide-react';
 import { CreateLeadModal } from '../sales/create-lead-modal';
 
@@ -102,6 +103,7 @@ function SidebarContent({ onClose }: SidebarProps) {
             items: [
               { href: '/approval/queue', label: 'Confirmation Queue', icon: CheckCircle2 },
               { href: '/approval/follow-ups', label: 'Confirm Sheet', icon: HeartHandshake },
+              { href: '/admin/messages', label: 'Team Messages', icon: MessageSquare },
             ],
           },
           {
@@ -152,6 +154,7 @@ function SidebarContent({ onClose }: SidebarProps) {
               { href: '/sales/customer-care/history', label: 'Patient History', icon: History },
               { href: '/sales/follow-ups', label: 'Follow-up Agenda', icon: CalendarClock },
               { href: '/sales/follow-ups?tab=VERIFICATION_CANCELLED', label: 'Verification Cancelled', icon: RotateCcw },
+              { href: '/sales/messages', label: 'Approval Messages', icon: MessageSquare },
             ],
           },
         ];
@@ -163,6 +166,7 @@ function SidebarContent({ onClose }: SidebarProps) {
             items: [
               { href: '/approval', label: 'Pending Sheet', icon: LayoutDashboard },
               { href: '/approval/queue', label: 'Verification Queue', icon: CheckCircle2 },
+              { href: '/approval/messages', label: 'Sales Messages', icon: MessageSquare },
             ],
           },
         ];
@@ -174,6 +178,7 @@ function SidebarContent({ onClose }: SidebarProps) {
             items: [
               { href: '/approval', label: 'Pending Sheet', icon: LayoutDashboard },
               { href: '/approval/follow-ups', label: 'Confirm Sheet', icon: HeartHandshake },
+              { href: '/approval/messages', label: 'Sales Messages', icon: MessageSquare },
             ],
           },
         ];
@@ -200,6 +205,7 @@ function SidebarContent({ onClose }: SidebarProps) {
               { href: '/sales/customer-care', label: 'Resell Team Desk', icon: HeartHandshake },
               { href: '/sales/customer-care/calling', label: 'Calling Workspace', icon: PhoneCall },
               { href: '/sales/customer-care/history', label: 'Patient History', icon: History },
+              { href: '/sales/messages', label: 'Approval Messages', icon: MessageSquare },
             ],
           },
         ];

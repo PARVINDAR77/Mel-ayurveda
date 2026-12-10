@@ -35,6 +35,7 @@ import {
   PlusCircle,
   Truck,
   PhoneCall,
+  MessageSquare,
 } from 'lucide-react';
 
 function SalesOrdersContent() {
@@ -410,6 +411,14 @@ function SalesOrdersContent() {
             >
               Details
             </Button>
+            <Link
+              href={`/sales/messages?orderId=${o.id}`}
+              className="inline-flex items-center gap-1 rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1.5 text-xs font-semibold text-teal-900 hover:bg-teal-100 transition whitespace-nowrap"
+              title="Message Confirmation (Approval) Team about this order"
+            >
+              <MessageSquare className="h-3 w-3 text-teal-700" />
+              <span>Message</span>
+            </Link>
             {isCancelled && o.customer?.convertedFromId ? (
               <Link href={`/sales/calling?leadId=${o.customer.convertedFromId}`}>
                 <Button

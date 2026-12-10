@@ -72,6 +72,8 @@ model User {
   handledReturns            OrderReturn[]          @relation("HandledReturns")
   ofdConfirmedShipments     Shipment[]             @relation("OFDConfirmedShipments")
   shipmentRemarks           ShipmentRemark[]       @relation("ShipmentRemarksCreated")
+  sentMessages              InternalMessage[]      @relation("InternalMessagesSent")
+  receivedMessages          InternalMessage[]      @relation("InternalMessagesReceived")
 
   @@index([role, isActive])
   @@index([lockoutUntil])
@@ -531,6 +533,7 @@ model Order {
   invoice         Invoice?
   shipment        Shipment?
   returns         OrderReturn[]
+  internalMessages InternalMessage[]
 
   @@index([customerId])
   @@index([createdById])
@@ -1049,6 +1052,30 @@ model LoginGeofenceConfig {
   updatedAt         DateTime  @updatedAt @db.Timestamptz
 
   @@map("login_geofence_configs")
+}
+
+// ==========================================
+// 13. INTERNAL SALES <-> APPROVAL MESSAGING
+// ==========================================
+
+model InternalMessage {
+  id          String    @id @default(uuid()) @db.Uuid
+  senderId    String    @db.Uuid
+  recipientId String    @db.Uuid
+  orderId     String?   @db.Uuid
+  body        String    @db.VarChar(1500)
+  isRead      Boolean   @default(false)
+  readAt      DateTime? @db.Timestamptz
+  createdAt   DateTime  @default(now()) @db.Timestamptz
+
+  sender      User      @relation("InternalMessagesSent", fields: [senderId], references: [id], onDelete: Cascade)
+  recipient   User      @relation("InternalMessagesReceived", fields: [recipientId], references: [id], onDelete: Cascade)
+  order       Order?    @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  @@index([senderId, recipientId, createdAt])
+  @@index([recipientId, isRead, createdAt])
+  @@index([orderId, createdAt])
+  @@map("internal_messages")
 }
 
 

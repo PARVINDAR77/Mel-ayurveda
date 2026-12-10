@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
+import Link from 'next/link';
 import { apiClient, getErrorMessage } from '../../../lib/api-client';
 import { DataTable, Column } from '../../../components/ui/data-table';
 import { Badge } from '../../../components/ui/badge';
@@ -52,6 +53,7 @@ import {
   Table2,
   List,
   FileSpreadsheet,
+  MessageSquare,
 } from 'lucide-react';
 
 export default function ApprovalQueuePage() {
@@ -395,6 +397,19 @@ export default function ApprovalQueuePage() {
             >
               Sign-Off
             </Button>
+          )}
+
+          {(item.order?.createdById || item.lead?.assignedToId) && (
+            <Link
+              href={`/approval/messages?with=${item.order?.createdById || item.lead?.assignedToId}${
+                item.order?.id ? `&orderId=${item.order.id}` : ''
+              }`}
+              className="inline-flex items-center gap-1 rounded-lg border border-teal-300 bg-teal-50 px-2 py-1 h-7 text-[11px] font-semibold text-teal-900 hover:bg-teal-100 transition whitespace-nowrap shrink-0"
+              title="Message booking salesperson directly about this order"
+            >
+              <MessageSquare className="h-3 w-3 text-teal-700" />
+              <span>Chat</span>
+            </Link>
           )}
         </div>
       );
