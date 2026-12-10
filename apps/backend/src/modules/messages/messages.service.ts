@@ -40,11 +40,11 @@ export class MessagesService {
       ];
     }
 
-    if (SALES_SIDE_ROLES.includes(user.role)) {
+    if (SALES_SIDE_ROLES.includes(user.role as RoleType)) {
       return [...APPROVAL_SIDE_ROLES, RoleType.SUPER_ADMIN];
     }
 
-    if (APPROVAL_SIDE_ROLES.includes(user.role)) {
+    if (APPROVAL_SIDE_ROLES.includes(user.role as RoleType)) {
       return [...SALES_SIDE_ROLES, RoleType.SUPER_ADMIN];
     }
 
@@ -305,7 +305,7 @@ export class MessagesService {
     this.assertCanMessagePeer(user, peer);
 
     const where: any = {};
-    if (SALES_SIDE_ROLES.includes(user.role)) {
+    if (SALES_SIDE_ROLES.includes(user.role as RoleType)) {
       where.createdById = user.id;
     } else if (SALES_SIDE_ROLES.includes(peer.role)) {
       where.createdById = peer.id;
@@ -387,7 +387,7 @@ export class MessagesService {
       if (!order) {
         throw new NotFoundException('Referenced order was not found.');
       }
-      if (SALES_SIDE_ROLES.includes(user.role) && order.createdById !== user.id) {
+      if (SALES_SIDE_ROLES.includes(user.role as RoleType) && order.createdById !== user.id) {
         throw new ForbiddenException(
           'Access denied: You can only tag your own booked orders in messages.',
         );
