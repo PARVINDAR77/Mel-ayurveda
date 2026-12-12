@@ -3,6 +3,7 @@ import { OrderStatus, PaymentMode, RoleType } from '@prisma/client';
 import { OrdersService } from './orders.service';
 import {
   computeLabelCollectibleAmount,
+  computeLabelItemPricing,
   getPaymentModeDisplayName,
   isCodPaymentMode,
   isNonDelhiveryPaymentMode,
@@ -314,5 +315,71 @@ describe('Dedicated Advance Payment Button (Informational on Bill, Auto-Cut on L
     expect(getUpdated().paymentMode).toBe(PaymentMode.CASH_ON_DELIVERY);
     expect(getUpdated().advancePayment).toBe(0);
     expect(getUpdated().totalAmount).toBe(2000);
+  });
+
+  it('computes shipping label bottom product prices using decided/cut prices instead of catalog MRP', () => {
+    // 1. Negotiated COD: Catalog MRP is ₹600 + ₹650 (₹1250), decided selling price is ₹450 + ₹550 (₹1000)
+    const negotiated = computeLabelItemPricing(
+      [
+        { quantity: 1, mrpPrice: 600, unitPrice: 450, totalPrice: 450 },
+        { quantity: 1, mrpPrice: 650, unitPrice: 550, totalPrice: 550 },
+      ],
+      1000,
+    );
+    expect(negotiated.grandTotal).toBe(1000);
+    expect(negotiated.lines).toEqual([
+      { quantity: 1, displayUnitPrice: 450, displayLineTotal: 450 },
+      { quantity: 1, displayUnitPrice: 550, displayLineTotal: 550 },
+    ]);
+
+    // 2. Advance Payment / Discount cut: Decided ₹600 + ₹650 (₹1250) cut by ₹250 advance -> Label COD ₹1000
+    const advanceCut = computeLabelItemPricing(
+      [
+        { quantity: 1, mrpPrice: 600, unitPrice: 600, totalPrice: 600 },
+        { quantity: 1, mrpPrice: 650, unitPrice: 650, totalPrice: 650 },
+      ],
+      1000,
+    );
+    expect(advanceCut.grandTotal).toBe(1000);
+    expect(advanceCut.lines).toEqual([
+      { quantity: 1, displayUnitPrice: 480, displayLineTotal: 480 },
+      { quantity: 1, displayUnitPrice: 520, displayLineTotal: 520 },
+    ]);
+
+    // 3. Non-divisible 3-item cut (₹1000 across 3 equal items) reconciles to exact ₹1000.00 with zero paisa drift
+    const threeWay = computeLabelItemPricing(
+      [
+        { quantity: 1, mrpPrice: 600, unitPrice: 500, totalPrice: 500 },
+        { quantity: 1, mrpPrice: 600, unitPrice: 500, totalPrice: 500 },
+        { quantity: 1, mrpPrice: 600, unitPrice: 500, totalPrice: 500 },
+      ],
+      1000,
+    );
+    expect(threeWay.grandTotal).toBe(1000);
+    expect(threeWay.lines.map((l) => l.displayLineTotal)).toEqual([333.34, 333.33, 333.33]);
+
+    // 4. Multi-qty single item cut by Advance Payment: Qty 2 x ₹750 = ₹1500, Advance ₹500 -> Label COD ₹1000
+    const multiQty = computeLabelItemPricing(
+      [{ quantity: 2, mrpPrice: 900, unitPrice: 750, totalPrice: 1500 }],
+      1000,
+    );
+    expect(multiQty.grandTotal).toBe(1000);
+    expect(multiQty.lines).toEqual([
+      { quantity: 2, displayUnitPrice: 500, displayLineTotal: 1000 },
+    ]);
+
+    // 5. Free bonus item (unitPrice 0, mrpPrice 200) does NOT leak catalog MRP
+    const withFreeItem = computeLabelItemPricing(
+      [
+        { quantity: 1, mrpPrice: 1200, unitPrice: 1000, totalPrice: 1000 },
+        { quantity: 1, mrpPrice: 200, unitPrice: 0, totalPrice: 0 },
+      ],
+      1000,
+    );
+    expect(withFreeItem.grandTotal).toBe(1000);
+    expect(withFreeItem.lines).toEqual([
+      { quantity: 1, displayUnitPrice: 1000, displayLineTotal: 1000 },
+      { quantity: 1, displayUnitPrice: 0, displayLineTotal: 0 },
+    ]);
   });
 });

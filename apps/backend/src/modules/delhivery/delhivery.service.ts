@@ -703,6 +703,10 @@ export class DelhiveryService implements OnModuleInit {
       grandTotal,
       Number((order as any).advancePayment || 0),
     );
+    const manifestTotalAmount =
+      order.paymentMode === PaymentMode.ADVANCE_PAYMENT && labelCod.isCod
+        ? labelCod.collectibleAmount
+        : grandTotal;
     const shippingMode =
       dto.shippingMode || (config.defaultShippingMode as 'Surface' | 'Express') || 'Surface';
     const weightGrams = dto.weightGrams || config.defaultWeightGrams || 500;
@@ -726,7 +730,7 @@ export class DelhiveryService implements OnModuleInit {
       order: order.orderNumber,
       payment_mode: labelCod.delhiveryPaymentMode,
       cod_amount: labelCod.isCod ? labelCod.collectibleAmount.toFixed(2) : 0,
-      total_amount: grandTotal.toFixed(2),
+      total_amount: manifestTotalAmount.toFixed(2),
       products_desc: productNames || 'Ayurvedic Wellness Formulations',
       hsn_code:
         order.items.find((it) => it.product?.hsnCode)?.product?.hsnCode || '30049011',
@@ -1645,6 +1649,7 @@ export class DelhiveryService implements OnModuleInit {
         paymentMode: order.paymentMode,
         isNonDelhivery: nonDelhivery,
         collectibleAmount: batchLabelCod.collectibleAmount,
+        orderTotal: batchGrandTotal,
         customer: {
           fullName: order.customer?.fullName || 'Patient',
           phoneNumber: order.customer?.phoneNumber || '',

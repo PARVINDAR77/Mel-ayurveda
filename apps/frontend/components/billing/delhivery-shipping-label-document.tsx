@@ -6,6 +6,7 @@ import { Button } from '../ui/button';
 import { Code128Barcode } from './code128-barcode';
 import {
   computeLabelCollectibleAmount,
+  computeLabelItemPricing,
   isCodPaymentMode,
   isNonDelhiveryPaymentMode,
   getNonDelhiveryCarrierTitle,
@@ -31,6 +32,7 @@ export interface DelhiveryLabelRecord {
   paymentMode?: string;
   isNonDelhivery?: boolean;
   collectibleAmount: number;
+  orderTotal?: number;
   customer: {
     fullName: string;
     phoneNumber?: string;
@@ -123,6 +125,7 @@ export function invoiceToDelhiveryLabelRecord(invoice: any): DelhiveryLabelRecor
     paymentMode,
     isNonDelhivery,
     collectibleAmount: labelCod.collectibleAmount,
+    orderTotal: grandTotal,
     customer: {
       fullName: customer.fullName || 'Patient',
       phoneNumber: customer.phoneNumber || '',
@@ -169,13 +172,27 @@ function SingleDelhiveryLabelCard({
   const pincode = (label.customer.pincode || '').replace(/\D/g, '').slice(0, 6);
   const sortCode = label.shipment?.sortCode || (label.customer.state || 'GUJ').slice(0, 3).toUpperCase();
   const shippingMode = label.shipment?.shippingMode || 'Surface';
-  const rawCollectible = Math.max(0, Number(label.collectibleAmount || 0));
+  const rawCollectible = Math.max(0, Number(Number(label.collectibleAmount || 0).toFixed(2)));
   const isCod = isNonDelhivery
     ? false
     : label.paymentMode === 'ADVANCE_PAYMENT'
     ? rawCollectible > 0
     : isCodPaymentMode(label.paymentMode || 'CASH_ON_DELIVERY');
-  const displayCollectible = isCod || isNonDelhivery ? Math.round(rawCollectible) : 0;
+  const displayCollectible = isCod || isNonDelhivery ? rawCollectible : 0;
+  const displayCollectibleText = Number.isInteger(displayCollectible)
+    ? String(displayCollectible)
+    : displayCollectible.toFixed(2);
+  const labelTableTargetTotal =
+    isCod || isNonDelhivery
+      ? displayCollectible
+      : label.orderTotal !== undefined && Number(label.orderTotal) > 0
+      ? Number(label.orderTotal)
+      : undefined;
+  const itemPricing = computeLabelItemPricing(label.items || [], labelTableTargetTotal);
+  const totalQty = (label.items || []).reduce(
+    (sum, it) => sum + Math.max(1, Number(it.quantity || 1)),
+    0,
+  );
   const paymentHeader = isNonDelhivery
     ? getPaymentModeShortLabel(label.paymentMode)
     : `${isCod ? 'COD' : 'Pre-paid'} - ${shippingMode}`;
@@ -296,7 +313,7 @@ function SingleDelhiveryLabelCard({
             <div className="p-2">
               <div className="text-[9.5px] font-bold text-black">{paymentHeader}</div>
               <div className="text-[12px] font-black text-black mt-0.5">
-                {isCod || isNonDelhivery ? `INR ${displayCollectible}` : 'INR 0 (PREPAID)'}
+                {isCod || isNonDelhivery ? `INR ${displayCollectibleText}` : 'INR 0 (PREPAID)'}
               </div>
             </div>
             <div className="p-2">
@@ -340,8 +357,9 @@ function SingleDelhiveryLabelCard({
             </thead>
             <tbody>
               {label.items.map((it, idx) => {
-                const displayPrice = Number(it.mrpPrice || it.unitPrice || 0);
-                const lineTotal = displayPrice * (it.quantity || 1);
+                const priced = itemPricing.lines[idx];
+                const displayPrice = priced ? priced.displayUnitPrice : Number(it.unitPrice || 0);
+                const lineTotal = priced ? priced.displayLineTotal : displayPrice * (it.quantity || 1);
                 return (
                   <tr key={idx} className="text-black">
                     <td className="py-0.5 pr-1 truncate max-w-[140px]">{it.name}</td>
@@ -352,6 +370,18 @@ function SingleDelhiveryLabelCard({
                 );
               })}
             </tbody>
+            {label.items.length > 0 && (
+              <tfoot>
+                <tr className="border-t border-slate-300 text-black font-bold">
+                  <td className="pt-1 pr-1 font-bold">Total</td>
+                  <td className="pt-1 px-1 text-right font-mono font-bold">{totalQty}</td>
+                  <td className="pt-1 px-1 text-right font-mono" />
+                  <td className="pt-1 text-right font-mono font-black">
+                    {itemPricing.grandTotal.toFixed(2)}
+                  </td>
+                </tr>
+              </tfoot>
+            )}
           </table>
         </div>
       </div>

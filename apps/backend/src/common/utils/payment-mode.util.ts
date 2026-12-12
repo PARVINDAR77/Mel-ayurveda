@@ -83,6 +83,149 @@ export function computeLabelCollectibleAmount(
   };
 }
 
+export interface LabelItemPriceInput {
+  quantity?: number;
+  unitPrice?: number;
+  totalPrice?: number;
+  mrpPrice?: number;
+}
+
+export interface LabelItemDisplayLine {
+  quantity: number;
+  displayUnitPrice: number;
+  displayLineTotal: number;
+}
+
+/**
+ * Computes the exact per-item Price & Total for the bottom Product Table of a Shipping Label.
+ * - Uses the decided / negotiated selling price (`unitPrice` / `totalPrice`), never catalog MRP
+ *   unless decided pricing is completely missing.
+ * - When an Advance Payment cut or order-level discount makes `targetTotal` differ from the raw
+ *   item subtotal, distributes `targetTotal` proportionally across items using Largest Remainder
+ *   paisa reconciliation so `sum(displayLineTotal) === targetTotal` with zero rounding drift.
+ */
+export function computeLabelItemPricing(
+  items: LabelItemPriceInput[],
+  targetTotal?: number | null,
+): {
+  lines: LabelItemDisplayLine[];
+  grandTotal: number;
+} {
+  if (!Array.isArray(items) || items.length === 0) {
+    return { lines: [], grandTotal: 0 };
+  }
+
+  const normalized = items.map((it) => {
+    const qty = Math.max(1, Math.round(Number(it.quantity) || 1));
+    const hasTotal =
+      it.totalPrice !== undefined &&
+      it.totalPrice !== null &&
+      Number.isFinite(Number(it.totalPrice));
+    const hasUnit =
+      it.unitPrice !== undefined &&
+      it.unitPrice !== null &&
+      Number.isFinite(Number(it.unitPrice));
+    const mrpVal = Number(it.mrpPrice);
+    const mrpLine = Number.isFinite(mrpVal) && mrpVal > 0 ? mrpVal * qty : 0;
+
+    let baseLineTotal = 0;
+    if (hasTotal && Number(it.totalPrice) > 0) {
+      baseLineTotal = Number(it.totalPrice);
+    } else if (hasUnit) {
+      baseLineTotal = Math.max(0, Number(it.unitPrice) * qty);
+    } else {
+      baseLineTotal = mrpLine;
+    }
+
+    return {
+      quantity: qty,
+      baseLineTotal: Math.max(0, Number(baseLineTotal.toFixed(2))),
+      mrpLine: Math.max(0, Number(mrpLine.toFixed(2))),
+    };
+  });
+
+  const sumBase = Number(
+    normalized.reduce((acc, row) => acc + row.baseLineTotal, 0).toFixed(2),
+  );
+
+  const hasExplicitTarget =
+    targetTotal !== undefined &&
+    targetTotal !== null &&
+    Number.isFinite(Number(targetTotal)) &&
+    Number(targetTotal) >= 0;
+
+  const effectiveTarget = hasExplicitTarget
+    ? Number(Number(targetTotal).toFixed(2))
+    : sumBase;
+
+  if (Math.abs(sumBase - effectiveTarget) < 0.01) {
+    const lines = normalized.map((row) => ({
+      quantity: row.quantity,
+      displayUnitPrice: Number((row.baseLineTotal / row.quantity).toFixed(2)),
+      displayLineTotal: row.baseLineTotal,
+    }));
+    return { lines, grandTotal: sumBase };
+  }
+
+  if (effectiveTarget <= 0) {
+    return {
+      lines: normalized.map((row) => ({
+        quantity: row.quantity,
+        displayUnitPrice: 0,
+        displayLineTotal: 0,
+      })),
+      grandTotal: 0,
+    };
+  }
+
+  const targetPaise = Math.round(effectiveTarget * 100);
+  const sumMrp = normalized.reduce((acc, row) => acc + row.mrpLine, 0);
+  const weights =
+    sumBase > 0
+      ? normalized.map((r) => r.baseLineTotal)
+      : sumMrp > 0
+      ? normalized.map((r) => r.mrpLine)
+      : normalized.map((r) => r.quantity);
+  const totalWeight = weights.reduce((a, b) => a + b, 0) || normalized.length;
+
+  const rawShares = weights.map((w, idx) => {
+    const exactPaise = (w / totalWeight) * targetPaise;
+    const floorPaise = Math.floor(exactPaise);
+    return {
+      idx,
+      floorPaise,
+      remainder: exactPaise - floorPaise,
+    };
+  });
+
+  const allocatedPaise = rawShares.reduce((acc, s) => acc + s.floorPaise, 0);
+  const leftover = targetPaise - allocatedPaise;
+
+  const byRemainder = [...rawShares].sort(
+    (a, b) => b.remainder - a.remainder || a.idx - b.idx,
+  );
+  const finalPaise = rawShares.map((s) => s.floorPaise);
+  for (let i = 0; i < leftover; i++) {
+    finalPaise[byRemainder[i % byRemainder.length].idx] += 1;
+  }
+
+  const lines = normalized.map((row, idx) => {
+    const lineTotal = Number((finalPaise[idx] / 100).toFixed(2));
+    const unitPrice = Number((lineTotal / row.quantity).toFixed(2));
+    return {
+      quantity: row.quantity,
+      displayUnitPrice: unitPrice,
+      displayLineTotal: lineTotal,
+    };
+  });
+
+  const grandTotal = Number(
+    lines.reduce((acc, l) => acc + l.displayLineTotal, 0).toFixed(2),
+  );
+
+  return { lines, grandTotal };
+}
+
 export function getPaymentModeDisplayName(mode?: PaymentMode | string | null): string {
   switch (String(mode || '').toUpperCase()) {
     case PaymentMode.CASH_ON_DELIVERY:
